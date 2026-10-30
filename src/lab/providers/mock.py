@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from typing import Any
 
 from lab.core.config import Settings
@@ -34,6 +35,12 @@ class MockProvider(BaseProvider):
         if self._error is not None:
             raise self._error
         return super().complete(req)
+
+    def complete_stream(self, req: LLMRequest) -> Iterator[str]:
+        """按字符切块，模拟真实流式输出；同样支持注入异常。"""
+        if self._error is not None:
+            raise self._error
+        yield from self._content
 
     def build_request(self, req: LLMRequest) -> tuple[str, dict[str, str], dict[str, Any]]:
         return (

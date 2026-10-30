@@ -9,6 +9,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+
 from lab.core.config import Settings, get_settings
 from lab.core.cost import format_cost
 from lab.core.retry import RetryPolicy
@@ -69,6 +71,28 @@ class LLMClient:
         self.total_cost_usd += response.cost_usd
         self.call_count += 1
         return response
+
+    def stream(
+        self,
+        prompt: str | list[dict[str, str]],
+        *,
+        temperature: float = 0.7,
+        max_tokens: int | None = None,
+    ) -> Iterator[str]:
+        """流式调一次模型：逐块 yield 文本增量。
+
+        注意：流式接口拿不到可靠的 usage（多数厂商只在最后一个 chunk 里给），
+        所以这里不累计成本；需要成本统计时用非流式 `complete()`。
+        """
+        messages = [{"role": "user", "content": prompt}] if isinstance(prompt, str) else prompt
+        request = LLMRequest(
+            messages=messages,
+            model=self.default_model,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            stream=True,
+        )
+        yield from self.chain.complete_stream(request)
 
     def summary(self) -> str:
         """CLI 退出时打印：调用次数 + 累计成本。"""

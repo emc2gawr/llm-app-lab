@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Iterator
 from dataclasses import dataclass, field, replace
 
 from lab.core.errors import ProviderError
@@ -80,5 +81,36 @@ class FallbackChain:
 
             self.cooldown.record_success(deployment.key)
             return response
+
+        raise ProviderError("所有 provider 均不可用", detail="; ".join(errors) or "没有可用部署")
+
+    def complete_stream(self, req: LLMRequest) -> Iterator[str]:
+        """流式 fallback：只能在「第一个 chunk 之前」换 provider。
+
+        原因：一旦已经向客户端吐出字节，就不能悄悄换 provider 重来，
+        否则客户端会收到重复/拼接错乱的内容。所以先把生成器的第一个 chunk
+        取出来（这一步会真正建立连接并暴露错误），成功后才开始 yield。
+        """
+        errors: list[str] = []
+        for deployment in self.deployments:
+            if not self.cooldown.is_available(deployment.key):
+                errors.append(f"{deployment.key}: 冷却中")
+                continue
+
+            stream = deployment.provider.complete_stream(replace(req, model=deployment.model))
+            try:
+                first = next(stream)  # 触发连接；失败会在这里抛错
+            except StopIteration:
+                self.cooldown.record_success(deployment.key)
+                return
+            except ProviderError as exc:
+                self.cooldown.record_failure(deployment.key)
+                errors.append(f"{deployment.key}: {exc}")
+                continue
+
+            self.cooldown.record_success(deployment.key)
+            yield first
+            yield from stream
+            return
 
         raise ProviderError("所有 provider 均不可用", detail="; ".join(errors) or "没有可用部署")
