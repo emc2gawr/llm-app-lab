@@ -13,7 +13,12 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from lab.core.errors import ProviderServerError, ProviderTimeoutError, RateLimitError
+from lab.core.errors import (
+    ProviderConnectionError,
+    ProviderServerError,
+    ProviderTimeoutError,
+    RateLimitError,
+)
 
 
 @dataclass(frozen=True)
@@ -26,6 +31,7 @@ class RetryPolicy:
         ProviderTimeoutError,
         RateLimitError,
         ProviderServerError,
+        ProviderConnectionError,
     )
 
     def delay_for(self, attempt: int) -> float:

@@ -36,6 +36,12 @@ class ProviderServerError(ProviderError):
     code = "provider_server_error"
 
 
+class ProviderConnectionError(ProviderError):
+    """上游连接失败：SSL EOF / connection reset（可重试）。"""
+
+    code = "provider_connection"
+
+
 class ProviderTimeoutError(ProviderError):
     """上游超时（自定义，别和内置 TimeoutError 混）。"""
 

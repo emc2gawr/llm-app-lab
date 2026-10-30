@@ -8,7 +8,12 @@ import pytest
 
 from lab.core.config import Settings
 from lab.core.cost import Usage
-from lab.core.errors import ProviderError, ProviderTimeoutError, RateLimitError
+from lab.core.errors import (
+    ProviderConnectionError,
+    ProviderError,
+    ProviderTimeoutError,
+    RateLimitError,
+)
 from lab.core.retry import RetryPolicy, call_with_retry
 from lab.core.router import CooldownRegistry, Deployment, FallbackChain
 from lab.providers.base import BaseProvider, LLMRequest, LLMResponse
@@ -33,12 +38,14 @@ class _ScriptedProvider(BaseProvider):
         *,
         failures: int = 0,
         error: Exception | None = None,
+        failure: Exception | None = None,
     ) -> None:
         super().__init__(_settings())
         self.name = name
         self.calls = 0
         self._failures_left = failures
         self._error = error
+        self._failure = failure or ProviderTimeoutError("脚本超时")
 
     def complete(self, req: LLMRequest) -> LLMResponse:
         self.calls += 1
@@ -46,7 +53,7 @@ class _ScriptedProvider(BaseProvider):
             raise self._error
         if self._failures_left > 0:
             self._failures_left -= 1
-            raise ProviderTimeoutError("脚本超时")
+            raise self._failure
         return LLMResponse(
             content=f"{self.name} ok",
             model=req.model,
@@ -80,6 +87,19 @@ def test_retry_exhausted_raises_after_max_attempts() -> None:
     provider = _ScriptedProvider("dead", error=ProviderTimeoutError("超时"))
     with pytest.raises(ProviderTimeoutError):
         call_with_retry(lambda: provider.complete(_request()), RetryPolicy(max_attempts=3, jitter=False))
+    assert provider.calls == 3
+
+
+def test_connection_error_is_retried() -> None:
+    # SSL EOF / connection reset 这类传输错误，重试通常就能恢复
+    provider = _ScriptedProvider(
+        "flaky-conn", failures=2, failure=ProviderConnectionError("SSL EOF")
+    )
+    result, attempts = call_with_retry(
+        lambda: provider.complete(_request()), RetryPolicy(jitter=False)
+    )
+    assert result.content == "flaky-conn ok"
+    assert attempts == 3
     assert provider.calls == 3
 
 

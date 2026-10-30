@@ -18,6 +18,7 @@ import httpx
 from lab.core.config import Settings, get_settings
 from lab.core.cost import Usage, estimate_cost
 from lab.core.errors import (
+    ProviderConnectionError,
     ProviderError,
     ProviderServerError,
     ProviderTimeoutError,
@@ -86,7 +87,7 @@ class BaseProvider(ABC):
                 raise ProviderServerError(f"上游返回 {status}", detail=str(exc)) from exc
             raise ProviderError(f"上游返回 {status}", detail=str(exc)) from exc
         except httpx.RequestError as exc:
-            raise ProviderError("上游连接失败", detail=str(exc)) from exc
+            raise ProviderConnectionError("上游连接失败", detail=str(exc)) from exc
 
         response = self.parse_response(data, req)
         response.latency_ms = int((time.perf_counter() - started) * 1000)
