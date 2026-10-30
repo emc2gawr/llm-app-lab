@@ -19,7 +19,7 @@ from lab.core.logging import get_logger, setup_logging
 def chat(prompt: str) -> dict:
     """发一次非流式请求，返回原始 JSON。配置全部来自 get_settings()。"""
     settings = get_settings()
-    api_key = settings.llm_api_key.get_secret_value()   # SecretStr → 明文，务必这一步
+    api_key = settings.llm_api_key.get_secret_value()  # SecretStr → 明文，务必这一步
     base_url = settings.llm_base_url.rstrip("/")
     model = settings.llm_model
 
@@ -49,7 +49,7 @@ def chat(prompt: str) -> dict:
 def main() -> int:
     try:
         settings = get_settings()
-    except Exception as exc:                              # pydantic ValidationError（缺 key/类型错）
+    except Exception as exc:  # pydantic ValidationError（缺 key/类型错）
         raise ConfigError("配置缺失或非法，请检查 .env", detail=str(exc)) from exc
 
     setup_logging(settings.log_level)
@@ -68,18 +68,22 @@ def main() -> int:
     print(content.strip())
 
     # ② 诊断信息（耗时/token/缓存）走日志，不再用 print
-    log.info("model=%s total_tokens=%s elapsed=%.0fms",
-             data.get("model"), usage.get("total_tokens"), elapsed_ms)
+    log.info(
+        "model=%s total_tokens=%s elapsed=%.0fms",
+        data.get("model"),
+        usage.get("total_tokens"),
+        elapsed_ms,
+    )
     hit = usage.get("prompt_cache_hit_tokens")
     miss = usage.get("prompt_cache_miss_tokens")
     if hit is not None or miss is not None:
-        log.info("cache hit=%s miss=%s", hit, miss)       # W3 算成本要用，别删
+        log.info("cache hit=%s miss=%s", hit, miss)  # W3 算成本要用，别删
     return 0
 
 
 if __name__ == "__main__":
     try:
         raise SystemExit(main())
-    except AppError as exc:                               # 业务异常统一出口
+    except AppError as exc:  # 业务异常统一出口
         print(f"出错了：{exc}", file=sys.stderr)
         raise SystemExit(1) from exc

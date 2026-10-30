@@ -5,6 +5,7 @@ from __future__ import annotations
 
 class AppError(Exception):
     """所有业务异常的基类：带 code，方便上层按类型处理。"""
+
     code = "app_error"
 
     def __init__(self, message: str, *, detail: str | None = None) -> None:
@@ -19,19 +20,23 @@ class AppError(Exception):
 
 class ConfigError(AppError):
     """配置缺失 / 非法。"""
+
     code = "config_error"
 
 
 class ProviderError(AppError):
     """上游模型服务出错（可带 provider 名）。"""
+
     code = "provider_error"
 
 
 class ProviderTimeoutError(ProviderError):
     """上游超时（自定义，别和内置 TimeoutError 混）。"""
+
     code = "provider_timeout"
 
 
 class RateLimitError(ProviderError):
     """上游限流。"""
+
     code = "rate_limit"

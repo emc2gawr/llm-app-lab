@@ -24,8 +24,8 @@ class Settings(BaseSettings):
     llm_api_key: SecretStr = Field(..., alias="LLM_API_KEY")
     llm_base_url: str = Field("https://api.deepseek.com", alias="LLM_BASE_URL")
     llm_model: str = Field("deepseek-flash", alias="LLM_MODEL")
-    timeout_s: float = Field(30.0, alias="TIMEOUT_S")     # .env 没有，走默认
-    log_level: str = Field("INFO", alias="LOG_LEVEL")     # .env 没有，走默认
+    timeout_s: float = Field(30.0, alias="TIMEOUT_S")  # .env 没有，走默认
+    log_level: str = Field("INFO", alias="LOG_LEVEL")  # .env 没有，走默认
 
 
 @lru_cache(maxsize=1)

@@ -10,7 +10,7 @@ def setup_logging(level: str = "INFO") -> None:
         level=level.upper(),
         format="%(asctime)s | %(levelname)-7s | %(name)s | %(message)s",
         datefmt="%Y-%m-%d %H:%M:%S",
-        force=True,          # 覆盖已有 handler，测试/多次调用不叠加
+        force=True,  # 覆盖已有 handler，测试/多次调用不叠加
     )
 
 

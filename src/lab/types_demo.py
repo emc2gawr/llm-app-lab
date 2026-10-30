@@ -16,7 +16,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Optional, Protocol, TypedDict, runtime_checkable
+from typing import Protocol, TypedDict, runtime_checkable
 
 
 # ---------------------------------------------------------------------------
@@ -24,9 +24,9 @@ from typing import Optional, Protocol, TypedDict, runtime_checkable
 #    运行时不校验，只是告诉类型检查器（mypy）每个键是什么类型。
 # ---------------------------------------------------------------------------
 class RawRow(TypedDict):
-    name: str          # 学生姓名
-    score: int         # 分数（0-100）
-    tags: list[str]    # 标签，比如 ["math", "cs"]
+    name: str  # 学生姓名
+    score: int  # 分数（0-100）
+    tags: list[str]  # 标签，比如 ["math", "cs"]
 
 
 # ---------------------------------------------------------------------------
@@ -57,7 +57,7 @@ def first[T](items: list[T]) -> T | None:
     return items[0] if items else None
 
 
-def chunk(items: list[T], size: int) -> list[list[T]]:
+def chunk[T](items: list[T], size: int) -> list[list[T]]:
     """把列表按 size 切成若干小列表；size <= 0 时抛 ValueError。"""
     if size <= 0:
         raise ValueError("size 必须为正整数")
@@ -69,11 +69,11 @@ def chunk(items: list[T], size: int) -> list[list[T]]:
 #    只要对象有 complete(prompt)->str 这个方法，就算满足 ChatProvider，
 #    不需要显式继承 —— 这正是 W1-D5 里三个 provider 的统一抽象方式。
 # ---------------------------------------------------------------------------
-@runtime_checkable                    # 加它才能用 isinstance 做运行时判断
+@runtime_checkable  # 加它才能用 isinstance 做运行时判断
 class ChatProvider(Protocol):
     def complete(self, prompt: str) -> str:
         """给一段提示，返回模型回复。"""
-        ...                           # 方法体用 ... 占位（Protocol 的惯用写法）
+        ...  # 方法体用 ... 占位（Protocol 的惯用写法）
 
 
 class MockProvider:
@@ -96,14 +96,14 @@ def parse_rows(rows: list[RawRow]) -> list[Student]:
     return students
 
 
-def average_score(students: list[Student]) -> Optional[float]:
+def average_score(students: list[Student]) -> float | None:
     """计算平均分；列表为空时返回 None（而不是 0，避免「没数据」和「全 0 分」混淆）。"""
     if not students:
         return None
     return sum(s.score for s in students) / len(students)
 
 
-def top_student(students: list[Student]) -> Optional[Student]:
+def top_student(students: list[Student]) -> Student | None:
     """返回分数最高的学生；空列表返回 None。"""
     return max(students, key=lambda s: s.score) if students else None
 
@@ -131,7 +131,7 @@ def main() -> int:
         {"name": "alice", "score": 92, "tags": ["math"]},
         {"name": "bob", "score": 58, "tags": ["cs"]},
         {"name": "carol", "score": 77, "tags": ["math", "cs"]},
-        {"name": "dave", "score": 120, "tags": []},   # 越界，会被 parse_rows 丢弃
+        {"name": "dave", "score": 120, "tags": []},  # 越界，会被 parse_rows 丢弃
     ]
 
     students = parse_rows(raw)
