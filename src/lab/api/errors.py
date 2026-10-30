@@ -16,13 +16,6 @@ from fastapi.responses import JSONResponse
 
 from lab.core.errors import AppError
 
-
-class StreamNotImplementedError(AppError):
-    """D1 阶段 stream=true 尚未实现：明确返回 501，而不是假装成功。"""
-
-    code = "stream_not_implemented"
-
-
 # 业务错误码 -> HTTP 状态码。语义对照：
 # 502 = 上游（模型服务）出错；504 = 上游超时；429 = 被上游限流；500 = 我们自己配置错
 _STATUS_BY_CODE: dict[str, int] = {
@@ -33,7 +26,6 @@ _STATUS_BY_CODE: dict[str, int] = {
     "provider_connection": 502,
     "provider_timeout": 504,
     "rate_limit": 429,
-    "stream_not_implemented": 501,
     "app_error": 500,
 }
 

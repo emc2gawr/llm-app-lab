@@ -1,0 +1,121 @@
+"""W2-D2：SSE 流式接口测试（FastAPI TestClient，不联网、不花钱）。"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Iterator
+
+from fastapi.testclient import TestClient
+
+from lab.api.deps import get_client
+from lab.api.main import create_app
+from lab.core.client import LLMClient
+from lab.core.config import Settings
+from lab.core.errors import ProviderError
+from lab.core.router import Deployment
+from lab.providers.mock import MockProvider
+
+
+class _FakeStreamClient:
+    """鸭子类型假客户端：只实现流式端点用到的 `default_model` / `stream`。"""
+
+    default_model = "deepseek/deepseek-flash"
+
+    def __init__(
+        self,
+        *,
+        chunks: tuple[str, ...] = ("你", "好"),
+        error: Exception | None = None,
+        error_after: int | None = None,
+    ) -> None:
+        self._chunks = chunks
+        self._error = error
+        self._error_after = error_after
+        self.last_messages: list[dict[str, str]] | None = None
+
+    def stream(
+        self,
+        prompt: str | list[dict[str, str]],
+        *,
+        temperature: float = 0.7,
+        max_tokens: int | None = None,
+    ) -> Iterator[str]:
+        assert isinstance(prompt, list)
+        self.last_messages = prompt
+        if self._error is not None:
+            raise self._error
+        for index, chunk in enumerate(self._chunks):
+            if self._error_after is not None and index == self._error_after:
+                raise ProviderError("流到一半上游断了")
+            yield chunk
+        if self._error_after is not None and self._error_after >= len(self._chunks):
+            raise ProviderError("流到一半上游断了")
+
+
+def _client_with(fake: object) -> TestClient:
+    app = create_app()
+    app.dependency_overrides[get_client] = lambda: fake
+    return TestClient(app)
+
+
+def _sse_lines(client: TestClient, **payload: object) -> list[str]:
+    """发流式请求，收集所有非空 SSE 行。"""
+    body = {"messages": [{"role": "user", "content": "你好"}], "stream": True, **payload}
+    with client.stream("POST", "/v1/chat/completions", json=body) as resp:
+        assert resp.status_code == 200
+        assert resp.headers["content-type"].startswith("text/event-stream")
+        return [line for line in resp.iter_lines() if line]
+
+
+def test_stream_success_returns_sse_chunks() -> None:
+    """成功路径：每块是 data: JSON，最后一块是 data: [DONE]。"""
+    fake = _FakeStreamClient(chunks=("你", "好"))
+    client = _client_with(fake)
+
+    lines = _sse_lines(client)
+
+    assert lines[-1] == "data: [DONE]"
+    payloads = [json.loads(line.removeprefix("data: ")) for line in lines[:-1]]
+    assert [p["choices"][0]["delta"]["content"] for p in payloads] == ["你", "好"]
+    assert all(p["object"] == "chat.completion.chunk" for p in payloads)
+    assert payloads[0]["id"].startswith("req-")
+    assert payloads[0]["model"] == "deepseek-flash"
+    assert fake.last_messages == [{"role": "user", "content": "你好"}]
+
+
+def test_stream_with_real_client_and_mock_provider() -> None:
+    """用真实 LLMClient + MockProvider 走完整链路，确认 API 没有绕开核心层。"""
+    settings = Settings.model_validate({"LLM_API_KEY": "sk-test"})
+    provider = MockProvider(settings=settings, content="你好")
+    real_client = LLMClient([Deployment(provider, "mock/mock-chat")], settings=settings)
+
+    lines = _sse_lines(_client_with(real_client))
+
+    payloads = [json.loads(line.removeprefix("data: ")) for line in lines[:-1]]
+    assert [p["choices"][0]["delta"]["content"] for p in payloads] == ["你", "好"]
+    assert payloads[0]["model"] == "mock-chat"
+
+
+def test_stream_error_before_first_chunk_returns_http_error() -> None:
+    """第一个 chunk 之前失败：还没发响应头，应该返回真正的 502，而不是假 200。"""
+    client = _client_with(_FakeStreamClient(error=ProviderError("上游不可用")))
+
+    resp = client.post(
+        "/v1/chat/completions",
+        json={"messages": [{"role": "user", "content": "你好"}], "stream": True},
+    )
+
+    assert resp.status_code == 502
+    assert resp.json()["error"]["code"] == "provider_error"
+
+
+def test_stream_error_midway_emits_sse_error_event() -> None:
+    """流到一半失败：HTTP 状态码已经发出，只能用 SSE error 事件告知客户端。"""
+    client = _client_with(_FakeStreamClient(chunks=("你",), error_after=1))
+
+    lines = _sse_lines(client)
+
+    assert lines[-1] == "data: [DONE]"
+    error_payload = json.loads(lines[-2].removeprefix("data: "))
+    assert error_payload["error"]["code"] == "provider_error"
+    assert error_payload["error"]["message"] == "流到一半上游断了"

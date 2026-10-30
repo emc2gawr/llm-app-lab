@@ -1,4 +1,4 @@
-"""W2-D1：Pydantic 请求/响应模型。
+"""W2-D1/D2：Pydantic 请求/响应模型。
 
 为什么单独一层 schema：
 - 校验与业务解耦：非法请求在进入 `LLMClient` 之前就被 422 拦掉；
@@ -32,7 +32,7 @@ class ChatCompletionRequest(BaseModel):
     messages: list[ChatMessage] = Field(min_length=1, description="至少一条消息")
     temperature: float = Field(default=0.7, ge=0.0, le=2.0, description="采样温度")
     max_tokens: int | None = Field(default=None, ge=1, description="最大生成 token 数")
-    stream: bool = Field(default=False, description="是否 SSE 流式；D1 暂未实现")
+    stream: bool = Field(default=False, description="true 时走 SSE 流式返回")
 
 
 class UsageOut(BaseModel):
@@ -69,3 +69,27 @@ class ChatCompletionResponse(BaseModel):
     provider: str
     choices: list[Choice]
     usage: UsageOut
+
+
+class DeltaMessage(BaseModel):
+    """SSE 增量消息：只带本次新生成的一小段文本。"""
+
+    content: str
+
+
+class ChunkChoice(BaseModel):
+    """流式响应里的一个 choice；finish_reason 只有最后一块才可能有值。"""
+
+    index: int = 0
+    delta: DeltaMessage
+    finish_reason: str | None = None
+
+
+class ChatCompletionChunk(BaseModel):
+    """OpenAI 兼容的流式响应块（`chat.completion.chunk`）。"""
+
+    id: str
+    object: Literal["chat.completion.chunk"] = "chat.completion.chunk"
+    created: int
+    model: str
+    choices: list[ChunkChoice]
