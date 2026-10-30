@@ -22,12 +22,14 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import time
 import uuid
 from collections.abc import AsyncIterator, Iterator
 from typing import Any, Protocol
 
 from fastapi import FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from json_repair import loads as repair_json_loads
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, create_model
@@ -36,6 +38,7 @@ from starlette.types import Receive, Scope, Send
 
 from lab.api.deps import ClientDep
 from lab.api.errors import ExtractionError, error_body, register_exception_handlers
+from lab.api.middleware import AccessLogMiddleware, RequestIdMiddleware
 from lab.api.schemas import (
     AssistantMessage,
     ChatCompletionChunk,
@@ -49,6 +52,7 @@ from lab.api.schemas import (
     UsageOut,
 )
 from lab.core.errors import AppError
+from lab.core.logging import setup_logging
 
 APP_NAME = "llm-app-lab"
 APP_VERSION = "0.2.0"
@@ -76,8 +80,13 @@ class _DisconnectCheck(Protocol):
 
 
 def _new_request_id() -> str:
-    """请求 ID：先用 uuid；D4 会改成中间件统一生成并回传响应头。"""
+    """兜底生成请求 ID；正常请求由 `RequestIdMiddleware` 提前写入 state。"""
     return f"req-{uuid.uuid4().hex[:12]}"
+
+
+def _current_request_id(request: Request) -> str:
+    """取中间件生成的 request_id，并保证响应体 id 与响应头 X-Request-ID 一致。"""
+    return getattr(request.state, "request_id", None) or _new_request_id()
 
 
 def _display_model(requested_model: str) -> str:
@@ -341,7 +350,14 @@ async def _sse_stream(
     except AppError as exc:
         # 响应头已经发出，改不了 HTTP 状态码了；只能发一个 SSE error 事件。
         # 这是和普通接口最大的区别：流式错误必须用“流内协议”告诉客户端。
-        yield _sse_data(error_body(exc.code, exc.message, exc.detail))
+        yield _sse_data(
+            error_body(
+                exc.code,
+                exc.message,
+                exc.detail,
+                request_id=request_id,
+            )
+        )
         yield "data: [DONE]\n\n"
     finally:
         # 客户端断开时 next_task 可能还在线程池里跑，先取消它再关闭生成器。
@@ -350,13 +366,31 @@ async def _sse_stream(
         _close_iterator(iterator)
 
 
-def create_app() -> FastAPI:
-    """创建 FastAPI 应用：W2 的路由会逐步注册到这个工厂里。"""
+def create_app(*, cors_origins: list[str] | None = None, log_level: str = "INFO") -> FastAPI:
+    """创建 FastAPI 应用：W2 的路由会逐步注册到这个工厂里。
+
+    `cors_origins` 默认 `["*"]` 只适合本地开发；生产必须传具体域名，
+    并且不要和 `allow_credentials=True` 搭配通配符。
+    """
+    if not logging.getLogger().handlers:
+        # 本地直接跑 / uvicorn 启动时配置统一日志；pytest 已装 handler 时不要重置。
+        setup_logging(log_level)
     app = FastAPI(
         title="llm-app-lab API",
         version=APP_VERSION,
         description="把 W1 的 LLMClient 包成 HTTP 服务：非流式 / SSE 流式 / 结构化输出。",
     )
+    # 中间件顺序：AccessLog 最外层，RequestId 次之，CORS 最内层。
+    # 这样预检请求也能带 X-Request-ID，访问日志也能读到 request_id。
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=cors_origins if cors_origins is not None else ["*"],
+        allow_credentials=False,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+    app.add_middleware(RequestIdMiddleware)
+    app.add_middleware(AccessLogMiddleware)
     register_exception_handlers(app)
 
     @app.get("/healthz", tags=["ops"], summary="健康检查")
@@ -388,6 +422,7 @@ def create_app() -> FastAPI:
         """
         # Pydantic 模型 -> 核心层需要的 list[dict[str, str]]
         messages = [m.model_dump() for m in payload.messages]
+        request_id = _current_request_id(request)
 
         if not payload.stream:
             result = client.complete(
@@ -396,7 +431,7 @@ def create_app() -> FastAPI:
                 max_tokens=payload.max_tokens,
             )
             return ChatCompletionResponse(
-                id=_new_request_id(),
+                id=request_id,
                 created=int(time.time()),
                 model=result.model,
                 provider=result.provider,
@@ -429,7 +464,7 @@ def create_app() -> FastAPI:
                 request,
                 iterator,
                 first,
-                request_id=_new_request_id(),
+                request_id=request_id,
                 created=int(time.time()),
                 model=_display_model(payload.model or client.default_model),
             ),
@@ -449,7 +484,7 @@ def create_app() -> FastAPI:
         tags=["extract"],
         summary="按 JSON Schema 抽取结构化数据",
     )
-    def extract(payload: ExtractRequest, client: ClientDep) -> ExtractResponse:
+    def extract(payload: ExtractRequest, request: Request, client: ClientDep) -> ExtractResponse:
         """从自然语言中抽取 JSON：模型负责生成，Pydantic 负责最终裁判。
 
         防线的三层：
@@ -478,7 +513,7 @@ def create_app() -> FastAPI:
             max_tokens=payload.max_tokens,
         )
         return ExtractResponse(
-            id=_new_request_id(),
+            id=_current_request_id(request),
             created=int(time.time()),
             model=result.model,
             provider=result.provider,

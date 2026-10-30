@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from fastapi import FastAPI, Request
@@ -15,6 +16,8 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 from lab.core.errors import AppError
+
+logger = logging.getLogger(__name__)
 
 
 class ExtractionError(AppError):
@@ -35,12 +38,30 @@ _STATUS_BY_CODE: dict[str, int] = {
     "rate_limit": 429,
     "extraction_error": 502,
     "app_error": 500,
+    "internal_error": 500,
 }
 
 
-def error_body(code: str, message: str, detail: Any = None) -> dict[str, Any]:
-    """OpenAI 风格错误体：`{"error": {"code", "message", "detail"}}`。"""
+def _request_id(request: Request) -> str | None:
+    """中间件会把 request_id 放进 scope["state"]，这里统一读取。"""
+    return getattr(request.state, "request_id", None)
+
+
+def error_body(
+    code: str,
+    message: str,
+    detail: Any = None,
+    *,
+    request_id: str | None = None,
+) -> dict[str, Any]:
+    """统一错误体：`{"error": {"code", "message", "request_id", "detail"}}`。
+
+    `request_id` 是排查线上问题的第一入口：用户截图里的错误响应能直接对上
+    服务端日志，不需要再靠时间猜。
+    """
     error: dict[str, Any] = {"code": code, "message": message}
+    if request_id is not None:
+        error["request_id"] = request_id
     if detail is not None:
         error["detail"] = detail
     return {"error": error}
@@ -54,7 +75,12 @@ def register_exception_handlers(app: FastAPI) -> None:
         status = _STATUS_BY_CODE.get(exc.code, 500)
         return JSONResponse(
             status_code=status,
-            content=error_body(exc.code, exc.message, exc.detail),
+            content=error_body(
+                exc.code,
+                exc.message,
+                exc.detail,
+                request_id=_request_id(request),
+            ),
         )
 
     @app.exception_handler(RequestValidationError)
@@ -64,5 +90,24 @@ def register_exception_handlers(app: FastAPI) -> None:
         # exc.errors() 里可能夹着 ValueError 对象，必须先 jsonable_encoder 才能序列化
         return JSONResponse(
             status_code=422,
-            content=error_body("invalid_request", "请求参数校验失败", jsonable_encoder(exc.errors())),
+            content=error_body(
+                "invalid_request",
+                "请求参数校验失败",
+                jsonable_encoder(exc.errors()),
+                request_id=_request_id(request),
+            ),
+        )
+
+    @app.exception_handler(Exception)
+    async def _handle_unexpected_error(request: Request, exc: Exception) -> JSONResponse:
+        """兜底：未预期异常返回统一 500，不把堆栈/内部细节暴露给客户端。"""
+        request_id = _request_id(request)
+        logger.exception("未捕获异常 request_id=%s", request_id)
+        return JSONResponse(
+            status_code=500,
+            content=error_body(
+                "internal_error",
+                "服务内部错误",
+                request_id=request_id,
+            ),
         )

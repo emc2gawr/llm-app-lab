@@ -100,6 +100,7 @@ def test_chat_completions_success() -> None:
         "cost_usd": 0.000012,
     }
     assert body["id"].startswith("req-")
+    assert body["id"] == resp.headers["X-Request-ID"]
     assert fake.last_messages == [{"role": "user", "content": "你好"}]
 
 
@@ -113,6 +114,30 @@ def test_chat_completions_validation_error() -> None:
     body = resp.json()
     assert body["error"]["code"] == "invalid_request"
     assert body["error"]["message"] == "请求参数校验失败"
+    assert body["error"]["request_id"] == resp.headers["X-Request-ID"]
+
+
+def test_chat_completions_unexpected_error_returns_internal_error() -> None:
+    """未预期异常：兜底成 500 internal_error，不泄露堆栈细节。"""
+    fake = _FakeClient(error=RuntimeError("boom-secret"))
+    app = create_app()
+    app.dependency_overrides[get_client] = lambda: fake
+    # 兜底处理器会先发 500，再把异常重新抛给服务器日志；测试里关闭
+    # `raise_server_exceptions` 才能看到客户端实际收到的响应。
+    client = TestClient(app, raise_server_exceptions=False)
+
+    resp = client.post(
+        "/v1/chat/completions",
+        headers={"X-Request-ID": "trace-500"},
+        json={"messages": [{"role": "user", "content": "你好"}]},
+    )
+
+    assert resp.status_code == 500
+    body = resp.json()
+    assert body["error"]["code"] == "internal_error"
+    assert body["error"]["message"] == "服务内部错误"
+    assert body["error"]["request_id"] == "trace-500"
+    assert "boom-secret" not in resp.text
 
 
 def test_chat_completions_provider_error() -> None:
