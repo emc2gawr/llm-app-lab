@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
+from typing import Any
 
 from lab.core.config import Settings, get_settings
 from lab.core.cost import format_cost
@@ -58,14 +59,20 @@ class LLMClient:
         *,
         temperature: float = 0.7,
         max_tokens: int | None = None,
+        response_format: dict[str, Any] | None = None,
     ) -> LLMResponse:
-        """调一次模型：字符串会自动包装成 user message。"""
+        """调一次模型：字符串会自动包装成 user message。
+
+        `response_format` 透传给 provider；例如 `{"type": "json_object"}` 会启用
+        OpenAI 兼容的 JSON mode。是否真正遵守格式仍靠上层再做 Pydantic 校验。
+        """
         messages = [{"role": "user", "content": prompt}] if isinstance(prompt, str) else prompt
         request = LLMRequest(
             messages=messages,
             model=self.default_model,
             temperature=temperature,
             max_tokens=max_tokens,
+            response_format=response_format,
         )
         response = self.chain.complete(request)
         self.total_cost_usd += response.cost_usd

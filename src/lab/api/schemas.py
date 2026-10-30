@@ -8,9 +8,9 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 Role = Literal["system", "user", "assistant"]
 
@@ -93,3 +93,45 @@ class ChatCompletionChunk(BaseModel):
     created: int
     model: str
     choices: list[ChunkChoice]
+
+
+class ExtractRequest(BaseModel):
+    """结构化抽取请求：原文 + 目标 JSON Schema。
+
+    字段 `json_schema` 对外暴露的名字是 `schema`（JSON Schema 的惯用叫法），
+    因为 `schema` 在 Pydantic 里有历史包袱，内部改用 `json_schema` 避免冲突。
+    """
+
+    text: str = Field(min_length=1, description="待抽取的原文")
+    json_schema: dict[str, Any] = Field(
+        alias="schema",
+        description="目标 JSON Schema；当前支持 type=object 的扁平对象",
+    )
+    temperature: float = Field(default=0.0, ge=0.0, le=2.0, description="抽取任务建议低温")
+    max_tokens: int | None = Field(default=None, ge=1, description="最大生成 token 数")
+
+    # 允许客户端用 `json_schema` 或 `schema` 两种名字传；OpenAPI 仍显示 `schema`。
+    model_config = ConfigDict(populate_by_name=True)
+
+    @field_validator("json_schema")
+    @classmethod
+    def _validate_json_schema(cls, value: dict[str, Any]) -> dict[str, Any]:
+        """在请求入口就拦住不支持的 schema，避免调用模型后才发现无法校验。"""
+        if value.get("type") != "object":
+            raise ValueError("schema 的 type 必须是 object")
+        properties = value.get("properties")
+        if not isinstance(properties, dict) or not properties:
+            raise ValueError("schema.properties 必须是非空对象")
+        return value
+
+
+class ExtractResponse(BaseModel):
+    """结构化抽取响应：`data` 是已通过 Pydantic 校验的 JSON 对象。"""
+
+    id: str
+    object: Literal["extraction"] = "extraction"
+    created: int
+    model: str
+    provider: str
+    data: dict[str, Any]
+    usage: UsageOut

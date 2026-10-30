@@ -40,6 +40,10 @@ class OpenAICompatProvider(BaseProvider):
         }
         if req.max_tokens is not None:
             body["max_tokens"] = req.max_tokens
+        # JSON mode：让模型必须返回一个合法 JSON 对象（不是 Markdown 代码块）。
+        # 这是「请求侧」的约束；响应侧还要用 Pydantic 再校验一次，双保险。
+        if req.response_format is not None:
+            body["response_format"] = req.response_format
         headers = {
             "Authorization": f"Bearer {self.api_key}",
             "Content-Type": "application/json",

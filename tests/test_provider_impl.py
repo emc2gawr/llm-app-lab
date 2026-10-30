@@ -49,6 +49,20 @@ def test_openai_compat_build_request() -> None:
     assert body["messages"] == [{"role": "user", "content": "hi"}]
 
 
+def test_openai_compat_build_request_includes_response_format() -> None:
+    """JSON mode 参数必须透传到厂商请求体，而不是停在 API 层。"""
+    provider = OpenAICompatProvider(settings=_settings())
+    req = LLMRequest(
+        messages=[{"role": "user", "content": "hi"}],
+        model="deepseek/deepseek-flash",
+        response_format={"type": "json_object"},
+    )
+
+    _, _, body = provider.build_request(req)
+
+    assert body["response_format"] == {"type": "json_object"}
+
+
 def test_deepseek_disables_thinking() -> None:
     provider = DeepSeekProvider(settings=_settings())
     _, _, body = provider.build_request(_request())

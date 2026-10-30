@@ -16,6 +16,13 @@ from fastapi.responses import JSONResponse
 
 from lab.core.errors import AppError
 
+
+class ExtractionError(AppError):
+    """模型返回的文本无法解析成 JSON，或不符合调用方给的 schema。"""
+
+    code = "extraction_error"
+
+
 # 业务错误码 -> HTTP 状态码。语义对照：
 # 502 = 上游（模型服务）出错；504 = 上游超时；429 = 被上游限流；500 = 我们自己配置错
 _STATUS_BY_CODE: dict[str, int] = {
@@ -26,6 +33,7 @@ _STATUS_BY_CODE: dict[str, int] = {
     "provider_connection": 502,
     "provider_timeout": 504,
     "rate_limit": 429,
+    "extraction_error": 502,
     "app_error": 500,
 }
 

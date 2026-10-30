@@ -38,6 +38,9 @@ class LLMRequest:
     temperature: float = 0.7
     max_tokens: int | None = None
     stream: bool = False
+    # OpenAI 兼容的 structured output 开关，例如 {"type": "json_object"}。
+    # 放在统一请求里而不是 API 层，保证所有 provider 都能复用同一套模板方法。
+    response_format: dict[str, Any] | None = None
 
 
 @dataclass

@@ -1,4 +1,4 @@
-"""W2-D1/D2：FastAPI 应用骨架、非流式聊天、SSE 流式聊天。
+"""W2-D1/D2/D3：FastAPI 应用骨架、非流式聊天、SSE 流式聊天、结构化抽取。
 
 为什么用 `create_app()` 工厂函数，而不是在模块顶层直接 `app = FastAPI()`？
 1. 测试可以创建多个互不影响的 app 实例（配合 `dependency_overrides` 换假客户端）；
@@ -9,6 +9,7 @@
 - `GET /healthz`：存活探针
 - `POST /v1/chat/completions`：OpenAI 兼容对话；`stream=false` 返回 JSON，
   `stream=true` 返回 `text/event-stream`（SSE）
+- `POST /v1/extract`：按 JSON Schema 从自然语言中抽取结构化对象
 
 W2-D2 模块 3 的加固点（参考 LiteLLM Proxy 的实现）：
 - `ClosingStreamingResponse`：客户端断开 / 响应结束时关闭上游生成器，
@@ -28,11 +29,12 @@ from typing import Any, Protocol
 
 from fastapi import FastAPI, Request
 from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, create_model
 from starlette.concurrency import run_in_threadpool
 from starlette.types import Receive, Scope, Send
 
 from lab.api.deps import ClientDep
-from lab.api.errors import error_body, register_exception_handlers
+from lab.api.errors import ExtractionError, error_body, register_exception_handlers
 from lab.api.schemas import (
     AssistantMessage,
     ChatCompletionChunk,
@@ -41,12 +43,20 @@ from lab.api.schemas import (
     Choice,
     ChunkChoice,
     DeltaMessage,
+    ExtractRequest,
+    ExtractResponse,
     UsageOut,
 )
 from lab.core.errors import AppError
 
 APP_NAME = "llm-app-lab"
 APP_VERSION = "0.2.0"
+
+# 抽取任务的系统提示词：明确“只输出 JSON”，配合 response_format 双重约束。
+EXTRACT_SYSTEM_PROMPT = (
+    "你是一个严格的数据抽取引擎。只输出一个 JSON 对象，不要输出 Markdown 代码块、"
+    "解释文字或任何额外内容。输出必须符合用户提供的 JSON Schema。"
+)
 
 # 默认 15 秒没有新 chunk 就发一次 SSE 注释心跳。
 # 这个值要小于常见反代（Nginx/网关）的 read timeout，通常它默认 60s。
@@ -67,6 +77,70 @@ def _new_request_id() -> str:
 def _display_model(requested_model: str) -> str:
     """把 `deepseek/deepseek-flash` 变成 OpenAI 风格的 `deepseek-flash`。"""
     return requested_model.split("/", 1)[1] if "/" in requested_model else requested_model
+
+
+# JSON Schema 的 type -> Python 类型。先覆盖最常用的标量和容器；
+# 嵌套 object / 复杂联合类型留给 D3 模块 2（重试与修复）再扩展。
+_JSON_TYPE_MAP: dict[str, Any] = {
+    "string": str,
+    "integer": int,
+    "number": float,
+    "boolean": bool,
+}
+
+
+def _json_type_to_python(prop: dict[str, Any]) -> Any:
+    """把单个字段的 JSON Schema 定义映射成 Python 类型。"""
+    type_name = prop.get("type")
+    if type_name == "array":
+        return list[Any]
+    if type_name == "object":
+        return dict[str, Any]
+    if not isinstance(type_name, str):
+        return Any
+    return _JSON_TYPE_MAP.get(type_name, Any)
+
+
+def _schema_to_pydantic(schema: dict[str, Any]) -> type[BaseModel]:
+    """把扁平的 object schema 动态转成 Pydantic 模型。
+
+    为什么不用 `json.loads` 后手工判断类型：
+    - Pydantic 会统一处理必填字段、类型转换和错误信息；
+    - 同一个 schema 既能给模型看，也能在本地做最终裁判，避免“模型说它是 JSON”就信。
+    """
+    properties = schema.get("properties") or {}
+    required = set(schema.get("required") or [])
+    fields: dict[str, Any] = {}
+    for name, prop in properties.items():
+        if not isinstance(prop, dict):
+            raise ExtractionError("JSON Schema 字段定义不合法", detail=f"字段 {name} 必须是对象")
+        field_type = _json_type_to_python(prop)
+        description = prop.get("description")
+        if name in required:
+            fields[name] = (field_type, Field(..., description=description))
+        else:
+            # 非必填字段允许缺失；`field_type | None` 同时接受 null。
+            fields[name] = (field_type | None, Field(default=None, description=description))
+    return create_model("ExtractResult", __config__=ConfigDict(extra="forbid"), **fields)
+
+
+def _parse_extraction(content: str, schema: dict[str, Any]) -> dict[str, Any]:
+    """解析模型输出，再用动态 Pydantic 模型做最终校验。"""
+    try:
+        parsed = json.loads(content)
+    except json.JSONDecodeError as exc:
+        raise ExtractionError("模型返回的内容不是合法 JSON", detail=content[:300]) from exc
+
+    if not isinstance(parsed, dict):
+        raise ExtractionError("模型返回的 JSON 不是对象", detail=type(parsed).__name__)
+
+    try:
+        result_model = _schema_to_pydantic(schema)
+        validated = result_model.model_validate(parsed)
+    except ValidationError as exc:
+        raise ExtractionError("模型返回的 JSON 不符合 schema", detail=str(exc)[:500]) from exc
+
+    return validated.model_dump()
 
 
 def _next_or_none(iterator: Iterator[str]) -> str | None:
@@ -282,6 +356,53 @@ def create_app() -> FastAPI:
                 # Nginx 默认会缓冲响应；这个头让它逐块转发（生产部署时很关键）
                 "X-Accel-Buffering": "no",
             },
+        )
+
+    @app.post(
+        "/v1/extract",
+        response_model=ExtractResponse,
+        tags=["extract"],
+        summary="按 JSON Schema 抽取结构化数据",
+    )
+    def extract(payload: ExtractRequest, client: ClientDep) -> ExtractResponse:
+        """从自然语言中抽取 JSON：模型负责生成，Pydantic 负责最终裁判。
+
+        防线的三层：
+        1. 提示词明确要求“只输出 JSON 对象”；
+        2. `response_format={"type": "json_object"}` 让 OpenAI 兼容服务启用 JSON mode；
+        3. 本地 `json.loads` + 动态 Pydantic 模型校验，模型说“这是 JSON”不算数。
+        """
+        schema_text = json.dumps(payload.json_schema, ensure_ascii=False)
+        messages = [
+            {"role": "system", "content": EXTRACT_SYSTEM_PROMPT},
+            {
+                "role": "user",
+                "content": (
+                    "请严格按下面的 JSON Schema 抽取字段，不要臆造原文没有的信息：\n"
+                    f"{schema_text}\n\n"
+                    f"原文：\n{payload.text}"
+                ),
+            },
+        ]
+        result = client.complete(
+            messages,
+            temperature=payload.temperature,
+            max_tokens=payload.max_tokens,
+            response_format={"type": "json_object"},
+        )
+        data = _parse_extraction(result.content, payload.json_schema)
+        return ExtractResponse(
+            id=_new_request_id(),
+            created=int(time.time()),
+            model=result.model,
+            provider=result.provider,
+            data=data,
+            usage=UsageOut(
+                prompt_tokens=result.usage.prompt_tokens,
+                completion_tokens=result.usage.completion_tokens,
+                total_tokens=result.usage.total_tokens,
+                cost_usd=result.cost_usd,
+            ),
         )
 
     return app
