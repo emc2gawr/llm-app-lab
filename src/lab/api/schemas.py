@@ -1,0 +1,71 @@
+"""W2-D1：Pydantic 请求/响应模型。
+
+为什么单独一层 schema：
+- 校验与业务解耦：非法请求在进入 `LLMClient` 之前就被 422 拦掉；
+- 同一份模型自动生成 OpenAPI 文档（`/docs`）；
+- 字段命名对齐 OpenAI Chat Completions，客户端改个 `base_url` 就能接进来。
+"""
+
+from __future__ import annotations
+
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+Role = Literal["system", "user", "assistant"]
+
+
+class ChatMessage(BaseModel):
+    """一条对话消息。"""
+
+    role: Role = Field(description="消息角色")
+    content: str = Field(min_length=1, description="消息正文，空字符串不允许")
+
+
+class ChatCompletionRequest(BaseModel):
+    """OpenAI 兼容请求体的最小子集。"""
+
+    model: str | None = Field(
+        default=None,
+        description="模型名；W2 只接一个部署，留空则用服务端默认模型",
+    )
+    messages: list[ChatMessage] = Field(min_length=1, description="至少一条消息")
+    temperature: float = Field(default=0.7, ge=0.0, le=2.0, description="采样温度")
+    max_tokens: int | None = Field(default=None, ge=1, description="最大生成 token 数")
+    stream: bool = Field(default=False, description="是否 SSE 流式；D1 暂未实现")
+
+
+class UsageOut(BaseModel):
+    """响应里的 token 用量与成本。"""
+
+    prompt_tokens: int
+    completion_tokens: int
+    total_tokens: int
+    cost_usd: float
+
+
+class AssistantMessage(BaseModel):
+    """助手回复消息。"""
+
+    role: Literal["assistant"] = "assistant"
+    content: str
+
+
+class Choice(BaseModel):
+    """一个候选回复。当前只生成一个。"""
+
+    index: int = 0
+    message: AssistantMessage
+    finish_reason: str = "stop"
+
+
+class ChatCompletionResponse(BaseModel):
+    """OpenAI 兼容的非流式响应。"""
+
+    id: str
+    object: Literal["chat.completion"] = "chat.completion"
+    created: int
+    model: str
+    provider: str
+    choices: list[Choice]
+    usage: UsageOut
