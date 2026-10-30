@@ -17,7 +17,12 @@ import httpx
 
 from lab.core.config import Settings, get_settings
 from lab.core.cost import Usage, estimate_cost
-from lab.core.errors import ProviderError, ProviderTimeoutError, RateLimitError
+from lab.core.errors import (
+    ProviderError,
+    ProviderServerError,
+    ProviderTimeoutError,
+    RateLimitError,
+)
 
 
 @dataclass
@@ -77,6 +82,8 @@ class BaseProvider(ABC):
             status = exc.response.status_code
             if status == 429:
                 raise RateLimitError("上游限流", detail=str(exc)) from exc
+            if status >= 500:
+                raise ProviderServerError(f"上游返回 {status}", detail=str(exc)) from exc
             raise ProviderError(f"上游返回 {status}", detail=str(exc)) from exc
         except httpx.RequestError as exc:
             raise ProviderError("上游连接失败", detail=str(exc)) from exc

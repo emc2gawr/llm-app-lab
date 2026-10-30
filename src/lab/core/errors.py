@@ -30,6 +30,12 @@ class ProviderError(AppError):
     code = "provider_error"
 
 
+class ProviderServerError(ProviderError):
+    """上游 5xx（可重试）。"""
+
+    code = "provider_server_error"
+
+
 class ProviderTimeoutError(ProviderError):
     """上游超时（自定义，别和内置 TimeoutError 混）。"""
 

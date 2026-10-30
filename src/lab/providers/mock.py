@@ -20,10 +20,20 @@ class MockProvider(BaseProvider):
         *,
         content: str = "mock response",
         usage: Usage | None = None,
+        name: str | None = None,
+        error: Exception | None = None,
     ) -> None:
         super().__init__(settings)
         self._content = content
         self._usage = usage or Usage(prompt_tokens=5, completion_tokens=3)
+        self.name = name or "mock"
+        self._error = error
+
+    def complete(self, req: LLMRequest) -> LLMResponse:
+        """测试用：可以注入一个异常，模拟 provider 故障。"""
+        if self._error is not None:
+            raise self._error
+        return super().complete(req)
 
     def build_request(self, req: LLMRequest) -> tuple[str, dict[str, str], dict[str, Any]]:
         return (
