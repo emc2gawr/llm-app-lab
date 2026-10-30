@@ -30,23 +30,33 @@ elapsed  : 640 ms
 
 ---
 
-## W1 · Python 工程化 + 异步
+## W1 · Python 工程化 + 异步（2026-10-30 完成）
 
 | 天 | 任务 | 状态 | 产出 |
 |---|---|---|---|
 | D1 | 类型注解（`Optional`/`Union`/`Generic`/`Protocol`/`TypedDict`）+ 重构旧脚本 | 完成 | `src/lab/types_demo.py` |
-| D2 | `asyncio`（create_task/gather/Semaphore/wait_for）+ httpx 并发 100 请求 benchmark | 完成 | 同步 vs 异步耗时对比 |
-| D3 | 日志 + 配置 + 异常体系（`pydantic-settings` / `AppError` 层级 + 错误码） | 完成 | `src/lab/core/` |
-| D4 | uv + ruff + mypy + pytest（含 `pytest-asyncio`） | 未开始 | 全绿 |
-| D5 | **主任务**：`llm-cli`（3 provider / 超时 / 指数退避重试 / token 统计） | 未开始 | `uv run llm-cli "..."` |
-| D6 | 复盘 + 博客 1《asyncio 并发调用 LLM 的 5 个坑》 | 未开始 | 博客链接 |
+| D2 | `asyncio`（create_task/gather/Semaphore/wait_for）+ httpx 并发 100 请求 benchmark | 完成 | 同步 6.00s vs 异步顺序 20.02s vs 并发×5 2.60s |
+| D3 | 日志 + 配置 + 异常体系（`pydantic-settings` / `AppError` 层级 + 错误码） | 完成 | `src/lab/core/{config,errors,logging}.py` |
+| D4 | uv + ruff + mypy + pytest（含 `pytest-asyncio`） | 完成 | 工具链全绿，44 个测试 |
+| D5 | **主任务**：`llm-cli`（多 provider / 超时 / 指数退避重试 / token 统计 / 成本） | 完成 | `uv run llm-cli chat "..."`（DeepSeek 实测） |
+| D6 | 复盘 + 博客《从 hello.py 到 llm-cli》 | 完成 | `E:\learn\blog\02-hello-to-llm-cli.md` |
 
 ### W1 周验收
 
-- [ ] `llm-cli` 能对 3 家 provider 发请求，失败自动重试 3 次，打印 token 与耗时
-- [ ] `pytest` 至少 3 个测试（正常 / 超时 / 重试）
-- [ ] `ruff check` 与 `mypy` 零错误
-- [ ] 1 篇博客
+- [x] `llm-cli` 可运行：DeepSeek 真实调用成功；OpenAI 兼容 provider 与 MockProvider 可切换（第三家真实 key 待补）
+- [x] `pytest` 44 个测试（正常 / 超时 / 重试 / fallback / 成本 / CLI）
+- [x] `ruff check` 与 `mypy` 零错误
+- [x] 1 篇博客（W1 复盘）
+
+### W1 关键数字
+
+| 指标 | 数值 |
+|---|---|
+| 测试数量 | 44 |
+| 源文件 mypy 检查 | 29 个文件零错误 |
+| `llm-cli` 单次调用 | tokens=25，cost=$0.000020，latency≈1.5s |
+| 重试策略 | 3 次，0.5s/1s 指数退避 + jitter |
+| fallback | 顺序 fallback + 失败 3 次冷却 60s |
 
 ---
 
@@ -54,12 +64,10 @@ elapsed  : 640 ms
 
 > 模板见 `02-12周学习路径与方法.md` 1.5 节。新的放最上面。
 
-<!--
-## W1 复盘（2026-11-01）
-- 本周交付：
-- 简历新增的一句话：
-- 最大的卡点及解决方式：
-- 一个 badcase / 失败模式：
-- 一个量化数字：
-- 下周第一件事：
--->
+## W1 复盘（2026-10-30）
+- 本周交付：`llm-cli` 0.1（provider 抽象 / 重试 / fallback / 成本 / CLI），44 个测试全绿
+- 简历新增的一句话：实现了一个多 provider LLM CLI，支持超时重试、故障切换与按 token 成本核算，44 个单测覆盖核心路径
+- 最大的卡点及解决方式：`openai/deepseek-flash` 能调通但算不出成本 → 发现 model 前缀同时是路由键和计价键，改用 `deepseek/deepseek-flash`
+- 一个 badcase / 失败模式：SSL `UNEXPECTED_EOF_WHILE_READING`（代理瞬断）→ 新增 `ProviderConnectionError` 并加入重试白名单
+- 一个量化数字：一次 25 token 的调用成本 $0.000020；44 个测试全绿
+- 下周第一件事：W2 用 FastAPI 把 `LLMClient` 包成 `/v1/chat/completions`，加 SSE 流式
