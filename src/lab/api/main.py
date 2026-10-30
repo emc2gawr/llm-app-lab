@@ -29,6 +29,7 @@ from typing import Any, Protocol
 
 from fastapi import FastAPI, Request
 from fastapi.responses import StreamingResponse
+from json_repair import loads as repair_json_loads
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, create_model
 from starlette.concurrency import run_in_threadpool
 from starlette.types import Receive, Scope, Send
@@ -58,6 +59,11 @@ EXTRACT_SYSTEM_PROMPT = (
     "解释文字或任何额外内容。输出必须符合用户提供的 JSON Schema。"
 )
 
+# 解析失败时最多调用模型几次：第一次 + 最多两次纠错重试。
+# 为什么限制 3 次：每次重试都是真实 token 成本；3 次还失败说明任务本身不适合当前模型，
+# 继续重试只会烧钱并拖长响应时间。
+EXTRACT_MAX_ATTEMPTS = 3
+
 # 默认 15 秒没有新 chunk 就发一次 SSE 注释心跳。
 # 这个值要小于常见反代（Nginx/网关）的 read timeout，通常它默认 60s。
 KEEPALIVE_INTERVAL_S = 15.0
@@ -79,8 +85,8 @@ def _display_model(requested_model: str) -> str:
     return requested_model.split("/", 1)[1] if "/" in requested_model else requested_model
 
 
-# JSON Schema 的 type -> Python 类型。先覆盖最常用的标量和容器；
-# 嵌套 object / 复杂联合类型留给 D3 模块 2（重试与修复）再扩展。
+# JSON Schema 的 type -> Python 类型。支持标量、数组和嵌套 object；
+# `$ref` / `anyOf` 等高级特性暂不支持，未识别的类型退化为 Any（不阻断抽取）。
 _JSON_TYPE_MAP: dict[str, Any] = {
     "string": str,
     "integer": int,
@@ -89,51 +95,80 @@ _JSON_TYPE_MAP: dict[str, Any] = {
 }
 
 
-def _json_type_to_python(prop: dict[str, Any]) -> Any:
+def _json_type_to_python(prop: dict[str, Any], *, model_name: str) -> Any:
     """把单个字段的 JSON Schema 定义映射成 Python 类型。"""
     type_name = prop.get("type")
-    if type_name == "array":
-        return list[Any]
     if type_name == "object":
+        properties = prop.get("properties")
+        if isinstance(properties, dict) and properties:
+            return _schema_to_pydantic(prop, model_name=model_name)
         return dict[str, Any]
+    if type_name == "array":
+        items = prop.get("items")
+        if isinstance(items, dict):
+            item_type = _json_type_to_python(items, model_name=f"{model_name}Item")
+            # item_type 是运行时动态生成的类型，mypy 无法把它当类型变量处理。
+            return list[item_type]  # type: ignore[valid-type]
+        return list[Any]
     if not isinstance(type_name, str):
         return Any
     return _JSON_TYPE_MAP.get(type_name, Any)
 
 
-def _schema_to_pydantic(schema: dict[str, Any]) -> type[BaseModel]:
-    """把扁平的 object schema 动态转成 Pydantic 模型。
+def _schema_to_pydantic(
+    schema: dict[str, Any], *, model_name: str = "ExtractResult"
+) -> type[BaseModel]:
+    """把 object schema 递归转成 Pydantic 模型。
 
     为什么不用 `json.loads` 后手工判断类型：
     - Pydantic 会统一处理必填字段、类型转换和错误信息；
     - 同一个 schema 既能给模型看，也能在本地做最终裁判，避免“模型说它是 JSON”就信。
+
+    嵌套 object 会递归生成一个子模型；数组的 `items` 也会递归解析，
+    因此 `[{...}, {...}]` 这种常见结构也能逐项校验，而不是只当 `list[Any]` 放过。
     """
-    properties = schema.get("properties") or {}
+    properties = schema.get("properties")
+    if not isinstance(properties, dict) or not properties:
+        raise ExtractionError("JSON Schema 必须包含非空 properties", detail=model_name)
+
     required = set(schema.get("required") or [])
     fields: dict[str, Any] = {}
     for name, prop in properties.items():
         if not isinstance(prop, dict):
             raise ExtractionError("JSON Schema 字段定义不合法", detail=f"字段 {name} 必须是对象")
-        field_type = _json_type_to_python(prop)
+        field_type = _json_type_to_python(prop, model_name=f"{model_name}_{name}")
         description = prop.get("description")
         if name in required:
             fields[name] = (field_type, Field(..., description=description))
         else:
             # 非必填字段允许缺失；`field_type | None` 同时接受 null。
             fields[name] = (field_type | None, Field(default=None, description=description))
-    return create_model("ExtractResult", __config__=ConfigDict(extra="forbid"), **fields)
+    return create_model(model_name, __config__=ConfigDict(extra="forbid"), **fields)
 
 
-def _parse_extraction(content: str, schema: dict[str, Any]) -> dict[str, Any]:
-    """解析模型输出，再用动态 Pydantic 模型做最终校验。"""
+def _load_json_with_repair(content: str) -> dict[str, Any]:
+    """先严格解析；失败后用 json_repair 修复，但最终必须是一个 JSON 对象。
+
+    典型可修复场景：模型输出尾逗号、单引号、少右括号、Markdown 代码块包裹等。
+    """
     try:
-        parsed = json.loads(content)
-    except json.JSONDecodeError as exc:
-        raise ExtractionError("模型返回的内容不是合法 JSON", detail=content[:300]) from exc
+        parsed: Any = json.loads(content)
+    except json.JSONDecodeError:
+        try:
+            parsed = repair_json_loads(content)
+        except Exception as exc:  # json_repair 可能抛 ValueError/TypeError
+            raise ExtractionError("模型返回的内容不是合法 JSON", detail=content[:300]) from exc
+        if not isinstance(parsed, dict):
+            raise ExtractionError("模型返回的内容不是合法 JSON", detail=content[:300]) from None
 
     if not isinstance(parsed, dict):
         raise ExtractionError("模型返回的 JSON 不是对象", detail=type(parsed).__name__)
+    return parsed
 
+
+def _parse_extraction(content: str, schema: dict[str, Any]) -> dict[str, Any]:
+    """解析模型输出（允许 json_repair 修复），再用动态 Pydantic 模型做最终校验。"""
+    parsed = _load_json_with_repair(content)
     try:
         result_model = _schema_to_pydantic(schema)
         validated = result_model.model_validate(parsed)
@@ -141,6 +176,56 @@ def _parse_extraction(content: str, schema: dict[str, Any]) -> dict[str, Any]:
         raise ExtractionError("模型返回的 JSON 不符合 schema", detail=str(exc)[:500]) from exc
 
     return validated.model_dump()
+
+
+def _extract_with_retry(
+    client: Any,
+    messages: list[dict[str, str]],
+    schema: dict[str, Any],
+    *,
+    temperature: float,
+    max_tokens: int | None,
+) -> tuple[Any, dict[str, Any]]:
+    """抽取失败时把错误反馈给模型，让它按 schema 重新输出。
+
+    只在“解析失败 / 不符合 schema”时重试；如果是 provider 超时、限流或网络错误，
+    直接向上抛，交给 core 层的 RetryPolicy / FallbackChain 处理，避免两层各重试一遍。
+    """
+    conversation = list(messages)
+    last_error: ExtractionError | None = None
+
+    for attempt in range(1, EXTRACT_MAX_ATTEMPTS + 1):
+        result = client.complete(
+            conversation,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            response_format={"type": "json_object"},
+        )
+        try:
+            data = _parse_extraction(result.content, schema)
+        except ExtractionError as exc:
+            last_error = exc
+            if attempt >= EXTRACT_MAX_ATTEMPTS:
+                break
+            # 把模型上一次的错误输出和“哪里错了”一起喂回去，给它一次纠正机会。
+            conversation = [
+                *conversation,
+                {"role": "assistant", "content": result.content},
+                {
+                    "role": "user",
+                    "content": (
+                        f"你上一次的输出不符合要求：{exc.message}。"
+                        "请只重新输出一个符合下面 JSON Schema 的 JSON 对象，不要解释：\n"
+                        f"{json.dumps(schema, ensure_ascii=False)}"
+                    ),
+                },
+            ]
+            continue
+        return result, data
+
+    if last_error is None:  # pragma: no cover - 循环至少执行一次
+        raise ExtractionError("结构化抽取失败")
+    raise last_error
 
 
 def _next_or_none(iterator: Iterator[str]) -> str | None:
@@ -370,7 +455,8 @@ def create_app() -> FastAPI:
         防线的三层：
         1. 提示词明确要求“只输出 JSON 对象”；
         2. `response_format={"type": "json_object"}` 让 OpenAI 兼容服务启用 JSON mode；
-        3. 本地 `json.loads` + 动态 Pydantic 模型校验，模型说“这是 JSON”不算数。
+        3. 本地 `json.loads` + `json_repair` 修复 + 动态 Pydantic 模型校验，模型说“这是 JSON”不算数；
+        4. 解析或校验失败时，把错误反馈给模型重试，最多 `EXTRACT_MAX_ATTEMPTS` 次。
         """
         schema_text = json.dumps(payload.json_schema, ensure_ascii=False)
         messages = [
@@ -384,13 +470,13 @@ def create_app() -> FastAPI:
                 ),
             },
         ]
-        result = client.complete(
+        result, data = _extract_with_retry(
+            client,
             messages,
+            payload.json_schema,
             temperature=payload.temperature,
             max_tokens=payload.max_tokens,
-            response_format={"type": "json_object"},
         )
-        data = _parse_extraction(result.content, payload.json_schema)
         return ExtractResponse(
             id=_new_request_id(),
             created=int(time.time()),
