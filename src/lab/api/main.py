@@ -1,4 +1,4 @@
-"""W2-D1/D2/D3：FastAPI 应用骨架、非流式聊天、SSE 流式聊天、结构化抽取。
+"""W2-D1/D2/D3/D4/D5：FastAPI 应用骨架、非流式聊天、SSE 流式聊天、结构化抽取、演示页。
 
 为什么用 `create_app()` 工厂函数，而不是在模块顶层直接 `app = FastAPI()`？
 1. 测试可以创建多个互不影响的 app 实例（配合 `dependency_overrides` 换假客户端）；
@@ -6,6 +6,7 @@
 3. uvicorn 仍可用 `lab.api.main:app` 启动（模块末尾保留一个默认实例）。
 
 本模块路由：
+- `GET /`：浏览器打字机演示页（D5）
 - `GET /healthz`：存活探针
 - `POST /v1/chat/completions`：OpenAI 兼容对话；`stream=false` 返回 JSON，
   `stream=true` 返回 `text/event-stream`（SSE）
@@ -30,7 +31,7 @@ from typing import Any, Protocol
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import HTMLResponse, StreamingResponse
 from json_repair import loads as repair_json_loads
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, create_model
 from starlette.concurrency import run_in_threadpool
@@ -39,6 +40,7 @@ from starlette.types import Receive, Scope, Send
 from lab.api.deps import ClientDep
 from lab.api.errors import ExtractionError, error_body, register_exception_handlers
 from lab.api.middleware import AccessLogMiddleware, RequestIdMiddleware
+from lab.api.page import INDEX_HTML
 from lab.api.schemas import (
     AssistantMessage,
     ChatCompletionChunk,
@@ -392,6 +394,11 @@ def create_app(*, cors_origins: list[str] | None = None, log_level: str = "INFO"
     app.add_middleware(RequestIdMiddleware)
     app.add_middleware(AccessLogMiddleware)
     register_exception_handlers(app)
+
+    @app.get("/", response_class=HTMLResponse, include_in_schema=False)
+    def index() -> str:
+        """返回单页演示页面；这是 D5 的浏览器验收入口。"""
+        return INDEX_HTML
 
     @app.get("/healthz", tags=["ops"], summary="健康检查")
     def healthz() -> dict[str, Any]:
