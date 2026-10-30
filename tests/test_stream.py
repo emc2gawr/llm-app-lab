@@ -3,7 +3,7 @@
 覆盖：
 - MockProvider 按字符产出
 - OpenAI 兼容 SSE 解析（data: {...} + [DONE]）
-- 流式超时映射
+- 流式超时映射（连接阶段 + 读取中途）
 - LLMClient.stream 委托链
 - 流式 fallback：只在第一个 chunk 之前切换 provider
 """
@@ -38,9 +38,15 @@ def _settings() -> Settings:
 class _FakeStreamResponse:
     """极简版 httpx.Response：只实现流式路径用到的接口。"""
 
-    def __init__(self, lines: list[str], status_code: int = 200) -> None:
+    def __init__(
+        self,
+        lines: list[str],
+        status_code: int = 200,
+        iter_exc: Exception | None = None,
+    ) -> None:
         self._lines = lines
         self.status_code = status_code
+        self._iter_exc = iter_exc
 
     def __enter__(self) -> _FakeStreamResponse:
         return self
@@ -55,6 +61,8 @@ class _FakeStreamResponse:
             raise httpx.HTTPStatusError("bad status", request=request, response=response)
 
     def iter_lines(self) -> Iterator[str]:
+        if self._iter_exc is not None:
+            raise self._iter_exc
         yield from self._lines
 
 
@@ -63,6 +71,7 @@ class _FakeStreamClient:
 
     lines: list[str] = []
     exc: Exception | None = None
+    iter_exc: Exception | None = None
     last_json: dict[str, Any] = {}
 
     def __init__(self, *args: object, **kwargs: object) -> None:
@@ -78,7 +87,7 @@ class _FakeStreamClient:
         type(self).last_json = kwargs.get("json", {})
         if self.exc is not None:
             raise self.exc
-        return _FakeStreamResponse(self.lines)
+        return _FakeStreamResponse(self.lines, iter_exc=self.iter_exc)
 
 
 def _req() -> LLMRequest:
@@ -117,9 +126,26 @@ def test_openai_compat_stream_parses_sse(monkeypatch: pytest.MonkeyPatch) -> Non
 
 
 def test_stream_maps_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
-    """流式请求超时同样映射成 ProviderTimeoutError。"""
+    """流式请求在连接阶段超时，映射成 ProviderTimeoutError。"""
     _FakeStreamClient.lines = []
     _FakeStreamClient.exc = httpx.TimeoutException("read timed out")
+    monkeypatch.setattr("lab.providers.base.httpx.Client", _FakeStreamClient)
+
+    provider = OpenAICompatProvider(
+        settings=_settings(), base_url="https://example.com", api_key="sk-test"
+    )
+
+    with pytest.raises(ProviderTimeoutError):
+        list(provider.complete_stream(_req()))
+
+
+def test_stream_maps_read_timeout_midway(monkeypatch: pytest.MonkeyPatch) -> None:
+    """已经建立连接、读取 SSE 行时超时，也要映射成 ProviderTimeoutError。"""
+    _FakeStreamClient.lines = []
+    _FakeStreamClient.exc = None
+    monkeypatch.setattr(
+        _FakeStreamClient, "iter_exc", httpx.ReadTimeout("read timed out")
+    )
     monkeypatch.setattr("lab.providers.base.httpx.Client", _FakeStreamClient)
 
     provider = OpenAICompatProvider(

@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
-from collections.abc import Iterator
+import time
+from collections.abc import AsyncIterator, Iterator
 
 from fastapi.testclient import TestClient
 
 from lab.api.deps import get_client
-from lab.api.main import create_app
+from lab.api.main import _sse_stream, create_app
 from lab.core.client import LLMClient
 from lab.core.config import Settings
 from lab.core.errors import ProviderError
@@ -67,6 +69,51 @@ def _sse_lines(client: TestClient, **payload: object) -> list[str]:
         return [line for line in resp.iter_lines() if line]
 
 
+class _FakeRequest:
+    """只实现 `_sse_stream` 用到的 `is_disconnected()`。"""
+
+    def __init__(self, disconnect_after: int | None = None) -> None:
+        self._calls = 0
+        self._disconnect_after = disconnect_after
+
+    async def is_disconnected(self) -> bool:
+        self._calls += 1
+        return self._disconnect_after is not None and self._calls > self._disconnect_after
+
+
+class _TrackedIterator:
+    """可观察 `close()` 是否被调用的同步迭代器。"""
+
+    def __init__(self, chunks: tuple[str, ...]) -> None:
+        self._chunks = iter(chunks)
+        self.closed = False
+
+    def __iter__(self) -> _TrackedIterator:
+        return self
+
+    def __next__(self) -> str:
+        return next(self._chunks)
+
+    def close(self) -> None:
+        self.closed = True
+
+
+class _SlowIterator(_TrackedIterator):
+    """每取一块先睡一会儿，用来看心跳是否在等待期间发出来。"""
+
+    def __init__(self, chunks: tuple[str, ...], delay: float = 0.05) -> None:
+        super().__init__(chunks)
+        self._delay = delay
+
+    def __next__(self) -> str:
+        time.sleep(self._delay)
+        return super().__next__()
+
+
+async def _collect(stream: AsyncIterator[str]) -> list[str]:
+    return [line async for line in stream]
+
+
 def test_stream_success_returns_sse_chunks() -> None:
     """成功路径：每块是 data: JSON，最后一块是 data: [DONE]。"""
     fake = _FakeStreamClient(chunks=("你", "好"))
@@ -119,3 +166,43 @@ def test_stream_error_midway_emits_sse_error_event() -> None:
     error_payload = json.loads(lines[-2].removeprefix("data: "))
     assert error_payload["error"]["code"] == "provider_error"
     assert error_payload["error"]["message"] == "流到一半上游断了"
+
+
+def test_stream_sends_keepalive_ping_while_waiting() -> None:
+    """等待上游下一块超过阈值时，要发 `: ping` 注释帧，保持连接活着。"""
+    iterator = _SlowIterator(("你", "好"), delay=0.05)
+    stream = _sse_stream(
+        _FakeRequest(),
+        iterator,
+        "你",
+        request_id="req-test",
+        created=1,
+        model="mock",
+        keepalive_interval=0.01,
+    )
+
+    lines = asyncio.run(_collect(stream))
+
+    assert ": ping\n\n" in lines
+    assert lines[-1] == "data: [DONE]\n\n"
+    assert iterator.closed is True
+
+
+def test_stream_disconnect_stops_and_closes_upstream() -> None:
+    """客户端在第二块之前断开：不再拉上游，并且关闭同步生成器。"""
+    iterator = _TrackedIterator(("你", "好"))
+    stream = _sse_stream(
+        _FakeRequest(disconnect_after=1),
+        iterator,
+        "你",
+        request_id="req-test",
+        created=1,
+        model="mock",
+        keepalive_interval=10.0,
+    )
+
+    lines = asyncio.run(_collect(stream))
+
+    assert len(lines) == 1
+    assert "你" in lines[0]
+    assert iterator.closed is True

@@ -9,19 +9,27 @@
 - `GET /healthz`：存活探针
 - `POST /v1/chat/completions`：OpenAI 兼容对话；`stream=false` 返回 JSON，
   `stream=true` 返回 `text/event-stream`（SSE）
+
+W2-D2 模块 3 的加固点（参考 LiteLLM Proxy 的实现）：
+- `ClosingStreamingResponse`：客户端断开 / 响应结束时关闭上游生成器，
+  对应 LiteLLM 的 `_UpstreamClosingStreamingResponse`；
+- `_sse_stream(..., keepalive_interval=...)`：等待下一块超过阈值时发
+  `: ping\n\n` 心跳，对应 LiteLLM 的 `wrap_sse_stream_with_keepalive_pings`。
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 import time
 import uuid
 from collections.abc import AsyncIterator, Iterator
-from typing import Any
+from typing import Any, Protocol
 
 from fastapi import FastAPI, Request
 from fastapi.responses import StreamingResponse
 from starlette.concurrency import run_in_threadpool
+from starlette.types import Receive, Scope, Send
 
 from lab.api.deps import ClientDep
 from lab.api.errors import error_body, register_exception_handlers
@@ -39,6 +47,16 @@ from lab.core.errors import AppError
 
 APP_NAME = "llm-app-lab"
 APP_VERSION = "0.2.0"
+
+# 默认 15 秒没有新 chunk 就发一次 SSE 注释心跳。
+# 这个值要小于常见反代（Nginx/网关）的 read timeout，通常它默认 60s。
+KEEPALIVE_INTERVAL_S = 15.0
+
+
+class _DisconnectCheck(Protocol):
+    """`_sse_stream` 只需要判断客户端是否断开，单元测试可传假对象。"""
+
+    async def is_disconnected(self) -> bool: ...
 
 
 def _new_request_id() -> str:
@@ -66,6 +84,31 @@ def _close_iterator(iterator: Iterator[str]) -> None:
         close()
 
 
+class ClosingStreamingResponse(StreamingResponse):
+    """SSE 响应：无论正常结束还是客户端断开，都关闭上游同步生成器。
+
+    这是 LiteLLM `_UpstreamClosingStreamingResponse` 的简化版：
+    `StreamingResponse` 负责把异步生成器写给客户端；本类在 `finally` 里
+    额外关闭同步的 `LLMClient.stream()` 生成器，避免客户端断开后 httpx
+    连接和上游模型调用继续挂着（白烧 token）。
+    """
+
+    def __init__(
+        self,
+        content: AsyncIterator[str],
+        upstream: Iterator[str],
+        **kwargs: Any,
+    ) -> None:
+        super().__init__(content, **kwargs)
+        self._upstream = upstream
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            _close_iterator(self._upstream)
+
+
 def _sse_data(payload: dict[str, Any]) -> str:
     """按 SSE 协议拼一帧：`data: <json>\\n\\n`（空行是帧结束符）。"""
     return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
@@ -85,34 +128,56 @@ def _chunk_payload(
 
 
 async def _sse_stream(
-    request: Request,
+    request: _DisconnectCheck,
     iterator: Iterator[str],
     first: str | None,
     *,
     request_id: str,
     created: int,
     model: str,
+    keepalive_interval: float = KEEPALIVE_INTERVAL_S,
 ) -> AsyncIterator[str]:
     """把同步的 `LLMClient.stream()` 适配成 SSE 异步生成器。
 
-    两个关键点：
+    三个关键点：
     1. 同步迭代器在线程池里 `next()`，不能阻塞事件循环；
-    2. `request.is_disconnected()` 每块检查一次，客户端走了就停止拉上游，避免白花钱。
+    2. `request.is_disconnected()` 每块检查一次，客户端走了就停止拉上游，避免白花钱；
+    3. 等待下一块时用 `asyncio.wait_for` 加超时，超时就发 `: ping\n\n` 心跳；
+       这里用 `asyncio.shield` 保护正在等待的 task，超时只发心跳、不取消上游读取。
     """
+    next_task: asyncio.Task[str | None] | None = None
     try:
         pending = first
-        while pending is not None:
-            if await request.is_disconnected():
-                return
-            yield _sse_data(
-                _chunk_payload(
-                    request_id=request_id,
-                    created=created,
-                    model=model,
-                    text=pending,
+        while True:
+            if pending is not None:
+                if await request.is_disconnected():
+                    return
+                yield _sse_data(
+                    _chunk_payload(
+                        request_id=request_id,
+                        created=created,
+                        model=model,
+                        text=pending,
+                    )
                 )
-            )
-            pending = await run_in_threadpool(_next_or_none, iterator)
+
+            # 取下一块可能很慢（上游在思考/排队），用可中断的等待包起来。
+            next_task = asyncio.ensure_future(run_in_threadpool(_next_or_none, iterator))
+            while True:
+                try:
+                    pending = await asyncio.wait_for(
+                        asyncio.shield(next_task), timeout=keepalive_interval
+                    )
+                    break
+                except TimeoutError:
+                    # 只发 SSE 注释行，客户端会忽略；目的是让网关知道连接还活着。
+                    if await request.is_disconnected():
+                        return
+                    yield ": ping\n\n"
+
+            if pending is None:
+                break
+
         yield "data: [DONE]\n\n"
     except AppError as exc:
         # 响应头已经发出，改不了 HTTP 状态码了；只能发一个 SSE error 事件。
@@ -120,6 +185,9 @@ async def _sse_stream(
         yield _sse_data(error_body(exc.code, exc.message, exc.detail))
         yield "data: [DONE]\n\n"
     finally:
+        # 客户端断开时 next_task 可能还在线程池里跑，先取消它再关闭生成器。
+        if next_task is not None and not next_task.done():
+            next_task.cancel()
         _close_iterator(iterator)
 
 
@@ -197,8 +265,8 @@ def create_app() -> FastAPI:
             _close_iterator(iterator)
             raise
 
-        return StreamingResponse(
-            _sse_stream(
+        return ClosingStreamingResponse(
+            content=_sse_stream(
                 request,
                 iterator,
                 first,
@@ -206,6 +274,7 @@ def create_app() -> FastAPI:
                 created=int(time.time()),
                 model=_display_model(payload.model or client.default_model),
             ),
+            upstream=iterator,
             media_type="text/event-stream",
             headers={
                 # 关闭代理/浏览器缓存，避免把流式响应缓存成完整文件
