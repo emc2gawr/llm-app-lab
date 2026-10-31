@@ -76,7 +76,9 @@ def _no_sleep(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_retry_succeeds_on_third_attempt() -> None:
     provider = _ScriptedProvider("flaky", failures=2)
-    result, attempts = call_with_retry(lambda: provider.complete(_request()), RetryPolicy(jitter=False))
+    result, attempts = call_with_retry(
+        lambda: provider.complete(_request()), RetryPolicy(jitter=False)
+    )
 
     assert result.content == "flaky ok"
     assert attempts == 3
@@ -86,7 +88,9 @@ def test_retry_succeeds_on_third_attempt() -> None:
 def test_retry_exhausted_raises_after_max_attempts() -> None:
     provider = _ScriptedProvider("dead", error=ProviderTimeoutError("超时"))
     with pytest.raises(ProviderTimeoutError):
-        call_with_retry(lambda: provider.complete(_request()), RetryPolicy(max_attempts=3, jitter=False))
+        call_with_retry(
+            lambda: provider.complete(_request()), RetryPolicy(max_attempts=3, jitter=False)
+        )
     assert provider.calls == 3
 
 
@@ -106,7 +110,9 @@ def test_connection_error_is_retried() -> None:
 def test_non_retryable_error_is_not_retried() -> None:
     provider = _ScriptedProvider("bad-key", error=ProviderError("401"))
     with pytest.raises(ProviderError):
-        call_with_retry(lambda: provider.complete(_request()), RetryPolicy(max_attempts=3, jitter=False))
+        call_with_retry(
+            lambda: provider.complete(_request()), RetryPolicy(max_attempts=3, jitter=False)
+        )
     assert provider.calls == 1
 
 
@@ -116,7 +122,9 @@ def test_backoff_is_exponential_without_jitter(monkeypatch: pytest.MonkeyPatch) 
     provider = _ScriptedProvider("dead", error=RateLimitError("429"))
 
     with pytest.raises(RateLimitError):
-        call_with_retry(lambda: provider.complete(_request()), RetryPolicy(max_attempts=3, jitter=False))
+        call_with_retry(
+            lambda: provider.complete(_request()), RetryPolicy(max_attempts=3, jitter=False)
+        )
 
     assert sleeps == [0.5, 1.0]
 

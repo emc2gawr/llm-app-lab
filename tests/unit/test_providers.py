@@ -20,7 +20,11 @@ from lab.providers.base import BaseProvider, LLMRequest, LLMResponse
 def _settings() -> Settings:
     # 显式构造，不依赖 .env 里有没有真实 key
     return Settings.model_validate(
-        {"LLM_API_KEY": "sk-test", "LLM_BASE_URL": "https://example.com", "LLM_MODEL": "deepseek-flash"}
+        {
+            "LLM_API_KEY": "sk-test",
+            "LLM_BASE_URL": "https://example.com",
+            "LLM_MODEL": "deepseek-flash",
+        }
     )
 
 
@@ -108,7 +112,9 @@ def test_complete_maps_timeout() -> None:
     _FakeClient.exc = httpx.TimeoutException("read timed out")
     with pytest.raises(ProviderTimeoutError):
         _DummyProvider(settings=_settings()).complete(
-            LLMRequest(messages=[{"role": "user", "content": "hi"}], model="deepseek/deepseek-flash")
+            LLMRequest(
+                messages=[{"role": "user", "content": "hi"}], model="deepseek/deepseek-flash"
+            )
         )
 
 
@@ -116,7 +122,9 @@ def test_complete_maps_429_to_rate_limit() -> None:
     _FakeClient.response = _FakeResponse(status_code=429)
     with pytest.raises(RateLimitError):
         _DummyProvider(settings=_settings()).complete(
-            LLMRequest(messages=[{"role": "user", "content": "hi"}], model="deepseek/deepseek-flash")
+            LLMRequest(
+                messages=[{"role": "user", "content": "hi"}], model="deepseek/deepseek-flash"
+            )
         )
 
 
@@ -124,5 +132,7 @@ def test_complete_maps_500_to_provider_error() -> None:
     _FakeClient.response = _FakeResponse(status_code=500)
     with pytest.raises(ProviderError):
         _DummyProvider(settings=_settings()).complete(
-            LLMRequest(messages=[{"role": "user", "content": "hi"}], model="deepseek/deepseek-flash")
+            LLMRequest(
+                messages=[{"role": "user", "content": "hi"}], model="deepseek/deepseek-flash"
+            )
         )

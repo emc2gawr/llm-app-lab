@@ -96,9 +96,7 @@ class MetricsRegistry:
         with self._lock:
             self._observe_locked(method, path, str(status), duration_s)
 
-    def finish_request(
-        self, method: str, path: str, status: str | int, duration_s: float
-    ) -> None:
+    def finish_request(self, method: str, path: str, status: str | int, duration_s: float) -> None:
         """请求结束：先归还并发名额，再记录计数与延迟。"""
         with self._lock:
             if self._in_flight > 0:
@@ -153,8 +151,7 @@ class MetricsRegistry:
 
         lines.extend(
             [
-                f"# HELP {METRIC_PREFIX}_request_duration_seconds "
-                "HTTP request latency in seconds.",
+                f"# HELP {METRIC_PREFIX}_request_duration_seconds HTTP request latency in seconds.",
                 f"# TYPE {METRIC_PREFIX}_request_duration_seconds histogram",
             ]
         )

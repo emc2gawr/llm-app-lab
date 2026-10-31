@@ -143,9 +143,7 @@ def test_stream_maps_read_timeout_midway(monkeypatch: pytest.MonkeyPatch) -> Non
     """已经建立连接、读取 SSE 行时超时，也要映射成 ProviderTimeoutError。"""
     _FakeStreamClient.lines = []
     _FakeStreamClient.exc = None
-    monkeypatch.setattr(
-        _FakeStreamClient, "iter_exc", httpx.ReadTimeout("read timed out")
-    )
+    monkeypatch.setattr(_FakeStreamClient, "iter_exc", httpx.ReadTimeout("read timed out"))
     monkeypatch.setattr("lab.providers.base.httpx.Client", _FakeStreamClient)
 
     provider = OpenAICompatProvider(
@@ -184,8 +182,6 @@ def test_fallback_switches_provider_before_first_chunk() -> None:
     """主 provider 在第一个 chunk 前失败 → 自动切备用；已输出后则不切换。"""
     failing = _FailingProvider(settings=_settings())
     backup = MockProvider(settings=_settings(), content="备用")
-    chain = FallbackChain(
-        [Deployment(failing, "failing/m1"), Deployment(backup, "mock/m2")]
-    )
+    chain = FallbackChain([Deployment(failing, "failing/m1"), Deployment(backup, "mock/m2")])
 
     assert "".join(chain.complete_stream(_req())) == "备用"

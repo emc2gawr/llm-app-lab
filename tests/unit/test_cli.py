@@ -64,7 +64,21 @@ def test_chat_passes_options(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(cli, "_build_client", build)
 
-    assert cli.main(["chat", "hi", "--model", "deepseek/deepseek-flash", "--temperature", "0.3", "--max-tokens", "200"]) == 0
+    assert (
+        cli.main(
+            [
+                "chat",
+                "hi",
+                "--model",
+                "deepseek/deepseek-flash",
+                "--temperature",
+                "0.3",
+                "--max-tokens",
+                "200",
+            ]
+        )
+        == 0
+    )
     assert captured_model["model"] == "deepseek/deepseek-flash"
     assert fake.last_kwargs == {"temperature": 0.3, "max_tokens": 200}
 

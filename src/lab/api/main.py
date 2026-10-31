@@ -315,9 +315,7 @@ def _sse_data(payload: dict[str, Any]) -> str:
     return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
 
 
-def _chunk_payload(
-    *, request_id: str, created: int, model: str, text: str
-) -> dict[str, Any]:
+def _chunk_payload(*, request_id: str, created: int, model: str, text: str) -> dict[str, Any]:
     """构造 OpenAI 兼容的 `chat.completion.chunk`。"""
     chunk = ChatCompletionChunk(
         id=request_id,
@@ -479,9 +477,7 @@ def create_app(
         tags=["chat"],
         summary="对话（非流式 / SSE 流式）",
         responses={
-            200: {
-                "description": "非流式返回 JSON；stream=true 时返回 text/event-stream 分块"
-            }
+            200: {"description": "非流式返回 JSON；stream=true 时返回 text/event-stream 分块"}
         },
     )
     async def chat_completions(

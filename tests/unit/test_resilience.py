@@ -127,7 +127,9 @@ def test_fallback_chain_opens_breaker_and_skips_open_deployment() -> None:
         policy=RetryPolicy(max_attempts=1, jitter=False),
         cooldown=breaker,
     )
-    request = LLMRequest(messages=[{"role": "user", "content": "hi"}], model="deepseek/deepseek-flash")
+    request = LLMRequest(
+        messages=[{"role": "user", "content": "hi"}], model="deepseek/deepseek-flash"
+    )
 
     first = chain.complete(request)
     assert first.content == "good ok"

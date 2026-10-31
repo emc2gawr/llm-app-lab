@@ -142,9 +142,7 @@ def test_extract_schema_mismatch_returns_extraction_error() -> None:
 def test_extract_repairs_trailing_comma_json() -> None:
     """模型输出尾逗号这类常见小毛病，json_repair 应先修复而不是直接判死。"""
     client = _client_with(
-        _FakeExtractClient(
-            content='{"name": "张三", "age": 30, "skills": ["Python",],}'
-        )
+        _FakeExtractClient(content='{"name": "张三", "age": 30, "skills": ["Python",],}')
     )
 
     resp = client.post(

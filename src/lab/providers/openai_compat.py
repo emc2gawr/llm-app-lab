@@ -26,7 +26,9 @@ class OpenAICompatProvider(BaseProvider):
         api_key: str | None = None,
     ) -> None:
         super().__init__(settings)
-        self.base_url = (base_url or self.settings.llm_base_url or self.default_base_url).rstrip("/")
+        self.base_url = (base_url or self.settings.llm_base_url or self.default_base_url).rstrip(
+            "/"
+        )
         self.api_key = api_key or self.settings.llm_api_key.get_secret_value()
 
     def build_request(self, req: LLMRequest) -> tuple[str, dict[str, str], dict[str, Any]]:
