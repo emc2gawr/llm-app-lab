@@ -12,6 +12,8 @@ INDEX_HTML: str = """<!doctype html>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>llm-app-lab · SSE 打字机</title>
+  <!-- 内联 favicon：省一个静态文件，也避免浏览器每次打 /favicon.ico 报 404。 -->
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%23111'/%3E%3C/svg%3E">
   <style>
     body { max-width: 760px; margin: 48px auto; padding: 0 20px; font-family: system-ui, sans-serif; color: #222; }
     h1 { font-size: 24px; }

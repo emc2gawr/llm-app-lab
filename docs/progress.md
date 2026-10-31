@@ -108,7 +108,7 @@ elapsed  : 640 ms
 | D3 | 测试分层 + 覆盖率门禁 + HTTP 语义测试 | 完成 | tests 拆成 `unit/`(75) + `api/`(29) + `integration/`(20)；`pytest-cov` + `fail_under=60` + `scripts/check.sh`；`respx` 补 16 个传输层语义测试（超时/429/5xx/400/SSE/坏 JSON）；`scripts/smoke_w3.sh` 六步冒烟（含 `/metrics`、`/admin/usage`、JSON 日志字段）；版本号统一 `0.2.0` 并由 `tests/unit/test_version.py` 守护。commit `71e0503`（34 files +1115/-219） |
 | D4 | Docker 多阶段构建 + compose（app + pg + redis） | 完成 | `Dockerfile` 多阶段（`python:3.12-slim` + uv `--frozen --no-editable` + 非 root uid 10001）、`.dockerignore`（挡 `.env`/`.venv`/`.git`）、`compose.yaml`（app + `pgvector/pgvector:pg16` + `redis:7-alpine`，三者 healthcheck + `depends_on: service_healthy`）、`scripts/compose_smoke.sh` 六步断言。镜像 **1603.4 MiB → 227.9 MiB（-85.8%）** |
 | D5 | CI（ruff + mypy + pytest + 覆盖率）+ pre-commit | 完成 | `.github/workflows/ci.yml` 两个 job（`check`：`uv sync --frozen` → ruff → ruff format --check → mypy → pytest --cov；`docker`：build + 打印镜像字节数，`needs: check`）、`.pre-commit-config.yaml` 10 个 hook（6 个通用 + ruff ×2 + mypy）、`scripts/check.sh` 与 CI 的 check job 命令一致；9 个存量文件格式化单独一次 `style:` 提交。commits `509ae51`(style) / `2a69070`(ci) / `9b208de`(hermetic fix)；CI run `41216959432` 两个 job 全绿 |
-| D6 | 复盘 + 博客《LLM 服务的成本核算与降级设计》 | 完成 | `E:\learn\blog\04-cost-and-fallback-design.md`（W3 复盘长文：成本链路 / 可观测 / 三类失败三套手段 / 上 CI 后发现的三个问题）；`docs/progress.md` 补 W3 周复盘与 M1 验收；仓库整理（72 个跟踪文件，无临时脚本残留，README 加状态行与文档索引） |
+| D6 | 复盘 + 博客《LLM 服务的成本核算与降级设计》 | 完成 | `E:\learn\blog\04-cost-and-fallback-design.md`（W3 复盘长文：成本链路 / 可观测 / 三类失败三套手段 / 上 CI 后发现的三个问题）；`docs/progress.md` 补 W3 周复盘与 M1 验收；仓库整理（72 个跟踪文件，无临时脚本残留，README 加状态行、文档索引与演示截图）；周记 `E:\learn\W3-周记-2026-10-31.md` |
 
 ### W3 当前验收
 
@@ -128,7 +128,7 @@ elapsed  : 640 ms
 
 - [x] `docker compose up -d --build` 一键起三个服务（`scripts/compose_smoke.sh` → `COMPOSE SMOKE OK`）
 - [x] CI 绿：`.github/workflows/ci.yml` 的 `check`（ruff + format + mypy + pytest --cov）与 `docker build` 两个 job
-- [x] 可演示：`curl` 流式（SSE 含 `[DONE]`）、打字机页面（`/`）、JSON 访问日志与 `/metrics` 采样（见 README）
+- [x] 可演示：`curl -N` 流式（SSE 含 `[DONE]`）+ 打字机页面（`/`，用 Playwright 真跑一次：输入提示词 → 逐字渲染 → 按钮变「完成」，截图存 `docs/screenshots/sse-demo.png` 并在 README「演示」节引用）+ JSON 访问日志与 `/metrics` 采样（见 README）
 
 ### W3 关键数字
 

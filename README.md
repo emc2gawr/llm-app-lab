@@ -263,6 +263,19 @@ bash scripts/compose_smoke.sh        # 输出 COMPOSE SMOKE OK
 - **健康检查用 `python -c urllib`**：slim 镜像没有 `curl`，为一次探活多装一个包不划算。
 - **密钥只在运行时注入**：`docker run --env-file .env` 或 compose 的 `env_file`（`required: false`，没写 `.env` 也能起来，只是调不通上游）。
 
+## 演示
+
+![SSE 打字机页面](docs/screenshots/sse-demo.png)
+
+`GET /` 是一个单页打字机：浏览器用 `EventSource` 接 `/v1/chat/completions`，逐字渲染 SSE。上面这张图是真跑出来的——不是设计稿。
+
+```bash
+# 命令行版（流式）：-N 关掉 curl 的缓冲，否则看不到逐块输出
+curl -N --noproxy '*' http://127.0.0.1:8000/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{"messages":[{"role":"user","content":"用一句话介绍你自己"}],"stream":true}'
+```
+
 ## 测试与质量门禁
 
 ```bash
