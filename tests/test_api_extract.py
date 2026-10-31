@@ -6,9 +6,10 @@ from typing import Any
 
 from fastapi.testclient import TestClient
 
-from lab.api.deps import get_client
+from lab.api.deps import get_client, get_usage_ledger
 from lab.api.main import create_app
 from lab.core.cost import Usage
+from lab.core.usage import UsageLedger
 from lab.providers.base import LLMResponse
 
 
@@ -52,9 +53,12 @@ class _FakeExtractClient:
         )
 
 
-def _client_with(fake: _FakeExtractClient) -> TestClient:
+def _client_with(fake: _FakeExtractClient, ledger: UsageLedger | None = None) -> TestClient:
     app = create_app()
     app.dependency_overrides[get_client] = lambda: fake
+    app.dependency_overrides[get_usage_ledger] = lambda: (
+        ledger if ledger is not None else UsageLedger()
+    )
     return TestClient(app)
 
 
@@ -178,6 +182,32 @@ def test_extract_retries_after_schema_mismatch() -> None:
     assert fake.messages_history[1][-2]["role"] == "assistant"
     assert "你上一次的输出不符合要求" in fake.messages_history[1][-1]["content"]
     assert '"age"' in fake.messages_history[1][-1]["content"]
+
+
+def test_extract_retry_cost_is_recorded_for_every_attempt() -> None:
+    """抽取重试也要记账：第一次失败、第二次成功，账本应有 2 条记录。"""
+    fake = _FakeExtractClient(
+        content=[
+            '{"name": "张三"}',
+            '{"name": "张三", "age": 30, "skills": ["Python"]}',
+        ]
+    )
+    ledger = UsageLedger()
+    client = _client_with(fake, ledger)
+
+    resp = client.post(
+        "/v1/extract",
+        json={"text": "张三今年30岁，擅长 Python。", "schema": _schema()},
+    )
+
+    usage = ledger.snapshot()
+    assert resp.status_code == 200
+    assert fake.calls == 2
+    assert usage["requests"] == 2
+    assert usage["total_tokens"] == 36
+    assert usage["cost_usd"] == 0.00004
+    assert len(usage["recent"]) == 2
+    assert all(item["request_id"] == resp.headers["X-Request-ID"] for item in usage["recent"])
 
 
 def test_extract_retry_exhausted_returns_extraction_error() -> None:

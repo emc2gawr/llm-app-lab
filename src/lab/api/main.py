@@ -1,4 +1,4 @@
-"""W2-D1/D2/D3/D4/D5：FastAPI 应用骨架、非流式聊天、SSE 流式聊天、结构化抽取、演示页。
+"""W2-D1/D2/D3/D4/D5 + W3-D2：FastAPI 应用骨架、聊天、SSE、结构化抽取、演示页、用量账本。
 
 为什么用 `create_app()` 工厂函数，而不是在模块顶层直接 `app = FastAPI()`？
 1. 测试可以创建多个互不影响的 app 实例（配合 `dependency_overrides` 换假客户端）；
@@ -11,6 +11,8 @@
 - `POST /v1/chat/completions`：OpenAI 兼容对话；`stream=false` 返回 JSON，
   `stream=true` 返回 `text/event-stream`（SSE）
 - `POST /v1/extract`：按 JSON Schema 从自然语言中抽取结构化对象
+- `GET /admin/usage`：查看进程内累计 token / 成本（W3-D2）
+- `GET /metrics`：Prometheus 文本格式的 QPS / 延迟直方图 / 并发指标（W3-D2）
 
 W2-D2 模块 3 的加固点（参考 LiteLLM Proxy 的实现）：
 - `ClosingStreamingResponse`：客户端断开 / 响应结束时关闭上游生成器，
@@ -31,15 +33,15 @@ from typing import Any, Protocol
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse, StreamingResponse
+from fastapi.responses import HTMLResponse, Response, StreamingResponse
 from json_repair import loads as repair_json_loads
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, create_model
 from starlette.concurrency import run_in_threadpool
 from starlette.types import Receive, Scope, Send
 
-from lab.api.deps import ClientDep
+from lab.api.deps import ClientDep, UsageLedgerDep
 from lab.api.errors import ExtractionError, error_body, register_exception_handlers
-from lab.api.middleware import AccessLogMiddleware, RequestIdMiddleware
+from lab.api.middleware import AccessLogMiddleware, MetricsMiddleware, RequestIdMiddleware
 from lab.api.page import INDEX_HTML
 from lab.api.schemas import (
     AssistantMessage,
@@ -55,6 +57,9 @@ from lab.api.schemas import (
 )
 from lab.core.errors import AppError
 from lab.core.logging import setup_logging
+from lab.core.metrics import MetricsRegistry
+from lab.core.usage import UsageLedger, UsageRecord
+from lab.providers.base import LLMResponse
 
 APP_NAME = "llm-app-lab"
 APP_VERSION = "0.2.0"
@@ -94,6 +99,28 @@ def _current_request_id(request: Request) -> str:
 def _display_model(requested_model: str) -> str:
     """把 `deepseek/deepseek-flash` 变成 OpenAI 风格的 `deepseek-flash`。"""
     return requested_model.split("/", 1)[1] if "/" in requested_model else requested_model
+
+
+def _record_usage(
+    ledger: UsageLedger,
+    request_id: str | None,
+    route: str,
+    response: LLMResponse,
+) -> None:
+    """把一次成功调用的 usage 记进账本；成本由 provider 已经算好。"""
+    ledger.record(
+        UsageRecord(
+            request_id=request_id,
+            route=route,
+            model=response.model,
+            provider=response.provider,
+            prompt_tokens=response.usage.prompt_tokens,
+            completion_tokens=response.usage.completion_tokens,
+            cached_tokens=response.usage.cached_tokens,
+            cost_usd=response.cost_usd,
+            latency_ms=response.latency_ms,
+        )
+    )
 
 
 # JSON Schema 的 type -> Python 类型。支持标量、数组和嵌套 object；
@@ -196,6 +223,8 @@ def _extract_with_retry(
     *,
     temperature: float,
     max_tokens: int | None,
+    ledger: UsageLedger | None = None,
+    request_id: str | None = None,
 ) -> tuple[Any, dict[str, Any]]:
     """抽取失败时把错误反馈给模型，让它按 schema 重新输出。
 
@@ -212,6 +241,8 @@ def _extract_with_retry(
             max_tokens=max_tokens,
             response_format={"type": "json_object"},
         )
+        if ledger is not None:
+            _record_usage(ledger, request_id, "/v1/extract", result)
         try:
             data = _parse_extraction(result.content, schema)
         except ExtractionError as exc:
@@ -368,22 +399,34 @@ async def _sse_stream(
         _close_iterator(iterator)
 
 
-def create_app(*, cors_origins: list[str] | None = None, log_level: str = "INFO") -> FastAPI:
+def create_app(
+    *,
+    cors_origins: list[str] | None = None,
+    log_level: str = "INFO",
+    log_json: bool = True,
+    metrics: MetricsRegistry | None = None,
+) -> FastAPI:
     """创建 FastAPI 应用：W2 的路由会逐步注册到这个工厂里。
 
     `cors_origins` 默认 `["*"]` 只适合本地开发；生产必须传具体域名，
     并且不要和 `allow_credentials=True` 搭配通配符。
+
+    `log_json=True`：API 日志默认一行一个 JSON，便于日志平台检索；
+    本地调试想看图省眼的格式时传 `log_json=False`。
+
+    `metrics` 允许测试注入独立注册表，避免多个 app 实例共用全局计数。
     """
     if not logging.getLogger().handlers:
         # 本地直接跑 / uvicorn 启动时配置统一日志；pytest 已装 handler 时不要重置。
-        setup_logging(log_level)
+        setup_logging(log_level, json_format=log_json)
+    metrics_registry = metrics or MetricsRegistry()
     app = FastAPI(
         title="llm-app-lab API",
         version=APP_VERSION,
         description="把 W1 的 LLMClient 包成 HTTP 服务：非流式 / SSE 流式 / 结构化输出。",
     )
-    # 中间件顺序：AccessLog 最外层，RequestId 次之，CORS 最内层。
-    # 这样预检请求也能带 X-Request-ID，访问日志也能读到 request_id。
+    # 中间件注册顺序（后注册的越靠外层）：Metrics → AccessLog → RequestId → CORS。
+    # Metrics 放最外层，才能统计到包含访问日志、请求 ID、CORS 在内的完整请求耗时。
     app.add_middleware(
         CORSMiddleware,
         allow_origins=cors_origins if cors_origins is not None else ["*"],
@@ -393,6 +436,7 @@ def create_app(*, cors_origins: list[str] | None = None, log_level: str = "INFO"
     )
     app.add_middleware(RequestIdMiddleware)
     app.add_middleware(AccessLogMiddleware)
+    app.add_middleware(MetricsMiddleware, registry=metrics_registry)
     register_exception_handlers(app)
 
     @app.get("/", response_class=HTMLResponse, include_in_schema=False)
@@ -408,6 +452,27 @@ def create_app(*, cors_origins: list[str] | None = None, log_level: str = "INFO"
         """
         return {"status": "ok", "service": APP_NAME, "version": APP_VERSION}
 
+    @app.get("/metrics", include_in_schema=False)
+    def prometheus_metrics() -> Response:
+        """Prometheus 抓取入口：返回 text exposition format。
+
+        这里不返回 JSON：Prometheus 只认纯文本指标。QPS、P95、错误率都由
+        PromQL 在查询时计算，避免服务端为每个查询做聚合。
+        """
+        return Response(
+            content=metrics_registry.render(),
+            media_type="text/plain; version=0.0.4; charset=utf-8",
+        )
+
+    @app.get("/admin/usage", tags=["admin"], summary="查看进程内累计用量与成本")
+    def admin_usage(ledger: UsageLedgerDep) -> dict[str, Any]:
+        """返回本进程启动以来的累计 token、成本与最近调用明细。
+
+        注意：这是内存账本，进程重启归零；生产要接 Postgres/Prometheus。
+        该接口没有鉴权，只能在内网或本地开发暴露。
+        """
+        return ledger.snapshot()
+
     @app.post(
         "/v1/chat/completions",
         response_model=None,
@@ -420,7 +485,10 @@ def create_app(*, cors_origins: list[str] | None = None, log_level: str = "INFO"
         },
     )
     async def chat_completions(
-        payload: ChatCompletionRequest, request: Request, client: ClientDep
+        payload: ChatCompletionRequest,
+        request: Request,
+        client: ClientDep,
+        ledger: UsageLedgerDep,
     ) -> ChatCompletionResponse | StreamingResponse:
         """OpenAI 兼容入口：Pydantic 校验 → LLMClient → 统一响应。
 
@@ -437,6 +505,7 @@ def create_app(*, cors_origins: list[str] | None = None, log_level: str = "INFO"
                 temperature=payload.temperature,
                 max_tokens=payload.max_tokens,
             )
+            _record_usage(ledger, request_id, "/v1/chat/completions", result)
             return ChatCompletionResponse(
                 id=request_id,
                 created=int(time.time()),
@@ -491,7 +560,12 @@ def create_app(*, cors_origins: list[str] | None = None, log_level: str = "INFO"
         tags=["extract"],
         summary="按 JSON Schema 抽取结构化数据",
     )
-    def extract(payload: ExtractRequest, request: Request, client: ClientDep) -> ExtractResponse:
+    def extract(
+        payload: ExtractRequest,
+        request: Request,
+        client: ClientDep,
+        ledger: UsageLedgerDep,
+    ) -> ExtractResponse:
         """从自然语言中抽取 JSON：模型负责生成，Pydantic 负责最终裁判。
 
         防线的三层：
@@ -512,15 +586,18 @@ def create_app(*, cors_origins: list[str] | None = None, log_level: str = "INFO"
                 ),
             },
         ]
+        request_id = _current_request_id(request)
         result, data = _extract_with_retry(
             client,
             messages,
             payload.json_schema,
             temperature=payload.temperature,
             max_tokens=payload.max_tokens,
+            ledger=ledger,
+            request_id=request_id,
         )
         return ExtractResponse(
-            id=_current_request_id(request),
+            id=request_id,
             created=int(time.time()),
             model=result.model,
             provider=result.provider,

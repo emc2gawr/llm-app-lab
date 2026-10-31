@@ -20,9 +20,11 @@ from starlette.datastructures import Headers, MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from lab.core.logging import get_logger
+from lab.core.metrics import MetricsRegistry
 
 REQUEST_ID_HEADER = "X-Request-ID"
 REQUEST_ID_MAX_LENGTH = 128
+METRICS_PATH = "/metrics"
 access_logger = get_logger("lab.api.access")
 # 访问日志必须主动开到 INFO：父 logger 可能是 WARNING，Record 连创建都不会发生。
 access_logger.setLevel("INFO")
@@ -86,6 +88,8 @@ class AccessLogMiddleware:
             await self.app(scope, receive, send)
             return
 
+        method = str(scope.get("method", "-"))
+        path = str(scope.get("path", "-"))
         start = time.perf_counter()
         status_code = 500  # 如果连 response.start 都没发出去，按 500 记录
 
@@ -103,9 +107,58 @@ class AccessLogMiddleware:
             request_id = state.get("request_id", "-")
             access_logger.info(
                 "%s %s -> %s %.2fms request_id=%s",
-                scope.get("method", "-"),
-                scope.get("path", "-"),
+                method,
+                path,
                 status_code,
                 latency_ms,
                 request_id,
+                extra={
+                    "event": "http_access",
+                    "request_id": request_id,
+                    "method": method,
+                    "path": path,
+                    "status": status_code,
+                    "latency_ms": round(latency_ms, 3),
+                },
+            )
+
+
+class MetricsMiddleware:
+    """记录 Prometheus 指标：请求计数、延迟直方图、当前并发。
+
+    放在中间件栈最外层，统计到的延迟包含访问日志、请求 ID 等全部处理开销。
+    跳过 `/metrics` 自身：抓取请求不该被算进业务 QPS，否则每 15 秒一次的
+    Prometheus scrape 会污染错误率和延迟分位。
+    """
+
+    def __init__(self, app: ASGIApp, *, registry: MetricsRegistry) -> None:
+        self.app = app
+        self.registry = registry
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http" or scope.get("path") == METRICS_PATH:
+            await self.app(scope, receive, send)
+            return
+
+        method = str(scope.get("method", "-"))
+        path = str(scope.get("path", "-"))
+        start = time.perf_counter()
+        status_code = 500  # 连 response.start 都没发出去时按 500 记录
+
+        async def send_with_status(message: Message) -> None:
+            nonlocal status_code
+            if message["type"] == "http.response.start":
+                status_code = message["status"]
+            await send(message)
+
+        self.registry.request_started()
+        try:
+            await self.app(scope, receive, send_with_status)
+        finally:
+            # 无论正常返回、客户端断开还是抛异常，都要归还并发名额并记录指标。
+            self.registry.finish_request(
+                method,
+                path,
+                status_code,
+                time.perf_counter() - start,
             )

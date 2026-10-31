@@ -4,10 +4,11 @@ from __future__ import annotations
 
 from fastapi.testclient import TestClient
 
-from lab.api.deps import get_client
+from lab.api.deps import get_client, get_usage_ledger
 from lab.api.main import create_app
 from lab.core.cost import Usage
 from lab.core.errors import ProviderError
+from lab.core.usage import UsageLedger
 from lab.providers.base import LLMResponse
 
 
@@ -51,10 +52,13 @@ def _fake_response() -> LLMResponse:
     )
 
 
-def _client_with(fake: _FakeClient) -> TestClient:
-    """每次创建独立的 app，并用 dependency_overrides 换掉真客户端。"""
+def _client_with(fake: _FakeClient, ledger: UsageLedger | None = None) -> TestClient:
+    """每次创建独立的 app，并用 dependency_overrides 换掉真客户端和账本。"""
     app = create_app()
     app.dependency_overrides[get_client] = lambda: fake
+    app.dependency_overrides[get_usage_ledger] = lambda: (
+        ledger if ledger is not None else UsageLedger()
+    )
     return TestClient(app)
 
 
@@ -102,6 +106,29 @@ def test_chat_completions_success() -> None:
     assert body["id"].startswith("req-")
     assert body["id"] == resp.headers["X-Request-ID"]
     assert fake.last_messages == [{"role": "user", "content": "你好"}]
+
+
+def test_admin_usage_after_chat_completion() -> None:
+    """一次成功请求后，账本里应出现对应的 token、成本和 request_id。"""
+    fake = _FakeClient(response=_fake_response())
+    ledger = UsageLedger()
+    client = _client_with(fake, ledger)
+
+    resp = client.post(
+        "/v1/chat/completions",
+        json={"messages": [{"role": "user", "content": "你好"}]},
+    )
+    usage = client.get("/admin/usage").json()
+
+    assert resp.status_code == 200
+    assert usage["requests"] == 1
+    assert usage["prompt_tokens"] == 5
+    assert usage["completion_tokens"] == 2
+    assert usage["total_tokens"] == 7
+    assert usage["cost_usd"] == 0.000012
+    assert usage["by_model"]["deepseek-flash"]["requests"] == 1
+    assert usage["recent"][0]["request_id"] == resp.headers["X-Request-ID"]
+    assert usage["recent"][0]["route"] == "/v1/chat/completions"
 
 
 def test_chat_completions_validation_error() -> None:
