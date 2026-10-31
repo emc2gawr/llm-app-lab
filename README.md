@@ -2,7 +2,7 @@
 
 一个仓库走完 W1–W3：`llm-cli`（命令行）→ FastAPI 服务（HTTP）→ `llm-gateway`（统一网关：重试 / 熔断 / 并发闸门 / 成本账本 / Prometheus 指标 / SSE 加固）。
 
-**状态（W3 收口 = M1）**：124 个测试全绿 · 覆盖率 93.31% · CI 两个 job 绿（`.github/workflows/ci.yml`） · `docker compose up -d --build` 一键起 app + postgres(pgvector) + redis · 镜像 227.9 MiB（未压缩）
+**状态（W3 收口 = M1）**：127 个测试全绿 · 覆盖率 93.66% · CI 两个 job 绿（`.github/workflows/ci.yml`） · `docker compose up -d --build` 一键起 app + postgres(pgvector) + redis · 镜像 227.9 MiB（未压缩） · `/` 是四 tab 的 M1 演示页（对话 / 抽取 / 运行状态 / 验收对照）
 
 ## 快速开始
 
@@ -45,12 +45,12 @@ src/lab/
 │   ├── mock.py            # 不联网的测试用 provider
 │   └── registry.py        # parse_model("provider/model") + 注册表
 └── api/
-    ├── main.py            # create_app + 路由（/healthz、/v1/chat/completions、/v1/extract、/）
+    ├── main.py            # create_app + 路由（/healthz、/v1/chat/completions、/v1/extract、/admin/usage、/admin/resilience、/）
     ├── schemas.py         # ChatCompletion / Extract 的 Pydantic 请求响应模型
     ├── deps.py            # get_client Depends 注入（测试可替换）
     ├── errors.py          # 统一错误体 + 全局异常处理器
     ├── middleware.py      # RequestIdMiddleware + AccessLogMiddleware + MetricsMiddleware
-    └── page.py            # D5 单页打字机演示页面
+    └── page.py            # 单页 M1 演示：对话 SSE / 结构化抽取 / 运行状态 / 验收对照
 ```
 
 ## HTTP API（W2）
@@ -206,6 +206,22 @@ curl -s http://127.0.0.1:8000/admin/usage | python -m json.tool
 
 `recent` 只保留最近 1000 次调用，累计值不受影响 —— 内存账本的意义是「进程活着就能看」，不是持久化审计。
 
+### `/admin/resilience`
+
+```bash
+curl -s http://127.0.0.1:8000/admin/resilience | python -m json.tool
+```
+
+```json
+{
+  "circuit_breakers": {},
+  "concurrency": {"max_concurrency": 8, "in_flight": 0, "queue_timeout_s": 5.0},
+  "timeouts": {"connect_s": 5.0, "read_s": 30.0}
+}
+```
+
+`circuit_breakers` 只在**失败**时写 key（形如 `{"deepseek/deepseek-chat": "open"}`），成功调用不会留下记录——所以健康运行时它总是 `{}`。这个端点是做演示页时补的：`CircuitBreaker.snapshot()` 早就写好了，但在 `src` 里零调用方，熔断状态此前只能靠日志推断，`/metrics` 和 `/admin/usage` 都看不见。
+
 ### 为什么中间件全是手写 ASGI
 
 `RequestIdMiddleware` / `AccessLogMiddleware` / `MetricsMiddleware` 都直接实现 `__call__(scope, receive, send)`，**没有用 Starlette 的 `BaseHTTPMiddleware`**。原因：`BaseHTTPMiddleware` 会把响应体重新包一层可读流再转发，对 SSE 这种长连接会破坏「一块一块往外推」的语义，表现为客户端收不到逐块输出、或心跳被缓冲住。
@@ -265,9 +281,29 @@ bash scripts/compose_smoke.sh        # 输出 COMPOSE SMOKE OK
 
 ## 演示
 
-![SSE 打字机页面](docs/screenshots/sse-demo.png)
+`GET /` 是一个不用构建、不用前端框架的原生单页（`src/lab/api/page.py`，637 行）。四个 tab 逐个对应 M1 的验收点，页面上每个数字都来自真实请求——不是设计稿，也不是 mock。
 
-`GET /` 是一个单页打字机：浏览器用 `EventSource` 接 `/v1/chat/completions`，逐字渲染 SSE。上面这张图是真跑出来的——不是设计稿。
+### ① 对话（SSE 打字机）
+
+![对话页](docs/screenshots/sse-demo.png)
+
+浏览器用 `fetch` + `ReadableStream` 接 `/v1/chat/completions`，逐字渲染 SSE；上方显示首块耗时 / 总耗时，底部给出本次 `request_id`。同一页还有「非流式」按钮，直接显示 `tokens` 与 `cost`。
+
+### ② 结构化抽取
+
+原文 + 可编辑 JSON Schema 两个输入框，返回校验后的对象与本次成本。第二个按钮故意喂「含糊原文」，用来暴露 schema 的边界：当前只映射 `type` / `required`，`minLength` / `minimum` 这类约束还没实现（W4 补）。
+
+### ③ 运行状态
+
+![运行状态页](docs/screenshots/demo-ops.png)
+
+四张卡直接打真实端点：`/metrics`（前端手写解析 Prometheus 文本，含均值与 `p95 ≤`）、`/admin/usage`（累计 tokens / 成本 / by_model / 最近请求明细）、`/admin/resilience`（熔断器状态 / 并发占用 / 两档超时）、日志追踪（给出 `docker compose logs app | grep <request_id>`）。指标表会过滤掉本页自己的轮询（`/admin/*`、`/metrics`、`/`），否则 4 秒一次的刷新会一直改写 `requests_total`。
+
+### ④ M1 验收对照
+
+![M1 验收对照](docs/screenshots/demo-m1.png)
+
+把 M1 的 5 条验收点逐条写成「本页怎么演示 + 命令行怎么验证」，面试时对着这一页讲即可。
 
 ```bash
 # 命令行版（流式）：-N 关掉 curl 的缓冲，否则看不到逐块输出
@@ -279,13 +315,13 @@ curl -N --noproxy '*' http://127.0.0.1:8000/v1/chat/completions \
 ## 测试与质量门禁
 
 ```bash
-uv run pytest -q                 # 124 个测试（unit 75 / api 29 / integration 20）
+uv run pytest -q                 # 127 个测试（unit 75 / api 32 / integration 20）
 uv run pytest --cov -q           # 带覆盖率；低于 60% 直接失败
 bash scripts/check.sh            # ruff check + ruff format --check + mypy + pytest --cov（= CI 的 check job）
 bash scripts/smoke_w3.sh         # 真实调用 DeepSeek 的全链路冒烟（不打桩）
 ```
 
-- 覆盖率当前 **93.31%**（`src/lab` 1211 语句 / 81 未覆盖），门禁 `fail_under=60`。60 是防倒退的棘轮，不是质量刻度：定 90% 会逼出大量只调一行 getter 的假测试。
+- 覆盖率当前 **93.66%**（`src/lab` 1215 语句 / 77 未覆盖），门禁 `fail_under=60`。60 是防倒退的棘轮，不是质量刻度：定 90% 会逼出大量只调一行 getter 的假测试。
 - 测试按层分目录：`tests/unit`（不碰 HTTP）、`tests/api`（TestClient）、`tests/integration`（真实 httpx 传输层 + respx）。
 - 单层调试用 `uv run pytest tests/unit --no-cov`，否则 74 个测试会按整仓门槛判定而误红。
 - HTTP 语义（超时映射、429/5xx 重试次数、SSE `[DONE]`、坏 JSON 修复）由 `tests/integration/test_http_semantics.py` 用 respx 覆盖，断言的是**真正发出去的请求体**，不是 mock 收到了什么。
@@ -328,7 +364,7 @@ bash scripts/smoke_w3.sh         # 真实调用 DeepSeek 的全链路冒烟（�
 ## 常用命令
 
 ```bash
-uv run pytest -q          # 124 个测试
+uv run pytest -q          # 127 个测试
 uv run pytest --cov -q    # 带覆盖率（门禁 60%）
 bash scripts/check.sh     # ruff + mypy + pytest --cov 一条命令
 uv run ruff check .       # 代码检查

@@ -21,6 +21,7 @@ STREAM_SSE="/tmp/llm-app-lab-stream.sse"
 EXTRACT_JSON="/tmp/llm-app-lab-extract.json"
 METRICS_TXT="/tmp/llm-app-lab-metrics.txt"
 USAGE_JSON="/tmp/llm-app-lab-usage.json"
+RESILIENCE_JSON="/tmp/llm-app-lab-resilience.json"
 
 cleanup() {
   if [[ -n "${SERVER_PID:-}" ]]; then
@@ -146,6 +147,28 @@ for field in ("request_id", "route", "model", "provider", "prompt_tokens", "late
         raise SystemExit(f"账本明细缺字段 {field}: {last}")
 PY
 
+curl -fsS --noproxy '*' "$BASE/admin/resilience" >"$RESILIENCE_JSON"
+python3 - "$RESILIENCE_JSON" <<'PY'
+import json
+import sys
+
+snap = json.load(open(sys.argv[1], encoding="utf-8"))
+breakers = snap.get("circuit_breakers")
+concurrency = snap.get("concurrency") or {}
+timeouts = snap.get("timeouts") or {}
+print("熔断器:", breakers)
+print("并发:", concurrency)
+print("超时:", timeouts)
+if not isinstance(breakers, dict):
+    raise SystemExit(f"circuit_breakers 不是对象: {breakers}")
+if concurrency.get("max_concurrency", 0) < 1:
+    raise SystemExit(f"并发上限不合理: {concurrency}")
+if "in_flight" not in concurrency:
+    raise SystemExit("/admin/resilience 缺 in_flight")
+if not timeouts.get("connect_s") or not timeouts.get("read_s"):
+    raise SystemExit(f"/admin/resilience 缺超时配置: {timeouts}")
+PY
+
 echo "[6/6] JSON 日志字段（/tmp/llm-app-lab-smoke.log）"
 python3 - "$LOG" <<'PY'
 import json
@@ -188,4 +211,4 @@ print("访问日志示例:", json.dumps(first_access, ensure_ascii=False))
 print("用量日志示例:", json.dumps(first_usage, ensure_ascii=False))
 PY
 
-echo "SMOKE OK"
+echo "SMOKE OK（metrics / usage / resilience / json logs 全部通过）"

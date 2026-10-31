@@ -12,6 +12,7 @@
   `stream=true` 返回 `text/event-stream`（SSE）
 - `POST /v1/extract`：按 JSON Schema 从自然语言中抽取结构化对象
 - `GET /admin/usage`：查看进程内累计 token / 成本（W3-D2）
+- `GET /admin/resilience`：熔断器 / 并发闸门 / 超时配置的只读快照（W3-D6）
 - `GET /metrics`：Prometheus 文本格式的 QPS / 延迟直方图 / 并发指标（W3-D2）
 
 W2-D2 模块 3 的加固点（参考 LiteLLM Proxy 的实现）：
@@ -470,6 +471,34 @@ def create_app(
         该接口没有鉴权，只能在内网或本地开发暴露。
         """
         return ledger.snapshot()
+
+    @app.get(
+        "/admin/resilience",
+        tags=["admin"],
+        summary="查看熔断器、并发闸门与超时配置",
+    )
+    def admin_resilience(client: ClientDep) -> dict[str, Any]:
+        """暴露进程内的韧性状态：熔断器、并发占用、超时配置。
+
+        为什么需要这个接口：`CircuitBreaker.snapshot()` 早就写好了，但 src 里一直
+        没有调用方，等于熔断状态只活在内存里——`/metrics` 和 `/admin/usage` 都看不见它。
+        排查「为什么开始 503」时，第一步就是确认某个 deployment 是不是已经 open。
+
+        注意：和 `/admin/usage` 一样没有鉴权，只能在内网或本地开发暴露。
+        """
+        settings = client.settings
+        return {
+            "circuit_breakers": client.cooldown.snapshot(),
+            "concurrency": {
+                "max_concurrency": client.limiter.max_concurrency,
+                "in_flight": client.limiter.in_flight,
+                "queue_timeout_s": client.limiter.acquire_timeout,
+            },
+            "timeouts": {
+                "connect_s": settings.connect_timeout_s,
+                "read_s": settings.effective_read_timeout_s,
+            },
+        }
 
     @app.post(
         "/v1/chat/completions",

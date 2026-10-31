@@ -108,7 +108,7 @@ elapsed  : 640 ms
 | D3 | 测试分层 + 覆盖率门禁 + HTTP 语义测试 | 完成 | tests 拆成 `unit/`(75) + `api/`(29) + `integration/`(20)；`pytest-cov` + `fail_under=60` + `scripts/check.sh`；`respx` 补 16 个传输层语义测试（超时/429/5xx/400/SSE/坏 JSON）；`scripts/smoke_w3.sh` 六步冒烟（含 `/metrics`、`/admin/usage`、JSON 日志字段）；版本号统一 `0.2.0` 并由 `tests/unit/test_version.py` 守护。commit `71e0503`（34 files +1115/-219） |
 | D4 | Docker 多阶段构建 + compose（app + pg + redis） | 完成 | `Dockerfile` 多阶段（`python:3.12-slim` + uv `--frozen --no-editable` + 非 root uid 10001）、`.dockerignore`（挡 `.env`/`.venv`/`.git`）、`compose.yaml`（app + `pgvector/pgvector:pg16` + `redis:7-alpine`，三者 healthcheck + `depends_on: service_healthy`）、`scripts/compose_smoke.sh` 六步断言。镜像 **1603.4 MiB → 227.9 MiB（-85.8%）** |
 | D5 | CI（ruff + mypy + pytest + 覆盖率）+ pre-commit | 完成 | `.github/workflows/ci.yml` 两个 job（`check`：`uv sync --frozen` → ruff → ruff format --check → mypy → pytest --cov；`docker`：build + 打印镜像字节数，`needs: check`）、`.pre-commit-config.yaml` 10 个 hook（6 个通用 + ruff ×2 + mypy）、`scripts/check.sh` 与 CI 的 check job 命令一致；9 个存量文件格式化单独一次 `style:` 提交。commits `509ae51`(style) / `2a69070`(ci) / `9b208de`(hermetic fix)；CI run `41216959432` 两个 job 全绿 |
-| D6 | 复盘 + 博客《LLM 服务的成本核算与降级设计》 | 完成 | `E:\learn\blog\04-cost-and-fallback-design.md`（W3 复盘长文：成本链路 / 可观测 / 三类失败三套手段 / 上 CI 后发现的三个问题）；`docs/progress.md` 补 W3 周复盘与 M1 验收；仓库整理（72 个跟踪文件，无临时脚本残留，README 加状态行、文档索引与演示截图）；周记 `E:\learn\W3-周记-2026-10-31.md` |
+| D6 | 复盘 + 博客《LLM 服务的成本核算与降级设计》 | 完成 | `E:\learn\blog\04-cost-and-fallback-design.md`（W3 复盘长文：成本链路 / 可观测 / 三类失败三套手段 / 上 CI 后发现的三个问题）；`docs/progress.md` 补 W3 周复盘与 M1 验收；仓库整理（72 个跟踪文件，无临时脚本残留，README 加状态行、文档索引与演示截图）；周记 `E:\learn\W3-周记-2026-10-31.md`；收尾把演示页扩成 M1 四 tab（`src/lab/api/page.py` 104 → 637 行）并新增 `GET /admin/resilience`（熔断器 `snapshot()` 此前零调用方），测试 124 → 127、覆盖率 93.31% → 93.66% |
 
 ### W3 当前验收
 
@@ -118,8 +118,9 @@ elapsed  : 640 ms
 - [x] `/metrics` 暴露 3 个指标：`requests_total`(counter) / `request_duration_seconds`(histogram, 12 桶) / `in_flight_requests`(gauge)，严格 Prometheus text 格式
 - [x] `/admin/usage` 返回累计 tokens、cost、按 model 分组；账本保留最近 1000 条，写入用锁保护
 - [x] JSON 日志含 `request_id` / `path` / `status` / `duration_ms`，与 `X-Request-ID` 一致
-- [x] 测试按目录分层（unit / api / integration），只搬不改：**124 个测试全绿**（unit 75 / api 29 / integration 20）
-- [x] 覆盖率 **93.31%**（`src/lab` 1211 语句 / 81 未覆盖），门禁 `fail_under=60`，实测 `--cov-fail-under=99` 会红
+- [x] `/admin/resilience` 暴露熔断器状态 / 并发占用 / 两档超时（演示页「运行状态」卡的数据源；`CircuitBreaker.snapshot()` 此前在 `src` 里零调用方）
+- [x] 测试按目录分层（unit / api / integration），只搬不改：**127 个测试全绿**（unit 75 / api 32 / integration 20）
+- [x] 覆盖率 **93.66%**（`src/lab` 1215 语句 / 77 未覆盖），门禁 `fail_under=60`，实测 `--cov-fail-under=99` 会红
 - [x] `docker compose up -d --build` 一键起 app + postgres(pgvector) + redis，三者 healthy，`bash scripts/compose_smoke.sh` → `COMPOSE SMOKE OK`（含：镜像里无 `.env`、app uid=10001、pgvector 0.8.7 可用、redis PONG、真实对话 total_tokens>0）
 - [x] CI 绿：`.github/workflows/ci.yml` 的 `check` + `docker` 两个 job 在 GitHub runner 上跑过（本地 `scripts/check.sh` 跑同一套命令）
 - [x] D6 复盘：博客《LLM 服务的成本核算与降级设计》+ 本文件 W3 周复盘 + 仓库整理
@@ -128,16 +129,16 @@ elapsed  : 640 ms
 
 - [x] `docker compose up -d --build` 一键起三个服务（`scripts/compose_smoke.sh` → `COMPOSE SMOKE OK`）
 - [x] CI 绿：`.github/workflows/ci.yml` 的 `check`（ruff + format + mypy + pytest --cov）与 `docker build` 两个 job
-- [x] 可演示：`curl -N` 流式（SSE 含 `[DONE]`）+ 打字机页面（`/`，用 Playwright 真跑一次：输入提示词 → 逐字渲染 → 按钮变「完成」，截图存 `docs/screenshots/sse-demo.png` 并在 README「演示」节引用）+ JSON 访问日志与 `/metrics` 采样（见 README）
+- [x] 可演示：`curl -N` 流式（SSE 含 `[DONE]`）+ 打字机页面（`/`，用 Playwright 真跑一次：输入提示词 → 逐字渲染 → 按钮变「完成」，截图存 `docs/screenshots/sse-demo.png` 并在 README「演示」节引用）+ JSON 访问日志与 `/metrics` 采样（见 README）；收尾把演示页扩成四 tab（对话 / 抽取 / 运行状态 / M1 验收对照），三张截图 `docs/screenshots/{sse-demo,demo-ops,demo-m1}.png`，Playwright 实跑全程 0 console error
 
 ### W3 关键数字
 
 | 指标 | 数值 |
 |---|---|
-| 测试数量 | 124（W2 80 → W3 新增 44） |
-| 覆盖率 | 93.31%（1211 语句 / 81 未覆盖；W1 三个教学脚本已 omit：141 语句） |
-| 源码规模 | 30 文件 3,215 行 |
-| 测试规模 | 23 文件 2,838 行 |
+| 测试数量 | 127（W2 80 → W3 新增 47） |
+| 覆盖率 | 93.66%（1215 语句 / 77 未覆盖；W1 三个教学脚本已 omit：141 语句） |
+| 源码规模 | 30 文件 3,789 行（D6 演示页 104 → 637 行） |
+| 测试规模 | 26 文件 2,972 行 |
 | 全量测试耗时 | 1.51s（W3-D2 加覆盖率后 1.34s；覆盖率额外开销 +0.58s） |
 | 熔断参数 | 连续 3 次失败 → OPEN，冷却 30s，半开只放 1 个探针 |
 | 并发闸门 | `MAX_CONCURRENCY=8`，排队 `QUEUE_TIMEOUT_S=5`，超时 503 |
@@ -167,7 +168,7 @@ elapsed  : 640 ms
 
 | 模块 | 动作 | 结果 |
 |---|---|---|
-| D3-1 | 扁平 `tests/` 按层拆分 | `unit/` 15 文件 75 例、`api/` 6 文件 29 例、`integration/` 2 文件 20 例，总数 107 → 124 |
+| D3-1 | 扁平 `tests/` 按层拆分 | `unit/` 15 文件 75 例、`api/` 6 文件 29 例、`integration/` 2 文件 20 例，总数 107 → 124（D6 追加演示页 3 例后为 127） |
 | D3-2 | 装 `pytest-cov` + 覆盖率棘轮 | 基线 82%（含教学脚本）→ omit 三个只能手动跑的脚本后 **93.31%**；门槛 `fail_under=60`，设在 `scripts/check.sh` 而非 `addopts` |
 | D3-3 | 装 `respx` 补传输层语义 | 新增 16 例：请求线格式 / 异常映射+重试次数 / SSE 边界；`providers/base.py` 与 `openai_compat.py` 覆盖率 84%→**100%** |
 | D3-4 | 文档三件套 | `docs/progress.md` +50 行、`README.md` +104/-10 行、新增 `docs/litellm-对照.md` 83 行（13 条对照全部带 `文件:行号`，脚本核验 30/30 命中） |
@@ -175,7 +176,7 @@ elapsed  : 640 ms
 
 **三个取舍（都有代价，讲清不装作没有）**：
 1. **目录分层而不是 pytest marker**：marker 只做「收集后 deselect」，import 期副作用仍会发生；目录分层连 import 一起隔离，且 conftest 作用域天然等于目录。代价是文件移动后查历史要 `git log --follow`。
-2. **60% 是防倒退棘轮，不是质量刻度**：现在实测 93.31%，定 90% 会逼 W4 为新模块的裸分支写假测试；60% 的语义是「不许某个新模块整块无测」。真要衡量测试有效性得看 mutation score。
+2. **60% 是防倒退棘轮，不是质量刻度**：现在实测 93.66%，定 90% 会逼 W4 为新模块的裸分支写假测试；60% 的语义是「不许某个新模块整块无测」。真要衡量测试有效性得看 mutation score。
 3. **`respx` 只替换 transport，不替换客户端**：真实 `httpx.Client`、超时、流式、`raise_for_status` 都参与，才测得出「真的发出去了什么」。为此把原来的 autouse `_patch_httpx` 改成显式 `client_with` 夹具——原来的 autouse 会连坐新测试，让它们全绿但什么都没验证。
 
 **三个遗留（已写进「有意未做」）**：D4 Docker / D5 CI+pre-commit（含 9 个存量文件的 `style:` 提交）/ D6 复盘与博客；流式请求仍不记 token 成本；100 QPS 限流压测留 M5 用 locust。
@@ -197,7 +198,7 @@ elapsed  : 640 ms
 **CI 首跑抓到的问题（这是 D5 最大的收获，比"加了个 yml"重要得多）**：
 测试悄悄依赖了开发机上的 `.env`。`Settings` 的 `env_file` 指向仓库根 `.env`，而 `.env` 是 gitignore 的——本地有文件所以 124 个测试全绿，干净机器上 8 个测试直接炸在 pydantic 校验。这不是 CI 配错，是测试不 hermetic：**它验证的是"我的机器 + 我的凭据"**。
 修法是在 import 期 `setdefault` 一个假 key（不是 fixture：`get_settings()` 有 `lru_cache`，模块级构造可能早于 fixture）。用 `setdefault` 而不是赋值，是为了让 CI 或临时指向别的 base_url 的显式环境变量仍然优先。
-**证明**：同一台机器、清掉 `LLM_API_KEY` 并把 `.env` 移走 —— 修前 8 failed，修后 8 passed；全量 124 passed / 93.31%，有 `.env` 和无 `.env` 两个场景都是。
+**证明**：同一台机器、清掉 `LLM_API_KEY` 并把 `.env` 移走 —— 修前 8 failed，修后 8 passed；全量 124 passed / 93.31%，有 `.env` 和无 `.env` 两个场景都是（D6 追加演示页 3 例后为 127 passed / 93.66%）。
 
 **连带修的**：多了一个 `tests/conftest.py` 之后，它与 `tests/integration/conftest.py` 同名，mypy 报 `Duplicate module named "conftest"`。`[tool.mypy]` 加 `mypy_path="src"` + `explicit_package_bases` + `namespace_packages`，按路径推模块名（`tests.conftest` vs `tests.integration.conftest`），`lab.*` 仍能解析；检查文件数 54 → 55。
 
@@ -219,7 +220,7 @@ elapsed  : 640 ms
 - README 顶部加状态行（测试数 / 覆盖率 / CI / compose / 镜像大小），加「文档」索引表；进度表 W3 改为「完成（D1–D6）→ M1 达成」。
 - 缓存目录（`.venv`/`.mypy_cache`/`.pytest_cache`/`.ruff_cache`/`.coverage`）全在 `.gitignore` 里，`git status` 干净。
 
-**W3 一页数字**：124 测试（unit 75 / api 29 / integration 20）、93.31% 覆盖率、6 个 commit（`6cbda3b` D1 / `7f55ca1` D2 / `71e0503` D3 / `308fc3e` D4 / `509ae51`+`2a69070`+`9b208de` D5 / 本条 D6）、镜像 227.9 MiB、CI 两个 job 全绿。
+**W3 一页数字**：127 测试（unit 75 / api 32 / integration 20）、93.66% 覆盖率、W3 共 12 条 commit（`git log --oneline 6cbda3b^..HEAD`；分块 D1 `6cbda3b` / D2 `7f55ca1` / D3 `71e0503`+`2e097a7` / D4 `308fc3e` / D5 `509ae51`+`2a69070`+`9b208de`+`636ec08` / D6 `3034c13`+`cefde85`+本条）、镜像 227.9 MiB、CI 两个 job 全绿。
 
 **D6 的取舍**：博客写在仓库外（`E:\learn\blog\`），不进代码仓库。理由：博客是个人输出，和代码的发布节奏不同；代价是仓库里没有它的版本历史，只在 `progress.md` 里留下路径引用。
 
@@ -230,8 +231,8 @@ elapsed  : 640 ms
 > 模板见 `02-12周学习路径与方法.md` 1.5 节。新的放最上面。
 
 ## W3 周复盘（2026-10-31）
-- 本周交付：把 W2 的 HTTP 外壳升级成**网关**——重试白名单 + 指数退避 jitter、熔断三态 + 半开单探针、并发闸门（8 并发 / 5s 排队 → 503）、连接与读超时拆分、fallback 链、成本账本（`/admin/usage`）、Prometheus 三指标（`/metrics`）、单行 JSON 日志（`request_id` 贯穿）、SSE 首块预取 + 心跳 + 断连关闭；工程侧补了测试分层、覆盖率棘轮、respx 传输层测试、六步真实冒烟、Docker 多阶段 + compose、CI 两个 job + pre-commit。124 个测试 / 93.31% 覆盖率。
-- 简历新增的一句话：为 LLM 网关设计了「重试 / 熔断 / 并发闸门」三层降级与按 token 的成本核算和 Prometheus 可观测，124 个测试覆盖 93% 代码，`docker compose up` 一键起 app + pgvector + redis，GitHub Actions 全绿。
+- 本周交付：把 W2 的 HTTP 外壳升级成**网关**——重试白名单 + 指数退避 jitter、熔断三态 + 半开单探针、并发闸门（8 并发 / 5s 排队 → 503）、连接与读超时拆分、fallback 链、成本账本（`/admin/usage`）、Prometheus 三指标（`/metrics`）、单行 JSON 日志（`request_id` 贯穿）、SSE 首块预取 + 心跳 + 断连关闭；工程侧补了测试分层、覆盖率棘轮、respx 传输层测试、六步真实冒烟、Docker 多阶段 + compose、CI 两个 job + pre-commit，最后把演示页扩成 M1 四 tab 并补 `/admin/resilience`。127 个测试 / 93.66% 覆盖率。
+- 简历新增的一句话：为 LLM 网关设计了「重试 / 熔断 / 并发闸门」三层降级与按 token 的成本核算和 Prometheus 可观测，127 个测试覆盖 93% 代码，`docker compose up` 一键起 app + pgvector + redis，GitHub Actions 全绿。
 - 最大的卡点及解决方式：**CI 首跑就红了 8 个测试**——不是 CI 配错，是测试依赖了我本机 gitignore 的 `.env`。修法是在 `tests/conftest.py` 的 import 期 `setdefault` 一个假 key（不能用 fixture，`get_settings()` 有 `lru_cache`），并用"移走 `.env` + 清空环境变量"复现（修前 8 failed → 修后 8 passed）。
 - 一个 badcase / 失败模式：过载时如果让 `ConcurrencyLimitError` 继承 `ProviderError`，重试层会把它当上游错误重试 3 次，把压力放大三倍 → 让它独立成一种错误，直接 503。
 - 一个量化数字：一次 33 token 的调用 `cost=$0.0000324`；镜像从 1603.4 MiB 降到 227.9 MiB（-85.8%），其中换 slim 基础镜像贡献 1358.6 MiB、多阶段只贡献 16.9 MiB。
