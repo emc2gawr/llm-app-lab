@@ -64,6 +64,18 @@ class BaseProvider(ABC):
     def __init__(self, settings: Settings | None = None) -> None:
         self.settings = settings or get_settings()
 
+    def _http_timeout(self) -> httpx.Timeout:
+        """W3-D1：连接超时和读超时分开。
+
+        - connect：TCP/TLS 握手，通常 5 秒内能完成；
+        - read：等上游返回数据，长上下文/慢模型需要更久；
+        - write/pool 用同一个读超时兜底，避免 httpx 默认的 5 秒误伤。
+        """
+        return httpx.Timeout(
+            self.settings.effective_read_timeout_s,
+            connect=self.settings.connect_timeout_s,
+        )
+
     @abstractmethod
     def build_request(self, req: LLMRequest) -> tuple[str, dict[str, str], dict[str, Any]]:
         """把统一请求翻译成 (url, headers, body)。必须是纯函数，不发请求。"""
@@ -91,7 +103,7 @@ class BaseProvider(ABC):
         started = time.perf_counter()
 
         try:
-            with httpx.Client(timeout=self.settings.timeout_s) as client:
+            with httpx.Client(timeout=self._http_timeout()) as client:
                 resp = client.post(url, headers=headers, json=body)
                 resp.raise_for_status()
                 data = resp.json()
@@ -127,7 +139,7 @@ class BaseProvider(ABC):
         stream_body = {**body, "stream": True}
 
         try:
-            with httpx.Client(timeout=self.settings.timeout_s) as client:
+            with httpx.Client(timeout=self._http_timeout()) as client:
                 with client.stream("POST", url, headers=headers, json=stream_body) as resp:
                     resp.raise_for_status()
                     for line in resp.iter_lines():

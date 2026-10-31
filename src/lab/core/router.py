@@ -1,18 +1,21 @@
-"""W1-D5：故障切换（fallback + cooldown）。
+"""W3-D1：故障切换（fallback + 熔断/冷却）。
 
 对应 LiteLLM 的 `Router` 简化版：
 - `Deployment`：一个可用的 provider + 模型组合
-- `CooldownRegistry`：失败 N 次后冷却 M 秒，冷却期内直接跳过
+- `CircuitBreaker`：连续失败 N 次后短路 M 秒，冷却结束后只放一个探针
 - `FallbackChain`：按顺序尝试 deployment，主挂切备用
+
+W3-D1 改动：把 W1 的 `CooldownRegistry` 升级为 `core/resilience.py` 里的
+`CircuitBreaker`；旧名字保留成薄薄的兼容子类，外部代码和测试不用改。
 """
 
 from __future__ import annotations
 
-import time
 from collections.abc import Iterator
 from dataclasses import dataclass, field, replace
 
 from lab.core.errors import ProviderError
+from lab.core.resilience import CircuitBreaker, ConcurrencyLimiter
 from lab.core.retry import RetryPolicy, call_with_retry
 from lab.providers.base import BaseProvider, LLMRequest, LLMResponse
 
@@ -27,42 +30,37 @@ class Deployment:
         return f"{self.provider.name}:{self.model}"
 
 
-@dataclass
-class CooldownRegistry:
-    """记录每个 deployment 的连续失败次数，达到阈值后冷却一段时间。"""
+class CooldownRegistry(CircuitBreaker):
+    """W1 兼容名：参数映射到新熔断器。
 
-    fail_threshold: int = 3
-    cooldown_s: float = 60.0
-    _failures: dict[str, int] = field(default_factory=dict)
-    _blocked_until: dict[str, float] = field(default_factory=dict)
+    - fail_threshold -> failure_threshold
+    - cooldown_s     -> recovery_timeout
 
-    def record_failure(self, key: str, *, now: float | None = None) -> None:
-        current = time.monotonic() if now is None else now
-        failures = self._failures.get(key, 0) + 1
-        self._failures[key] = failures
-        if failures >= self.fail_threshold:
-            self._blocked_until[key] = current + self.cooldown_s
-            self._failures[key] = 0
+    之所以保留这个类，是因为 W1/W2 的测试和调用方都用了旧名字；
+    内部行为已经统一由 `CircuitBreaker` 实现，避免维护两份状态机。
+    """
 
-    def record_success(self, key: str) -> None:
-        self._failures.pop(key, None)
-        self._blocked_until.pop(key, None)
-
-    def is_available(self, key: str, *, now: float | None = None) -> bool:
-        blocked_until = self._blocked_until.get(key)
-        if blocked_until is None:
-            return True
-        current = time.monotonic() if now is None else now
-        return current >= blocked_until
+    def __init__(self, fail_threshold: int = 3, cooldown_s: float = 60.0) -> None:
+        super().__init__(failure_threshold=fail_threshold, recovery_timeout=cooldown_s)
 
 
 @dataclass
 class FallbackChain:
     deployments: list[Deployment]
     policy: RetryPolicy = field(default_factory=RetryPolicy)
-    cooldown: CooldownRegistry = field(default_factory=CooldownRegistry)
+    cooldown: CircuitBreaker = field(default_factory=CooldownRegistry)
+    # W3-D1：可选并发闸门。放在 Chain 而不是 provider 里，是因为一次请求
+    # 可能顺序尝试多个 deployment，应该只占一个「用户请求」名额。
+    limiter: ConcurrencyLimiter | None = None
 
     def complete(self, req: LLMRequest) -> LLMResponse:
+        """非流式入口：名额在整个 fallback 尝试期间只占一次。"""
+        if self.limiter is None:
+            return self._complete(req)
+        with self.limiter.slot():
+            return self._complete(req)
+
+    def _complete(self, req: LLMRequest) -> LLMResponse:
         errors: list[str] = []
         for deployment in self.deployments:
             if not self.cooldown.is_available(deployment.key):
@@ -85,6 +83,18 @@ class FallbackChain:
         raise ProviderError("所有 provider 均不可用", detail="; ".join(errors) or "没有可用部署")
 
     def complete_stream(self, req: LLMRequest) -> Iterator[str]:
+        """流式入口：名额一直占用到生成器结束/被 close。
+
+        如果调用方提前断开，`closing` 会触发 finally，释放名额；
+        否则客户端一断，线程池名额就泄漏了。
+        """
+        if self.limiter is None:
+            yield from self._complete_stream(req)
+            return
+        with self.limiter.slot():
+            yield from self._complete_stream(req)
+
+    def _complete_stream(self, req: LLMRequest) -> Iterator[str]:
         """流式 fallback：只能在「第一个 chunk 之前」换 provider。
 
         原因：一旦已经向客户端吐出字节，就不能悄悄换 provider 重来，

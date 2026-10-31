@@ -36,6 +36,7 @@ _STATUS_BY_CODE: dict[str, int] = {
     "provider_connection": 502,
     "provider_timeout": 504,
     "rate_limit": 429,
+    "concurrency_limit": 503,
     "extraction_error": 502,
     "app_error": 500,
     "internal_error": 500,

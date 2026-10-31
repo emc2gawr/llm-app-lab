@@ -52,3 +52,9 @@ class RateLimitError(ProviderError):
     """上游限流。"""
 
     code = "rate_limit"
+
+
+class ConcurrencyLimitError(AppError):
+    """本地并发上限已满：请求在队列里等超时，属于「我们自己保护自己」。"""
+
+    code = "concurrency_limit"

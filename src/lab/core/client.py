@@ -14,6 +14,7 @@ from typing import Any
 
 from lab.core.config import Settings, get_settings
 from lab.core.cost import format_cost
+from lab.core.resilience import CircuitBreaker, ConcurrencyLimiter
 from lab.core.retry import RetryPolicy
 from lab.core.router import CooldownRegistry, Deployment, FallbackChain
 from lab.providers.base import LLMRequest, LLMResponse
@@ -29,15 +30,20 @@ class LLMClient:
         *,
         settings: Settings | None = None,
         policy: RetryPolicy | None = None,
-        cooldown: CooldownRegistry | None = None,
+        cooldown: CircuitBreaker | None = None,
+        limiter: ConcurrencyLimiter | None = None,
     ) -> None:
         if not deployments:
             raise ValueError("deployments 不能为空")
         self.settings = settings or get_settings()
         self.deployments = deployments
         self.policy = policy or RetryPolicy()
-        self.cooldown = cooldown or CooldownRegistry()
-        self.chain = FallbackChain(deployments, self.policy, self.cooldown)
+        self.cooldown: CircuitBreaker = cooldown or CooldownRegistry()
+        self.limiter = limiter or ConcurrencyLimiter(
+            self.settings.max_concurrency,
+            acquire_timeout=self.settings.queue_timeout_s,
+        )
+        self.chain = FallbackChain(deployments, self.policy, self.cooldown, self.limiter)
         self.total_cost_usd = 0.0
         self.call_count = 0
 
