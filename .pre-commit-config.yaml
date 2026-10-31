@@ -1,0 +1,49 @@
+# pre-commit：提交前跑的最小集合（1~2 秒），CI 跑同一套 + 全量测试。
+#
+# 为什么 ruff/mypy 用 local hook 而不是 ruff-pre-commit 官方仓库：
+# 版本只写在 pyproject.toml + uv.lock 一处。用 `rev: v0.17.3` 会多出第二处版本号，
+# 半年后两边漂移，就会出现"pre-commit 过了 CI 红"的经典事故。
+#
+# 安装：uv run pre-commit install   → 之后每次 git commit 自动跑
+# 手动全量：uv run pre-commit run --all-files
+default_language_version:
+  python: python3.12
+
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v4.6.0
+    hooks:
+      - id: trailing-whitespace
+      - id: end-of-file-fixer
+      - id: check-yaml
+        args: [--allow-multiple-documents]
+      - id: check-toml
+      - id: check-merge-conflict
+      # 二进制/大文件误入仓库的拦截线：512 KB 以上的文件必须显式 --no-verify 才进得来
+      - id: check-added-large-files
+        args: [--maxkb=512]
+      # 私钥只可能在 .env 里，而 .env 已在 .gitignore/.dockerignore；这道是最后一道网
+      - id: detect-private-key
+
+  - repo: local
+    hooks:
+      - id: ruff-check
+        name: ruff check --fix
+        entry: uv run ruff check --fix --force-exclude
+        language: system
+        types_or: [python, pyi]
+        require_serial: true
+      - id: ruff-format
+        name: ruff format
+        entry: uv run ruff format --force-exclude
+        language: system
+        types_or: [python, pyi]
+        require_serial: true
+      # mypy 慢（~3s），但类型错误在 CI 才发现的修复成本远高于本地拦下。
+      # pass_filenames: false —— mypy 需要看完整工程才能推断，只传改动文件会漏错。
+      - id: mypy
+        name: mypy (src + tests)
+        entry: uv run mypy src tests
+        language: system
+        types: [python]
+        pass_filenames: false

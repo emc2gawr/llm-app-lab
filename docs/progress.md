@@ -99,7 +99,7 @@ elapsed  : 640 ms
 
 ---
 
-## W3 · 可靠性与可观测（D1–D4 完成，D5–D6 待做）
+## W3 · 可靠性与可观测（D1–D5 完成，D6 待做）
 
 | 天 | 任务 | 状态 | 产出 |
 |---|---|---|---|
@@ -107,7 +107,7 @@ elapsed  : 640 ms
 | D2 | 用量账本 + Prometheus 指标 + JSON 日志 | 完成 | `core/usage.py` 167 行（deque 保留最近 1000 条 + 累计 + by_model + `threading.Lock`）；`core/metrics.py` 192 行（手写 text exposition：counter / histogram 12 桶 5ms–30s / gauge）；`logging.py` 99 行加 `JsonFormatter`。commit `7f55ca1`（11 files +963/-30） |
 | D3 | 测试分层 + 覆盖率门禁 + HTTP 语义测试 | 完成 | tests 拆成 `unit/`(75) + `api/`(29) + `integration/`(20)；`pytest-cov` + `fail_under=60` + `scripts/check.sh`；`respx` 补 16 个传输层语义测试（超时/429/5xx/400/SSE/坏 JSON）；`scripts/smoke_w3.sh` 六步冒烟（含 `/metrics`、`/admin/usage`、JSON 日志字段）；版本号统一 `0.2.0` 并由 `tests/unit/test_version.py` 守护。commit `71e0503`（34 files +1115/-219） |
 | D4 | Docker 多阶段构建 + compose（app + pg + redis） | 完成 | `Dockerfile` 多阶段（`python:3.12-slim` + uv `--frozen --no-editable` + 非 root uid 10001）、`.dockerignore`（挡 `.env`/`.venv`/`.git`）、`compose.yaml`（app + `pgvector/pgvector:pg16` + `redis:7-alpine`，三者 healthcheck + `depends_on: service_healthy`）、`scripts/compose_smoke.sh` 六步断言。镜像 **1603.4 MiB → 227.9 MiB（-85.8%）** |
-| D5 | CI（ruff + mypy + pytest + 覆盖率）+ pre-commit | 待做 | — |
+| D5 | CI（ruff + mypy + pytest + 覆盖率）+ pre-commit | 完成 | `.github/workflows/ci.yml` 两个 job（`check`：`uv sync --frozen` → ruff → ruff format --check → mypy → pytest --cov；`docker`：build + 打印镜像字节数，`needs: check`）、`.pre-commit-config.yaml` 10 个 hook（6 个通用 + ruff ×2 + mypy）、`scripts/check.sh` 与 CI 的 check job 命令一致；9 个存量文件格式化单独一次 `style:` 提交 |
 | D6 | 复盘 + 博客《LLM 服务的成本核算与降级设计》 | 待做 | — |
 
 ### W3 当前验收
@@ -121,7 +121,8 @@ elapsed  : 640 ms
 - [x] 测试按目录分层（unit / api / integration），只搬不改：**124 个测试全绿**（unit 75 / api 29 / integration 20）
 - [x] 覆盖率 **93.31%**（`src/lab` 1211 语句 / 81 未覆盖），门禁 `fail_under=60`，实测 `--cov-fail-under=99` 会红
 - [x] `docker compose up -d --build` 一键起 app + postgres(pgvector) + redis，三者 healthy，`bash scripts/compose_smoke.sh` → `COMPOSE SMOKE OK`（含：镜像里无 `.env`、app uid=10001、pgvector 0.8.7 可用、redis PONG、真实对话 total_tokens>0）
-- [ ] D5 CI / D6 复盘
+- [x] CI 绿：`.github/workflows/ci.yml` 的 `check` + `docker` 两个 job 在 GitHub runner 上跑过（本地 `scripts/check.sh` 跑同一套命令）
+- [ ] D6 复盘
 
 ### W3 关键数字
 
@@ -148,7 +149,7 @@ elapsed  : 640 ms
 ### W3 有意未做（写清原因，避免「假装完成」）
 
 - **100 QPS 压测返回 429**（`03-…` 文档 `:168` 的要求）不在 W3 范围。W3 的并发闸门只保证「不把下游打爆」；真正的限额压测需要多进程客户端 + 明确的限流阈值，计划 **M5** 用 locust 做，届时连同 `/metrics` 的 P95 一起验证。
-- **9 个存量文件 `ruff format --check` 不通过**（3 个 src + 6 个 tests；D3 新增/改写的文件已格式化）：留到 D5 单独一次 `style: apply ruff format` 提交，不混进功能 commit，避免 diff 里一半是格式噪音。
+- ~~**9 个存量文件 `ruff format --check` 不通过**~~：D5 已用单独一次 `style: apply ruff format` 提交修掉（3 个 src + 6 个 tests，+54/-31），从此 `ruff format --check` 进 CI 与 `scripts/check.sh`。
 - **流式请求不记 token / 成本**：SSE 的 usage 目前只在非流式路径统计，流式需要 provider 在最后一个 chunk 回传 usage，留到 W4 随真实账单核对一起补。
 
 ### W3-D3 小结（2026-10-31）

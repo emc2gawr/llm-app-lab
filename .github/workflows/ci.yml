@@ -1,0 +1,75 @@
+name: CI
+
+# 触发：push 到 main、以及所有 PR。
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# 同一分支连续 push 时取消上一次未跑完的，省额度也省等待。
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+# 最小权限：只读仓库内容。CI 不需要写权限，被注入的脚本也拿不到写权限。
+permissions:
+  contents: read
+
+env:
+  PYTHON_VERSION: "3.12"
+  UV_VERSION: "0.13.5"
+
+jobs:
+  check:
+    name: ruff + mypy + pytest
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装 uv（带缓存）
+        uses: astral-sh/setup-uv@v6
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+
+      - name: 安装 Python
+        run: uv python install ${{ env.PYTHON_VERSION }}
+
+      # --frozen：lockfile 与 pyproject.toml 不一致时直接失败，CI 里绝不重新解析依赖。
+      - name: 安装依赖
+        run: uv sync --frozen
+
+      - name: ruff check
+        run: uv run ruff check src tests
+
+      - name: ruff format --check
+        run: uv run ruff format --check src tests
+
+      - name: mypy
+        run: uv run mypy src tests
+
+      # 覆盖率门槛 60% 写在 pyproject.toml 的 fail_under，这里只是打开开关。
+      - name: pytest（含覆盖率门槛）
+        run: uv run pytest --cov
+
+  docker:
+    name: docker build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    needs: check
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 构建镜像
+        run: docker build -t llm-gateway:ci .
+
+      # 把大小打印到日志里：镜像悄悄变大时，review diff 看不出来，但 CI 日志能看出来。
+      - name: 镜像大小
+        run: |
+          bytes=$(docker image inspect -f '{{.Size}}' llm-gateway:ci)
+          echo "image size: $bytes bytes ($(python3 -c "print(f'{$bytes/1048576:.1f}')") MiB)"
+
+      # 说明：这里只 build，不跑 compose smoke。最后一步需要真实 LLM_API_KEY，
+      # 放进 GitHub Actions 意味着密钥以 secret 形式存在于仓库设置里；
+      # W3 的选择是「真实冒烟只在本机跑」，代价是 CI 不覆盖线上调用链路。

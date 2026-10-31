@@ -266,7 +266,7 @@ bash scripts/compose_smoke.sh        # 输出 COMPOSE SMOKE OK
 ```bash
 uv run pytest -q                 # 124 个测试（unit 75 / api 29 / integration 20）
 uv run pytest --cov -q           # 带覆盖率；低于 60% 直接失败
-bash scripts/check.sh            # 一条命令跑完 ruff + mypy + pytest --cov
+bash scripts/check.sh            # ruff check + ruff format --check + mypy + pytest --cov（= CI 的 check job）
 bash scripts/smoke_w3.sh         # 真实调用 DeepSeek 的全链路冒烟（不打桩）
 ```
 
@@ -274,6 +274,31 @@ bash scripts/smoke_w3.sh         # 真实调用 DeepSeek 的全链路冒烟（�
 - 测试按层分目录：`tests/unit`（不碰 HTTP）、`tests/api`（TestClient）、`tests/integration`（真实 httpx 传输层 + respx）。
 - 单层调试用 `uv run pytest tests/unit --no-cov`，否则 74 个测试会按整仓门槛判定而误红。
 - HTTP 语义（超时映射、429/5xx 重试次数、SSE `[DONE]`、坏 JSON 修复）由 `tests/integration/test_http_semantics.py` 用 respx 覆盖，断言的是**真正发出去的请求体**，不是 mock 收到了什么。
+
+### CI 流水线（W3-D5）
+
+`.github/workflows/ci.yml`，两个 job：
+
+| job | 步骤 | 失败意味着 |
+|---|---|---|
+| `check` | `uv sync --frozen` → ruff check → ruff format --check → mypy → pytest --cov | 代码不合规 / 类型错 / 测试红 / 覆盖率跌破 60% |
+| `docker` | `docker build -t llm-gateway:ci .` + 打印镜像字节数（`needs: check`） | 干净机器上构建不出来（漏文件、`.dockerignore` 挡错东西） |
+
+三个刻意的选择：
+
+- **`uv sync --frozen`**：lockfile 与 `pyproject.toml` 不一致时 CI 直接失败，绝不在流水线里偷偷解析新版本。
+- **CI 不跑真实冒烟**：`scripts/smoke_w3.sh` 需要真实 `LLM_API_KEY`。放进 Actions 等于把密钥交给仓库设置，W3 的选择是「真实冒烟只在本机」——代价是 CI 覆盖不到真实上游链路，这个缺口写在 `docs/progress.md` 的「有意未做」里。
+- **`scripts/check.sh` 与 CI 的 `check` job 跑同一套命令**：本地绿了 CI 就绿，避免「本地过 CI 挂」。
+
+### pre-commit
+
+`.pre-commit-config.yaml`，`uv run pre-commit install` 之后每次 `git commit` 自动跑（约 2 秒）：
+
+- `pre-commit-hooks`：行尾空格、文件末尾换行、YAML/TOML 语法、merge 冲突标记、大文件（>512 KB）、私钥
+- `ruff check --fix` + `ruff format`（local hook，版本只写在 `pyproject.toml` + `uv.lock` 一处）
+- `mypy src tests`（local hook，`pass_filenames: false`：只传改动文件会让 mypy 漏掉跨文件错误）
+
+为什么 ruff 用 local hook 而不是 `ruff-pre-commit`：那样版本号会同时存在于 `pyproject.toml` 和 `.pre-commit-config.yaml` 两处，半年后必然漂移，出现「pre-commit 过了 CI 红」。
 
 ## 常用命令
 
@@ -292,4 +317,4 @@ uv run mypy src tests     # 类型检查
 | W0 | 环境 + 骨架 + 首次调用 | 完成 |
 | W1 | 类型注解 / asyncio / 日志配置异常 / ruff+mypy+pytest / llm-cli | 完成 |
 | W2 | FastAPI + SSE + 结构化输出 | 完成（D1–D5；D6 复盘见 `docs/progress.md`） |
-| W3 | 重试熔断降级 + token 成本 + Docker + CI | 进行中（D1–D3 完成，D4–D6 待做） |
+| W3 | 重试熔断降级 + token 成本 + Docker + CI | 进行中（D1–D5 完成，D6 待做） |
