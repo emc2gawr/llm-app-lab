@@ -1,0 +1,72 @@
+# 本地一键起：docker compose up -d --build
+#   app      → 网关本体（Dockerfile 多阶段构建，非 root）
+#   postgres → pgvector/pgvector:pg16（不是裸 postgres：W4 要用 pgvector 扩展，
+#              现在就用对镜像，W4 第一天不用返工换镜像/重灌数据）
+#   redis    → redis:7-alpine（W4 缓存用；W3 先起好备用）
+#
+# 关于密钥：app 只从运行时 env_file / environment 拿 LLM_API_KEY，
+# 镜像里没有 .env（见 .dockerignore）。compose 的 env_file 用 required: false，
+# 这样没写 .env 的人也能起服务（只是调不通上游，/healthz 仍然正常）。
+
+name: llm-gateway
+
+services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: llm-gateway:0.2.0
+    ports:
+      - "8000:8000"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      # W4 才会真正使用；现在写在这里是为了让"接上依赖"这件事从 W3 就不再靠记性。
+      # Settings 的 extra="ignore"，W3 阶段这两个变量不生效也不会报错。
+      DATABASE_URL: postgresql+psycopg://llm:llm_dev_pw@postgres:5432/llm
+      REDIS_URL: redis://redis:6379/0
+      LOG_LEVEL: INFO
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+    # 健康检查继承 Dockerfile 里的 HEALTHCHECK（打 /healthz，用 python 而不是 curl）
+
+  postgres:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: llm
+      POSTGRES_PASSWORD: llm_dev_pw
+      POSTGRES_DB: llm
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      # 服务健康不等于端口开了：用 pg_isready 确认它能接受查询
+      test: ["CMD-SHELL", "pg_isready -U llm -d llm"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "6379:6379"
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  redisdata:

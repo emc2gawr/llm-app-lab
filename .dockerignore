@@ -1,0 +1,37 @@
+# 构建上下文越小、构建越快；但这条文件真正的职责是**别把密钥和垃圾带进镜像**。
+# 注意：.env 里有真实 API Key，若被打进镜像层，即使后续 RUN rm 掉也能从历史层里挖出来。
+
+# --- 密钥与本地环境 ---
+.env
+.env.*
+.venv/
+.python-version
+
+# --- 版本控制与 IDE ---
+.git/
+.gitignore
+.vscode/
+.idea/
+
+# --- Python 缓存与测试产物 ---
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
+
+# --- 与运行无关的目录 ---
+tests/
+docs/
+scripts/
+*.md
+!README.md
+Dockerfile
+docker-compose.yml
+compose.yaml
+.dockerignore

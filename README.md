@@ -212,6 +212,55 @@ curl -s http://127.0.0.1:8000/admin/usage | python -m json.tool
 
 各能力的**局限**写在 `docs/progress.md` 的「W3 有意未做」里；与 LiteLLM 同类设计的差异见 [`docs/litellm-对照.md`](docs/litellm-对照.md)。
 
+## 容器化（W3-D4）
+
+```bash
+docker compose up -d --build     # app + postgres(pgvector) + redis
+curl -s localhost:8000/healthz   # {"status":"ok",...}
+docker compose down -v
+```
+
+一条命令验证全部断言（起服务 → 等 healthy → 查 /healthz、密钥、非 root、pgvector、redis → 真实对话 → 清理）：
+
+```bash
+bash scripts/compose_smoke.sh        # 输出 COMPOSE SMOKE OK
+```
+
+### 三个服务
+
+| 服务 | 镜像 | 作用 |
+|---|---|---|
+| `app` | 本仓库 `Dockerfile`（多阶段） | 网关本体，非 root，暴露 8000 |
+| `postgres` | `pgvector/pgvector:pg16` | W4 的 pgvector 检索。**故意不用裸 `postgres`**，否则 W4 第一天要换镜像重灌数据 |
+| `redis` | `redis:7-alpine` | W4 缓存 / 分布式冷却。W3 先起好备用 |
+
+三个服务都带 healthcheck，`app` 用 `depends_on: condition: service_healthy` 等依赖就绪，不是只等端口开。
+
+### 镜像大小：实测 1603 MiB → 228 MiB
+
+同一份代码、同一台机器，四种写法实测（`docker image inspect -f '{{.Size}}'`）：
+
+| 写法 | 大小 | 说明 |
+|---|---|---|
+| `python:3.12` 全量 + 单阶段 + `pip install` | **1603.4 MiB** | 最朴素的写法，构建工具链全留在镜像里 |
+| `python:3.12-slim` + 单阶段 + `pip install` | 244.8 MiB | 换了 slim 基础镜像 |
+| `python:3.12-slim` + **没有** `.dockerignore` | 441.3 MiB | `.venv`(138M) / `.git` / 测试 / 缓存全被拷进镜像，**且 `.env` 一起进去了** |
+| `python:3.12-slim` + 多阶段 + uv + 非 root（本仓库） | **227.9 MiB** | 最终形态：7 层，其中 `.venv` 一层 48.1 MB，基础镜像本身 169.1 MiB |
+
+降幅 **85.8%**（少了 1375.5 MiB）。两个结论值得单独记：
+
+1. **换基础镜像比多阶段更有用**：slim 一步就省掉 1358.6 MiB，多阶段在 slim 之上只再省 16.9 MiB（去掉 pip 缓存和构建工具）。所以「多阶段」不是省钱主力，它的价值是**镜像里没有编译器和 pip 缓存**（`gcc` 不存在）+ 构建缓存可复用。
+2. **不写 `.dockerignore` 是安全问题，不只是体积问题**：对照组镜像里 `/app/.env` 真实存在，`grep -c LLM_API_KEY` = 1，也就是说镜像一旦被推到公开仓库，Key 就跟着出去了。后续 `RUN rm` 也删不掉——它还在历史层里。
+
+### 关键实现（每条都有代价，写在 Dockerfile 注释里）
+
+- **多阶段**：builder 里 `uv sync`，runtime 只 `COPY --from=builder /app/.venv`。
+- **`uv sync --frozen`**：`uv.lock` 与 `pyproject.toml` 不一致时直接失败，不会在构建时悄悄解析出新版本。
+- **`--no-editable`（踩过的坑）**：`uv sync` 默认把本项目以可编辑方式装成 `site-packages/lab.pth`，指向 `/app/src`；runtime 阶段没有 `src/`，启动就是 `ModuleNotFoundError: No module named 'lab'`。改成装 wheel 后，包和包内数据（`src/lab/data/pricing.json`）都在 `site-packages` 里了。
+- **非 root**：`uid/gid 10001`，`/app` 不可写，容器里没有 shell 登录用户。
+- **健康检查用 `python -c urllib`**：slim 镜像没有 `curl`，为一次探活多装一个包不划算。
+- **密钥只在运行时注入**：`docker run --env-file .env` 或 compose 的 `env_file`（`required: false`，没写 `.env` 也能起来，只是调不通上游）。
+
 ## 测试与质量门禁
 
 ```bash

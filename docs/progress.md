@@ -99,14 +99,14 @@ elapsed  : 640 ms
 
 ---
 
-## W3 · 可靠性与可观测（D1–D3 完成，D4–D6 待做）
+## W3 · 可靠性与可观测（D1–D4 完成，D5–D6 待做）
 
 | 天 | 任务 | 状态 | 产出 |
 |---|---|---|---|
 | D1 | 熔断器 + 并发闸门 + 拆分连接/读超时 | 完成 | `core/resilience.py` 230 行（三态 `CLOSED→OPEN→HALF_OPEN`，连续 3 次失败进 OPEN，冷却 30s，半开只放 1 个探针）；`ConcurrencyGate(max_concurrency=8, acquire_timeout=5.0)` 超时抛 `ConcurrencyLimitError`（刻意不继承 `ProviderError`，不占重试配额）；`CONNECT_TIMEOUT_S=5` / `READ_TIMEOUT_S` 未设时回退 `TIMEOUT_S=30`。commit `6cbda3b`（8 files +572/-37） |
 | D2 | 用量账本 + Prometheus 指标 + JSON 日志 | 完成 | `core/usage.py` 167 行（deque 保留最近 1000 条 + 累计 + by_model + `threading.Lock`）；`core/metrics.py` 192 行（手写 text exposition：counter / histogram 12 桶 5ms–30s / gauge）；`logging.py` 99 行加 `JsonFormatter`。commit `7f55ca1`（11 files +963/-30） |
 | D3 | 测试分层 + 覆盖率门禁 + HTTP 语义测试 | 完成 | tests 拆成 `unit/`(75) + `api/`(29) + `integration/`(20)；`pytest-cov` + `fail_under=60` + `scripts/check.sh`；`respx` 补 16 个传输层语义测试（超时/429/5xx/400/SSE/坏 JSON）；`scripts/smoke_w3.sh` 六步冒烟（含 `/metrics`、`/admin/usage`、JSON 日志字段）；版本号统一 `0.2.0` 并由 `tests/unit/test_version.py` 守护。commit `71e0503`（34 files +1115/-219） |
-| D4 | Docker 多阶段构建 + compose（app + pg + redis） | 待做 | — |
+| D4 | Docker 多阶段构建 + compose（app + pg + redis） | 完成 | `Dockerfile` 多阶段（`python:3.12-slim` + uv `--frozen --no-editable` + 非 root uid 10001）、`.dockerignore`（挡 `.env`/`.venv`/`.git`）、`compose.yaml`（app + `pgvector/pgvector:pg16` + `redis:7-alpine`，三者 healthcheck + `depends_on: service_healthy`）、`scripts/compose_smoke.sh` 六步断言。镜像 **1603.4 MiB → 227.9 MiB（-85.8%）** |
 | D5 | CI（ruff + mypy + pytest + 覆盖率）+ pre-commit | 待做 | — |
 | D6 | 复盘 + 博客《LLM 服务的成本核算与降级设计》 | 待做 | — |
 
@@ -120,7 +120,8 @@ elapsed  : 640 ms
 - [x] JSON 日志含 `request_id` / `path` / `status` / `duration_ms`，与 `X-Request-ID` 一致
 - [x] 测试按目录分层（unit / api / integration），只搬不改：**124 个测试全绿**（unit 75 / api 29 / integration 20）
 - [x] 覆盖率 **93.31%**（`src/lab` 1211 语句 / 81 未覆盖），门禁 `fail_under=60`，实测 `--cov-fail-under=99` 会红
-- [ ] D4 Docker / D5 CI / D6 复盘
+- [x] `docker compose up -d --build` 一键起 app + postgres(pgvector) + redis，三者 healthy，`bash scripts/compose_smoke.sh` → `COMPOSE SMOKE OK`（含：镜像里无 `.env`、app uid=10001、pgvector 0.8.7 可用、redis PONG、真实对话 total_tokens>0）
+- [ ] D5 CI / D6 复盘
 
 ### W3 关键数字
 
@@ -138,6 +139,9 @@ elapsed  : 640 ms
 | 账本容量 | 最近 1,000 条（`deque(maxlen=1000)`）+ 全量累计 |
 | 非流式真实调用 | prompt=8 / completion=34 / total=42 / cost=$0.0000432 |
 | 结构化抽取真实调用 | prompt=154 / completion=18 / total=172 / cost=$0.0000678 |
+| 镜像大小（最终） | 227.9 MiB（7 层；`python:3.12-slim` 基础层 169.1 MiB + `.venv` 48.1 MB） |
+| 镜像大小（对照组） | `python:3.12` 全量 + 单阶段 pip：1603.4 MiB；slim + 无 `.dockerignore`：441.3 MiB；slim + 单阶段 pip：244.8 MiB |
+| compose 依赖版本 | postgres 16.15（pgvector 0.8.7 可用）/ redis 7-alpine |
 
 > 真实调用的 token 数是单次采样：`prompt` 固定（同一段提示词），`completion` 随模型输出长度波动（实测 33–35），所以 `cost` 也会有 $0.000042–$0.000044 的浮动。要稳定数字得固定 `temperature=0` + `max_tokens`，W3 没做，留 W4 对账时一起处理。
 
