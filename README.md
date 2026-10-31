@@ -289,6 +289,7 @@ bash scripts/smoke_w3.sh         # 真实调用 DeepSeek 的全链路冒烟（�
 - **`uv sync --frozen`**：lockfile 与 `pyproject.toml` 不一致时 CI 直接失败，绝不在流水线里偷偷解析新版本。
 - **CI 不跑真实冒烟**：`scripts/smoke_w3.sh` 需要真实 `LLM_API_KEY`。放进 Actions 等于把密钥交给仓库设置，W3 的选择是「真实冒烟只在本机」——代价是 CI 覆盖不到真实上游链路，这个缺口写在 `docs/progress.md` 的「有意未做」里。
 - **`scripts/check.sh` 与 CI 的 `check` job 跑同一套命令**：本地绿了 CI 就绿，避免「本地过 CI 挂」。
+- **镜像大小的两种口径**：CI 日志打印 **54.2 MiB**，本机 `docker image inspect` 给 **227.9 MiB**。runner 用 containerd image store，`.Size` 报压缩后；本机 overlayfs 报未压缩。本机 `docker save | gzip` = 56.4 MB，与 CI 的 56.8 MB 对得上（差 0.7%）。同一个镜像，报数字时必须说清口径。
 
 ### pre-commit
 

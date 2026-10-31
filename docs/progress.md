@@ -107,7 +107,7 @@ elapsed  : 640 ms
 | D2 | 用量账本 + Prometheus 指标 + JSON 日志 | 完成 | `core/usage.py` 167 行（deque 保留最近 1000 条 + 累计 + by_model + `threading.Lock`）；`core/metrics.py` 192 行（手写 text exposition：counter / histogram 12 桶 5ms–30s / gauge）；`logging.py` 99 行加 `JsonFormatter`。commit `7f55ca1`（11 files +963/-30） |
 | D3 | 测试分层 + 覆盖率门禁 + HTTP 语义测试 | 完成 | tests 拆成 `unit/`(75) + `api/`(29) + `integration/`(20)；`pytest-cov` + `fail_under=60` + `scripts/check.sh`；`respx` 补 16 个传输层语义测试（超时/429/5xx/400/SSE/坏 JSON）；`scripts/smoke_w3.sh` 六步冒烟（含 `/metrics`、`/admin/usage`、JSON 日志字段）；版本号统一 `0.2.0` 并由 `tests/unit/test_version.py` 守护。commit `71e0503`（34 files +1115/-219） |
 | D4 | Docker 多阶段构建 + compose（app + pg + redis） | 完成 | `Dockerfile` 多阶段（`python:3.12-slim` + uv `--frozen --no-editable` + 非 root uid 10001）、`.dockerignore`（挡 `.env`/`.venv`/`.git`）、`compose.yaml`（app + `pgvector/pgvector:pg16` + `redis:7-alpine`，三者 healthcheck + `depends_on: service_healthy`）、`scripts/compose_smoke.sh` 六步断言。镜像 **1603.4 MiB → 227.9 MiB（-85.8%）** |
-| D5 | CI（ruff + mypy + pytest + 覆盖率）+ pre-commit | 完成 | `.github/workflows/ci.yml` 两个 job（`check`：`uv sync --frozen` → ruff → ruff format --check → mypy → pytest --cov；`docker`：build + 打印镜像字节数，`needs: check`）、`.pre-commit-config.yaml` 10 个 hook（6 个通用 + ruff ×2 + mypy）、`scripts/check.sh` 与 CI 的 check job 命令一致；9 个存量文件格式化单独一次 `style:` 提交 |
+| D5 | CI（ruff + mypy + pytest + 覆盖率）+ pre-commit | 完成 | `.github/workflows/ci.yml` 两个 job（`check`：`uv sync --frozen` → ruff → ruff format --check → mypy → pytest --cov；`docker`：build + 打印镜像字节数，`needs: check`）、`.pre-commit-config.yaml` 10 个 hook（6 个通用 + ruff ×2 + mypy）、`scripts/check.sh` 与 CI 的 check job 命令一致；9 个存量文件格式化单独一次 `style:` 提交。commits `509ae51`(style) / `2a69070`(ci) / `9b208de`(hermetic fix)；CI run `41216959432` 两个 job 全绿 |
 | D6 | 复盘 + 博客《LLM 服务的成本核算与降级设计》 | 待做 | — |
 
 ### W3 当前验收
@@ -143,6 +143,9 @@ elapsed  : 640 ms
 | 镜像大小（最终） | 227.9 MiB（7 层；`python:3.12-slim` 基础层 169.1 MiB + `.venv` 48.1 MB） |
 | 镜像大小（对照组） | `python:3.12` 全量 + 单阶段 pip：1603.4 MiB；slim + 无 `.dockerignore`：441.3 MiB；slim + 单阶段 pip：244.8 MiB |
 | compose 依赖版本 | postgres 16.15（pgvector 0.8.7 可用）/ redis 7-alpine |
+| CI 耗时（GitHub runner, ubuntu-latest） | check job 15s、docker build job 17s（首跑含依赖安装 50s） |
+| pre-commit 全量耗时 | 约 2s（10 个 hook，含 mypy 3s 级）/ 只跑改动文件约 1s |
+| CI 打印的镜像大小 | 54.2 MiB（**压缩后**，runner 用 containerd store）；本机 `inspect` 227.9 MiB（**未压缩**，overlayfs）。同一镜像，本机 `docker save \| gzip` = 56.4 MB，与 CI 的 56.8 MB 相差 0.7% |
 
 > 真实调用的 token 数是单次采样：`prompt` 固定（同一段提示词），`completion` 随模型输出长度波动（实测 33–35），所以 `cost` 也会有 $0.000042–$0.000044 的浮动。要稳定数字得固定 `temperature=0` + `max_tokens`，W3 没做，留 W4 对账时一起处理。
 
@@ -173,6 +176,33 @@ elapsed  : 640 ms
 
 **学到的一条**：文档里的 `文件:行号` 会烂。写了 38 条引用，脚本核验当场抓出 4 处错误（`api/main.py:291`→`:288`、`registry.py:3`→`:24`、`router.py:3`→`:48`、`metrics.py` 190→192 行）——要么带校验脚本，要么别写行号。
 
+### W3-D5 小结（2026-10-31）
+
+**交付**：三条 commit —— `509ae51`（`style:` 9 个存量文件格式化，+54/-31）、`2a69070`（CI 流水线 + pre-commit + 文档，7 files +264/-9）、`9b208de`（hermetic 修复，2 files +39）。
+
+| 模块 | 动作 | 结果 |
+|---|---|---|
+| D5-1 | 9 个存量文件跑 `ruff format` | 单独一条 `style:` 提交，避免功能 diff 里混格式噪音；124 测试不变 |
+| D5-2 | `.github/workflows/ci.yml` | 两个 job：`check`（`uv sync --frozen` → ruff → ruff format --check → mypy → pytest --cov，15s）+ `docker`（build + 打印字节数，17s，`needs: check`） |
+| D5-3 | `.pre-commit-config.yaml` | 10 个 hook，首次 commit 前自动跑（约 2s） |
+| D5-4 | **CI 首跑就抓到真实缺陷** | run `41216789510` 红：8 个测试 `ValidationError: LLM_API_KEY Field required` |
+| D5-5 | 修 hermetic 问题 | `tests/conftest.py` import 期 `os.environ.setdefault("LLM_API_KEY", "sk-test-hermetic")`；run `41216959432` 两个 job 全绿 |
+
+**CI 首跑抓到的问题（这是 D5 最大的收获，比"加了个 yml"重要得多）**：
+测试悄悄依赖了开发机上的 `.env`。`Settings` 的 `env_file` 指向仓库根 `.env`，而 `.env` 是 gitignore 的——本地有文件所以 124 个测试全绿，干净机器上 8 个测试直接炸在 pydantic 校验。这不是 CI 配错，是测试不 hermetic：**它验证的是"我的机器 + 我的凭据"**。
+修法是在 import 期 `setdefault` 一个假 key（不是 fixture：`get_settings()` 有 `lru_cache`，模块级构造可能早于 fixture）。用 `setdefault` 而不是赋值，是为了让 CI 或临时指向别的 base_url 的显式环境变量仍然优先。
+**证明**：同一台机器、清掉 `LLM_API_KEY` 并把 `.env` 移走 —— 修前 8 failed，修后 8 passed；全量 124 passed / 93.31%，有 `.env` 和无 `.env` 两个场景都是。
+
+**连带修的**：多了一个 `tests/conftest.py` 之后，它与 `tests/integration/conftest.py` 同名，mypy 报 `Duplicate module named "conftest"`。`[tool.mypy]` 加 `mypy_path="src"` + `explicit_package_bases` + `namespace_packages`，按路径推模块名（`tests.conftest` vs `tests.integration.conftest`），`lab.*` 仍能解析；检查文件数 54 → 55。
+
+**三个取舍**：
+1. **ruff/mypy 用 local hook 而不是 `ruff-pre-commit`**：版本只写在 `pyproject.toml` + `uv.lock` 一处。用 `rev: vX.Y.Z` 会多出第二处版本号，半年后必然漂移，出现"pre-commit 过了 CI 红"。
+2. **CI 不跑真实冒烟**：`scripts/smoke_w3.sh` 需要真实 `LLM_API_KEY`，放进 Actions 等于把密钥交给仓库设置。代价是 CI 覆盖不到真实上游链路——这个缺口明确写在「有意未做」里，不假装没有。
+3. **`scripts/check.sh` 与 CI 的 check job 逐条对齐**：本地绿 = CI 绿。代价是本地多花 1.5s 跑覆盖率。
+
+**学到的一条（测量口径）**：CI 日志里打的镜像大小是 **54.2 MiB**，README 里写的是 **227.9 MiB**，差 4 倍。原因是 GitHub runner 用 containerd image store，`docker image inspect .Size` 报**压缩后**总大小；本机 overlayfs 报**未压缩**。本机 `docker save | gzip` = 56.4 MB，与 CI 的 56.8 MB 相差 0.7%，可以对上。同一个镜像，两种口径——写数字时必须说清是哪种，否则过半年自己都以为是回归。
+
+**遗留**：仓库是 private，README 挂不了 GitHub Actions 徽章（写的是 run id）；GitHub 已在告警 `actions/checkout@v4` / `astral-sh/setup-uv@v6` 用的 Node 20 将于 2027 年下线，届时需升 v5/v7；CI 只跑 ubuntu-latest，没有 Windows/macOS 矩阵（WSL2 是开发环境，但项目目标平台是 Linux 容器）。
 
 ---
 
