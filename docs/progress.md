@@ -99,6 +99,56 @@ elapsed  : 640 ms
 
 ---
 
+## W3 · 可靠性与可观测（D1–D3 完成，D4–D6 待做）
+
+| 天 | 任务 | 状态 | 产出 |
+|---|---|---|---|
+| D1 | 熔断器 + 并发闸门 + 拆分连接/读超时 | 完成 | `core/resilience.py` 230 行（三态 `CLOSED→OPEN→HALF_OPEN`，连续 3 次失败进 OPEN，冷却 30s，半开只放 1 个探针）；`ConcurrencyGate(max_concurrency=8, acquire_timeout=5.0)` 超时抛 `ConcurrencyLimitError`（刻意不继承 `ProviderError`，不占重试配额）；`CONNECT_TIMEOUT_S=5` / `READ_TIMEOUT_S` 未设时回退 `TIMEOUT_S=30`。commit `6cbda3b`（8 files +572/-37） |
+| D2 | 用量账本 + Prometheus 指标 + JSON 日志 | 完成 | `core/usage.py` 167 行（deque 保留最近 1000 条 + 累计 + by_model + `threading.Lock`）；`core/metrics.py` 192 行（手写 text exposition：counter / histogram 12 桶 5ms–30s / gauge）；`logging.py` 99 行加 `JsonFormatter`。commit `7f55ca1`（11 files +963/-30） |
+| D3 | 测试分层 + 覆盖率门禁 + HTTP 语义测试 | 完成 | tests 拆成 `unit/`(74) + `api/`(29) + `integration/`(20)；`pytest-cov` + `fail_under=60` + `scripts/check.sh`；`respx` 补 16 个传输层语义测试（超时/429/5xx/400/SSE/坏 JSON） |
+| D4 | Docker 多阶段构建 + compose（app + pg + redis） | 待做 | — |
+| D5 | CI（ruff + mypy + pytest + 覆盖率）+ pre-commit | 待做 | — |
+| D6 | 复盘 + 博客《LLM 服务的成本核算与降级设计》 | 待做 | — |
+
+### W3 当前验收
+
+- [x] 下游连续失败后熔断，冷却期内直接快速失败，冷却结束只放一个探针请求（`tests/unit/test_resilience.py` 12 例）
+- [x] 并发闸门：`MAX_CONCURRENCY=8` 打满后排队，`QUEUE_TIMEOUT_S=5` 超时返回 503，且不占用重试配额（不继承 `ProviderError`）
+- [x] 连接超时与读超时分离，`READ_TIMEOUT_S` 未设时回退 `TIMEOUT_S=30`（W1/W2 调用契约不变）
+- [x] `/metrics` 暴露 3 个指标：`requests_total`(counter) / `request_duration_seconds`(histogram, 12 桶) / `in_flight_requests`(gauge)，严格 Prometheus text 格式
+- [x] `/admin/usage` 返回累计 tokens、cost、按 model 分组；账本保留最近 1000 条，写入用锁保护
+- [x] JSON 日志含 `request_id` / `path` / `status` / `duration_ms`，与 `X-Request-ID` 一致
+- [x] 测试按目录分层（unit / api / integration），只搬不改：**124 个测试全绿**（unit 75 / api 29 / integration 20）
+- [x] 覆盖率 **93.31%**（`src/lab` 1211 语句 / 81 未覆盖），门禁 `fail_under=60`，实测 `--cov-fail-under=99` 会红
+- [ ] D4 Docker / D5 CI / D6 复盘
+
+### W3 关键数字
+
+| 指标 | 数值 |
+|---|---|
+| 测试数量 | 124（W2 80 → W3 新增 44） |
+| 覆盖率 | 93.31%（1211 语句 / 81 未覆盖；W1 三个教学脚本已 omit：141 语句） |
+| 源码规模 | 30 文件 3,215 行 |
+| 测试规模 | 23 文件 2,838 行 |
+| 全量测试耗时 | 1.51s（W3-D2 加覆盖率后 1.34s；覆盖率额外开销 +0.58s） |
+| 熔断参数 | 连续 3 次失败 → OPEN，冷却 30s，半开只放 1 个探针 |
+| 并发闸门 | `MAX_CONCURRENCY=8`，排队 `QUEUE_TIMEOUT_S=5`，超时 503 |
+| 超时 | `CONNECT_TIMEOUT_S=5` / `READ_TIMEOUT_S`（回退 `TIMEOUT_S=30`） |
+| 延迟直方图桶 | 12 档：0.005 / 0.01 / 0.025 / 0.05 / 0.1 / 0.25 / 0.5 / 1 / 2.5 / 5 / 10 / 30 秒 |
+| 账本容量 | 最近 1,000 条（`deque(maxlen=1000)`）+ 全量累计 |
+| 非流式真实调用 | prompt=8 / completion=34 / total=42 / cost=$0.0000432 |
+| 结构化抽取真实调用 | prompt=154 / completion=18 / total=172 / cost=$0.0000678 |
+
+> 真实调用的 token 数是单次采样：`prompt` 固定（同一段提示词），`completion` 随模型输出长度波动（实测 33–35），所以 `cost` 也会有 $0.000042–$0.000044 的浮动。要稳定数字得固定 `temperature=0` + `max_tokens`，W3 没做，留 W4 对账时一起处理。
+
+### W3 有意未做（写清原因，避免「假装完成」）
+
+- **100 QPS 压测返回 429**（`03-…` 文档 `:168` 的要求）不在 W3 范围。W3 的并发闸门只保证「不把下游打爆」；真正的限额压测需要多进程客户端 + 明确的限流阈值，计划 **M5** 用 locust 做，届时连同 `/metrics` 的 P95 一起验证。
+- **9 个存量文件 `ruff format --check` 不通过**（3 个 src + 6 个 tests；D3 新增/改写的文件已格式化）：留到 D5 单独一次 `style: apply ruff format` 提交，不混进功能 commit，避免 diff 里一半是格式噪音。
+- **流式请求不记 token / 成本**：SSE 的 usage 目前只在非流式路径统计，流式需要 provider 在最后一个 chunk 回传 usage，留到 W4 随真实账单核对一起补。
+
+---
+
 ## 每周复盘
 
 > 模板见 `02-12周学习路径与方法.md` 1.5 节。新的放最上面。

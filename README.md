@@ -1,6 +1,6 @@
 # llm-app-lab
 
-一个仓库走完 W1–W3：`llm-cli`（命令行）→ FastAPI 服务（HTTP）→ `llm-gateway`（统一网关）。
+一个仓库走完 W1–W3：`llm-cli`（命令行）→ FastAPI 服务（HTTP）→ `llm-gateway`（统一网关：重试 / 熔断 / 并发闸门 / 成本账本 / Prometheus 指标 / SSE 加固）。
 
 ## 快速开始
 
@@ -32,6 +32,9 @@ src/lab/
 │   ├── cost.py            # Usage + estimate_cost（价格表在 data/pricing.json）
 │   ├── retry.py           # RetryPolicy + call_with_retry（只重试可重试异常）
 │   ├── router.py          # Deployment + CooldownRegistry + FallbackChain
+│   ├── resilience.py      # CircuitBreaker + ConcurrencyLimiter（W3-D1）
+│   ├── metrics.py         # 手写 Prometheus text 指标（W3-D2）
+│   ├── usage.py           # UsageLedger 成本账本（W3-D2）
 │   └── client.py          # LLMClient：provider + retry + fallback + 成本
 ├── providers/
 │   ├── base.py            # LLMRequest / LLMResponse / BaseProvider（2 个抽象方法）
@@ -44,7 +47,7 @@ src/lab/
     ├── schemas.py         # ChatCompletion / Extract 的 Pydantic 请求响应模型
     ├── deps.py            # get_client Depends 注入（测试可替换）
     ├── errors.py          # 统一错误体 + 全局异常处理器
-    ├── middleware.py      # RequestIdMiddleware + AccessLogMiddleware
+    ├── middleware.py      # RequestIdMiddleware + AccessLogMiddleware + MetricsMiddleware
     └── page.py            # D5 单页打字机演示页面
 ```
 
@@ -135,19 +138,100 @@ curl -s -X POST http://127.0.0.1:8000/v1/extract \
 
 常见状态码：422 参数校验失败、429 上游限流、502 上游错误、504 上游超时、500 内部错误。每个响应都带 `X-Request-ID` 响应头，响应体里的 `id` 与它一致，便于排查日志。
 
-### 测试与冒烟
+## 网关能力（W3）
+
+W2 是一个能跑的 HTTP 服务；W3 把它变成「下游挂了也不会把请求堆死」的网关。
+
+| 能力 | 关键参数 | 行为 |
+|---|---|---|
+| 重试（W1） | `max_attempts=3`、`min(8s, 0.5×2^(n-1))` + jitter | 只重试白名单异常：超时 / 429 / 5xx / 连接错误；400、401、404 直接抛 |
+| 熔断 | 连续 3 次失败 → OPEN，冷却 30s | OPEN 期间直接快速失败；冷却结束进 HALF_OPEN，**只放 1 个探针**，成功才回 CLOSED |
+| 并发闸门 | `MAX_CONCURRENCY=8`、`QUEUE_TIMEOUT_S=5` | 超过 8 个在跑就排队，排队超 5s 返回 503；`ConcurrencyLimitError` 刻意不继承 `ProviderError`，不占重试配额 |
+| 超时分级 | `CONNECT_TIMEOUT_S=5`、`READ_TIMEOUT_S`（未设回退 `TIMEOUT_S=30`） | 连接慢和生成慢分开判，避免长回复被短连接超时误杀 |
+| 成本账本 | 内存 `deque(maxlen=1000)` + 全量累计 | 每次调用按 provider 返回的 usage + `data/pricing.json` 算 `cost_usd` |
+| 指标 | 3 个：counter / histogram(12 桶) / gauge | `/metrics` 暴露 Prometheus text 格式，直接可接真实 Prometheus |
+| 日志 | JSON 一行一条 | 含 `request_id` / `method` / `path` / `status` / `latency_ms`，与响应头 `X-Request-ID` 对得上 |
+
+### `/metrics`
 
 ```bash
-uv run pytest -q                 # 80 个测试（W1 + W2）
-uv run ruff check src tests
-uv run mypy src tests
-bash scripts/smoke_w2.sh         # 启动 uvicorn + curl 全链路冒烟（会真实调用 DeepSeek）
+curl -s http://127.0.0.1:8000/metrics
 ```
+
+真实输出（histogram 只保留 2 档，其余桶同构省略）：
+
+```text
+# HELP llm_gateway_requests_total Total HTTP requests handled by the gateway.
+# TYPE llm_gateway_requests_total counter
+llm_gateway_requests_total{method="GET",path="/healthz",status="200"} 1
+llm_gateway_requests_total{method="POST",path="/v1/chat/completions",status="200"} 2
+# HELP llm_gateway_request_duration_seconds HTTP request latency in seconds.
+# TYPE llm_gateway_request_duration_seconds histogram
+llm_gateway_request_duration_seconds_bucket{method="POST",path="/v1/chat/completions",le="0.5"} 0
+llm_gateway_request_duration_seconds_bucket{method="POST",path="/v1/chat/completions",le="1"} 2
+...
+llm_gateway_request_duration_seconds_sum{method="POST",path="/v1/chat/completions"} 1.681395554
+llm_gateway_request_duration_seconds_count{method="POST",path="/v1/chat/completions"} 2
+# HELP llm_gateway_in_flight_requests HTTP requests currently being processed.
+# TYPE llm_gateway_in_flight_requests gauge
+llm_gateway_in_flight_requests 0
+```
+
+延迟直方图 12 档：`0.005 / 0.01 / 0.025 / 0.05 / 0.1 / 0.25 / 0.5 / 1 / 2.5 / 5 / 10 / 30` 秒。用 Histogram 不用 Summary，是因为 Summary 的分位数在进程重启后不可聚合，Prometheus 侧也拿不到 `histogram_quantile`。
+
+### `/admin/usage`
+
+```bash
+curl -s http://127.0.0.1:8000/admin/usage | python -m json.tool
+```
+
+```json
+{
+  "requests": 1,
+  "prompt_tokens": 8,
+  "completion_tokens": 25,
+  "total_tokens": 33,
+  "cost_usd": 3.24e-05,
+  "by_model": {
+    "deepseek-flash": {"requests": 1, "prompt_tokens": 8, "completion_tokens": 25, "cost_usd": 3.24e-05}
+  },
+  "recent": [
+    {"request_id": "req-c338647977b5", "route": "/v1/chat/completions", "model": "deepseek-flash",
+     "prompt_tokens": 8, "completion_tokens": 25, "cost_usd": 3.24e-05, "latency_ms": 825, "total_tokens": 33}
+  ]
+}
+```
+
+`recent` 只保留最近 1000 次调用，累计值不受影响 —— 内存账本的意义是「进程活着就能看」，不是持久化审计。
+
+### 为什么中间件全是手写 ASGI
+
+`RequestIdMiddleware` / `AccessLogMiddleware` / `MetricsMiddleware` 都直接实现 `__call__(scope, receive, send)`，**没有用 Starlette 的 `BaseHTTPMiddleware`**。原因：`BaseHTTPMiddleware` 会把响应体重新包一层可读流再转发，对 SSE 这种长连接会破坏「一块一块往外推」的语义，表现为客户端收不到逐块输出、或心跳被缓冲住。
+
+三个中间件的注册顺序是 `CORS → RequestId → AccessLog → Metrics`，实际执行顺序相反（后注册的先进入请求、最后退出响应），这样 `Metrics` 能拿到最完整的耗时，而 `/metrics` 自身被排除在统计外，避免抓取请求污染自己的 QPS。
+
+各能力的**局限**写在 `docs/progress.md` 的「W3 有意未做」里；与 LiteLLM 同类设计的差异见 [`docs/litellm-对照.md`](docs/litellm-对照.md)。
+
+## 测试与质量门禁
+
+```bash
+uv run pytest -q                 # 124 个测试（unit 75 / api 29 / integration 20）
+uv run pytest --cov -q           # 带覆盖率；低于 60% 直接失败
+bash scripts/check.sh            # 一条命令跑完 ruff + mypy + pytest --cov
+bash scripts/smoke_w3.sh         # 真实调用 DeepSeek 的全链路冒烟（不打桩）
+```
+
+- 覆盖率当前 **93.31%**（`src/lab` 1211 语句 / 81 未覆盖），门禁 `fail_under=60`。60 是防倒退的棘轮，不是质量刻度：定 90% 会逼出大量只调一行 getter 的假测试。
+- 测试按层分目录：`tests/unit`（不碰 HTTP）、`tests/api`（TestClient）、`tests/integration`（真实 httpx 传输层 + respx）。
+- 单层调试用 `uv run pytest tests/unit --no-cov`，否则 74 个测试会按整仓门槛判定而误红。
+- HTTP 语义（超时映射、429/5xx 重试次数、SSE `[DONE]`、坏 JSON 修复）由 `tests/integration/test_http_semantics.py` 用 respx 覆盖，断言的是**真正发出去的请求体**，不是 mock 收到了什么。
 
 ## 常用命令
 
 ```bash
-uv run pytest -q          # 80 个测试
+uv run pytest -q          # 124 个测试
+uv run pytest --cov -q    # 带覆盖率（门禁 60%）
+bash scripts/check.sh     # ruff + mypy + pytest --cov 一条命令
 uv run ruff check .       # 代码检查
 uv run mypy src tests     # 类型检查
 ```
@@ -158,5 +242,5 @@ uv run mypy src tests     # 类型检查
 |---|---|---|
 | W0 | 环境 + 骨架 + 首次调用 | 完成 |
 | W1 | 类型注解 / asyncio / 日志配置异常 / ruff+mypy+pytest / llm-cli | 完成 |
-| W2 | FastAPI + SSE + 结构化输出 | 进行中（D1–D5 完成，D6 待做） |
-| W3 | 重试熔断降级 + token 成本 + Docker + CI | 未开始 |
+| W2 | FastAPI + SSE + 结构化输出 | 完成（D1–D5；D6 复盘见 `docs/progress.md`） |
+| W3 | 重试熔断降级 + token 成本 + Docker + CI | 进行中（D1–D3 完成，D4–D6 待做） |

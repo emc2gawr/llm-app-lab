@@ -1,6 +1,6 @@
 [project]
 name = "lab"
-version = "0.1.0"
+version = "0.2.0"
 description = "多 provider 的 LLM 调用实验台：重试、成本统计、可观测（W1–W3）"
 readme = "README.md"
 authors = [
@@ -29,6 +29,8 @@ dev = [
     "mypy>=2.4.0",
     "pytest>=9.2.0",
     "pytest-asyncio>=1.4.1",
+    "pytest-cov>=7.1.0",
+    "respx>=0.23.1",
     "ruff>=0.17.3",
 ]
 
@@ -59,4 +61,24 @@ strict_equality = true
 testpaths = ["tests"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
+# 覆盖率开关刻意不写进 addopts：单层跑（pytest tests/unit）会被整仓 60% 门槛判红。
+# 全量门禁用 `pytest --cov`（配置见下），单层调试用 `pytest tests/unit --no-cov`。
 addopts = "-q"
+
+# ---------- 覆盖率（W3-D2）----------
+[tool.coverage.run]
+source = ["src/lab"]
+# W1 的教学脚本只通过 `python -m lab.xxx` 手动跑，没有任何模块 import 它们。
+# 把它们算进覆盖率等于用「服务代码的门槛」考核 demo，数字会失去意义。
+omit = [
+    "src/lab/bench_concurrency.py",
+    "src/lab/settings_demo.py",
+    "src/lab/types_demo.py",
+]
+
+[tool.coverage.report]
+# 60 不是「业界标准」，是这个仓当前结构下一条真的会咬人的线：
+# 实测基线 82%，低于 60% 只可能是新代码完全没测（而不是差几个分支）。
+fail_under = 60
+show_missing = true
+skip_covered = false
