@@ -105,7 +105,7 @@ elapsed  : 640 ms
 |---|---|---|---|
 | D1 | 熔断器 + 并发闸门 + 拆分连接/读超时 | 完成 | `core/resilience.py` 230 行（三态 `CLOSED→OPEN→HALF_OPEN`，连续 3 次失败进 OPEN，冷却 30s，半开只放 1 个探针）；`ConcurrencyGate(max_concurrency=8, acquire_timeout=5.0)` 超时抛 `ConcurrencyLimitError`（刻意不继承 `ProviderError`，不占重试配额）；`CONNECT_TIMEOUT_S=5` / `READ_TIMEOUT_S` 未设时回退 `TIMEOUT_S=30`。commit `6cbda3b`（8 files +572/-37） |
 | D2 | 用量账本 + Prometheus 指标 + JSON 日志 | 完成 | `core/usage.py` 167 行（deque 保留最近 1000 条 + 累计 + by_model + `threading.Lock`）；`core/metrics.py` 192 行（手写 text exposition：counter / histogram 12 桶 5ms–30s / gauge）；`logging.py` 99 行加 `JsonFormatter`。commit `7f55ca1`（11 files +963/-30） |
-| D3 | 测试分层 + 覆盖率门禁 + HTTP 语义测试 | 完成 | tests 拆成 `unit/`(74) + `api/`(29) + `integration/`(20)；`pytest-cov` + `fail_under=60` + `scripts/check.sh`；`respx` 补 16 个传输层语义测试（超时/429/5xx/400/SSE/坏 JSON） |
+| D3 | 测试分层 + 覆盖率门禁 + HTTP 语义测试 | 完成 | tests 拆成 `unit/`(75) + `api/`(29) + `integration/`(20)；`pytest-cov` + `fail_under=60` + `scripts/check.sh`；`respx` 补 16 个传输层语义测试（超时/429/5xx/400/SSE/坏 JSON）；`scripts/smoke_w3.sh` 六步冒烟（含 `/metrics`、`/admin/usage`、JSON 日志字段）；版本号统一 `0.2.0` 并由 `tests/unit/test_version.py` 守护。commit `71e0503`（34 files +1115/-219） |
 | D4 | Docker 多阶段构建 + compose（app + pg + redis） | 待做 | — |
 | D5 | CI（ruff + mypy + pytest + 覆盖率）+ pre-commit | 待做 | — |
 | D6 | 复盘 + 博客《LLM 服务的成本核算与降级设计》 | 待做 | — |
@@ -146,6 +146,28 @@ elapsed  : 640 ms
 - **100 QPS 压测返回 429**（`03-…` 文档 `:168` 的要求）不在 W3 范围。W3 的并发闸门只保证「不把下游打爆」；真正的限额压测需要多进程客户端 + 明确的限流阈值，计划 **M5** 用 locust 做，届时连同 `/metrics` 的 P95 一起验证。
 - **9 个存量文件 `ruff format --check` 不通过**（3 个 src + 6 个 tests；D3 新增/改写的文件已格式化）：留到 D5 单独一次 `style: apply ruff format` 提交，不混进功能 commit，避免 diff 里一半是格式噪音。
 - **流式请求不记 token / 成本**：SSE 的 usage 目前只在非流式路径统计，流式需要 provider 在最后一个 chunk 回传 usage，留到 W4 随真实账单核对一起补。
+
+### W3-D3 小结（2026-10-31）
+
+**交付**：五个模块全部落地并推送（commit `71e0503`，34 files +1115/-219，`src/` 零改动——D3 只动测试、脚本、文档、配置）。
+
+| 模块 | 动作 | 结果 |
+|---|---|---|
+| D3-1 | 扁平 `tests/` 按层拆分 | `unit/` 15 文件 75 例、`api/` 6 文件 29 例、`integration/` 2 文件 20 例，总数 107 → 124 |
+| D3-2 | 装 `pytest-cov` + 覆盖率棘轮 | 基线 82%（含教学脚本）→ omit 三个只能手动跑的脚本后 **93.31%**；门槛 `fail_under=60`，设在 `scripts/check.sh` 而非 `addopts` |
+| D3-3 | 装 `respx` 补传输层语义 | 新增 16 例：请求线格式 / 异常映射+重试次数 / SSE 边界；`providers/base.py` 与 `openai_compat.py` 覆盖率 84%→**100%** |
+| D3-4 | 文档三件套 | `docs/progress.md` +50 行、`README.md` +104/-10 行、新增 `docs/litellm-对照.md` 83 行（13 条对照全部带 `文件:行号`，脚本核验 30/30 命中） |
+| D3-5 | 收口 | 新增 `scripts/smoke_w3.sh` 191 行六步断言；`.gitignore` 挡掉 `.coverage`；版本号三处对齐并加测试守护 |
+
+**三个取舍（都有代价，讲清不装作没有）**：
+1. **目录分层而不是 pytest marker**：marker 只做「收集后 deselect」，import 期副作用仍会发生；目录分层连 import 一起隔离，且 conftest 作用域天然等于目录。代价是文件移动后查历史要 `git log --follow`。
+2. **60% 是防倒退棘轮，不是质量刻度**：现在实测 93.31%，定 90% 会逼 W4 为新模块的裸分支写假测试；60% 的语义是「不许某个新模块整块无测」。真要衡量测试有效性得看 mutation score。
+3. **`respx` 只替换 transport，不替换客户端**：真实 `httpx.Client`、超时、流式、`raise_for_status` 都参与，才测得出「真的发出去了什么」。为此把原来的 autouse `_patch_httpx` 改成显式 `client_with` 夹具——原来的 autouse 会连坐新测试，让它们全绿但什么都没验证。
+
+**三个遗留（已写进「有意未做」）**：D4 Docker / D5 CI+pre-commit（含 9 个存量文件的 `style:` 提交）/ D6 复盘与博客；流式请求仍不记 token 成本；100 QPS 限流压测留 M5 用 locust。
+
+**学到的一条**：文档里的 `文件:行号` 会烂。写了 38 条引用，脚本核验当场抓出 4 处错误（`api/main.py:291`→`:288`、`registry.py:3`→`:24`、`router.py:3`→`:48`、`metrics.py` 190→192 行）——要么带校验脚本，要么别写行号。
+
 
 ---
 
