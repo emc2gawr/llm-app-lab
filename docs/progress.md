@@ -99,7 +99,7 @@ elapsed  : 640 ms
 
 ---
 
-## W3 · 可靠性与可观测（D1–D5 完成，D6 待做）
+## W3 · 可靠性与可观测（D1–D6 完成）
 
 | 天 | 任务 | 状态 | 产出 |
 |---|---|---|---|
@@ -108,7 +108,7 @@ elapsed  : 640 ms
 | D3 | 测试分层 + 覆盖率门禁 + HTTP 语义测试 | 完成 | tests 拆成 `unit/`(75) + `api/`(29) + `integration/`(20)；`pytest-cov` + `fail_under=60` + `scripts/check.sh`；`respx` 补 16 个传输层语义测试（超时/429/5xx/400/SSE/坏 JSON）；`scripts/smoke_w3.sh` 六步冒烟（含 `/metrics`、`/admin/usage`、JSON 日志字段）；版本号统一 `0.2.0` 并由 `tests/unit/test_version.py` 守护。commit `71e0503`（34 files +1115/-219） |
 | D4 | Docker 多阶段构建 + compose（app + pg + redis） | 完成 | `Dockerfile` 多阶段（`python:3.12-slim` + uv `--frozen --no-editable` + 非 root uid 10001）、`.dockerignore`（挡 `.env`/`.venv`/`.git`）、`compose.yaml`（app + `pgvector/pgvector:pg16` + `redis:7-alpine`，三者 healthcheck + `depends_on: service_healthy`）、`scripts/compose_smoke.sh` 六步断言。镜像 **1603.4 MiB → 227.9 MiB（-85.8%）** |
 | D5 | CI（ruff + mypy + pytest + 覆盖率）+ pre-commit | 完成 | `.github/workflows/ci.yml` 两个 job（`check`：`uv sync --frozen` → ruff → ruff format --check → mypy → pytest --cov；`docker`：build + 打印镜像字节数，`needs: check`）、`.pre-commit-config.yaml` 10 个 hook（6 个通用 + ruff ×2 + mypy）、`scripts/check.sh` 与 CI 的 check job 命令一致；9 个存量文件格式化单独一次 `style:` 提交。commits `509ae51`(style) / `2a69070`(ci) / `9b208de`(hermetic fix)；CI run `41216959432` 两个 job 全绿 |
-| D6 | 复盘 + 博客《LLM 服务的成本核算与降级设计》 | 待做 | — |
+| D6 | 复盘 + 博客《LLM 服务的成本核算与降级设计》 | 完成 | `E:\learn\blog\04-cost-and-fallback-design.md`（W3 复盘长文：成本链路 / 可观测 / 三类失败三套手段 / 上 CI 后发现的三个问题）；`docs/progress.md` 补 W3 周复盘与 M1 验收；仓库整理（72 个跟踪文件，无临时脚本残留，README 加状态行与文档索引） |
 
 ### W3 当前验收
 
@@ -122,7 +122,13 @@ elapsed  : 640 ms
 - [x] 覆盖率 **93.31%**（`src/lab` 1211 语句 / 81 未覆盖），门禁 `fail_under=60`，实测 `--cov-fail-under=99` 会红
 - [x] `docker compose up -d --build` 一键起 app + postgres(pgvector) + redis，三者 healthy，`bash scripts/compose_smoke.sh` → `COMPOSE SMOKE OK`（含：镜像里无 `.env`、app uid=10001、pgvector 0.8.7 可用、redis PONG、真实对话 total_tokens>0）
 - [x] CI 绿：`.github/workflows/ci.yml` 的 `check` + `docker` 两个 job 在 GitHub runner 上跑过（本地 `scripts/check.sh` 跑同一套命令）
-- [ ] D6 复盘
+- [x] D6 复盘：博客《LLM 服务的成本核算与降级设计》+ 本文件 W3 周复盘 + 仓库整理
+
+### M1 验收（W3 收口）
+
+- [x] `docker compose up -d --build` 一键起三个服务（`scripts/compose_smoke.sh` → `COMPOSE SMOKE OK`）
+- [x] CI 绿：`.github/workflows/ci.yml` 的 `check`（ruff + format + mypy + pytest --cov）与 `docker build` 两个 job
+- [x] 可演示：`curl` 流式（SSE 含 `[DONE]`）、打字机页面（`/`）、JSON 访问日志与 `/metrics` 采样（见 README）
 
 ### W3 关键数字
 
@@ -203,12 +209,34 @@ elapsed  : 640 ms
 **学到的一条（测量口径）**：CI 日志里打的镜像大小是 **54.2 MiB**，README 里写的是 **227.9 MiB**，差 4 倍。原因是 GitHub runner 用 containerd image store，`docker image inspect .Size` 报**压缩后**总大小；本机 overlayfs 报**未压缩**。本机 `docker save | gzip` = 56.4 MB，与 CI 的 56.8 MB 相差 0.7%，可以对上。同一个镜像，两种口径——写数字时必须说清是哪种，否则过半年自己都以为是回归。
 
 **遗留**：仓库是 private，README 挂不了 GitHub Actions 徽章（写的是 run id）；GitHub 已在告警 `actions/checkout@v4` / `astral-sh/setup-uv@v6` 用的 Node 20 将于 2027 年下线，届时需升 v5/v7；CI 只跑 ubuntu-latest，没有 Windows/macOS 矩阵（WSL2 是开发环境，但项目目标平台是 Linux 容器）。
+### W3-D6 小结（2026-10-31）
+
+**交付**：博客 `04-cost-and-fallback-design.md`（W3 复盘长文）、`docs/progress.md` 的 W3 周复盘与 M1 验收、仓库整理。
+
+**仓库整理做了什么（都是能验证的动作，不是"感觉干净了"）**：
+- `git ls-files` 72 个文件，`grep -E 'tmp|debug|scratch|a0[0-9]|out[0-9]'` 命中 0 —— 没有调试脚本混进仓库（W1–W3 的所有临时脚本都在仓库外的 `E:\learn\_w3_*`）。
+- `grep -rn 'TODO|FIXME|XXX' src tests scripts docs README.md` 命中 0。
+- README 顶部加状态行（测试数 / 覆盖率 / CI / compose / 镜像大小），加「文档」索引表；进度表 W3 改为「完成（D1–D6）→ M1 达成」。
+- 缓存目录（`.venv`/`.mypy_cache`/`.pytest_cache`/`.ruff_cache`/`.coverage`）全在 `.gitignore` 里，`git status` 干净。
+
+**W3 一页数字**：124 测试（unit 75 / api 29 / integration 20）、93.31% 覆盖率、6 个 commit（`6cbda3b` D1 / `7f55ca1` D2 / `71e0503` D3 / `308fc3e` D4 / `509ae51`+`2a69070`+`9b208de` D5 / 本条 D6）、镜像 227.9 MiB、CI 两个 job 全绿。
+
+**D6 的取舍**：博客写在仓库外（`E:\learn\blog\`），不进代码仓库。理由：博客是个人输出，和代码的发布节奏不同；代价是仓库里没有它的版本历史，只在 `progress.md` 里留下路径引用。
 
 ---
 
 ## 每周复盘
 
 > 模板见 `02-12周学习路径与方法.md` 1.5 节。新的放最上面。
+
+## W3 周复盘（2026-10-31）
+- 本周交付：把 W2 的 HTTP 外壳升级成**网关**——重试白名单 + 指数退避 jitter、熔断三态 + 半开单探针、并发闸门（8 并发 / 5s 排队 → 503）、连接与读超时拆分、fallback 链、成本账本（`/admin/usage`）、Prometheus 三指标（`/metrics`）、单行 JSON 日志（`request_id` 贯穿）、SSE 首块预取 + 心跳 + 断连关闭；工程侧补了测试分层、覆盖率棘轮、respx 传输层测试、六步真实冒烟、Docker 多阶段 + compose、CI 两个 job + pre-commit。124 个测试 / 93.31% 覆盖率。
+- 简历新增的一句话：为 LLM 网关设计了「重试 / 熔断 / 并发闸门」三层降级与按 token 的成本核算和 Prometheus 可观测，124 个测试覆盖 93% 代码，`docker compose up` 一键起 app + pgvector + redis，GitHub Actions 全绿。
+- 最大的卡点及解决方式：**CI 首跑就红了 8 个测试**——不是 CI 配错，是测试依赖了我本机 gitignore 的 `.env`。修法是在 `tests/conftest.py` 的 import 期 `setdefault` 一个假 key（不能用 fixture，`get_settings()` 有 `lru_cache`），并用"移走 `.env` + 清空环境变量"复现（修前 8 failed → 修后 8 passed）。
+- 一个 badcase / 失败模式：过载时如果让 `ConcurrencyLimitError` 继承 `ProviderError`，重试层会把它当上游错误重试 3 次，把压力放大三倍 → 让它独立成一种错误，直接 503。
+- 一个量化数字：一次 33 token 的调用 `cost=$0.0000324`；镜像从 1603.4 MiB 降到 227.9 MiB（-85.8%），其中换 slim 基础镜像贡献 1358.6 MiB、多阶段只贡献 16.9 MiB。
+- 一个想清楚的事：**失败要分类**。偶发 → 重试；持续 → 熔断 + fallback；过载 → 并发闸门。用同一个手段解决三类问题，会把一种故障变成三种。
+- 下周第一件事：W4 RAG——pgvector 检索（compose 已预置 `pgvector/pgvector:pg16`，扩展 0.8.7 可用）、流式补 token 记账、M5 用 locust 跑 100 QPS 限流压测。
 
 ## W2 半周复盘（2026-10-30）
 - 本周交付：FastAPI HTTP 服务（`/healthz` / `/v1/chat/completions` / `/v1/extract` / SSE / 统一错误体 / 请求 ID / 访问日志 / 打字机页面），80 个测试全绿

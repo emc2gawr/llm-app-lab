@@ -2,6 +2,8 @@
 
 一个仓库走完 W1–W3：`llm-cli`（命令行）→ FastAPI 服务（HTTP）→ `llm-gateway`（统一网关：重试 / 熔断 / 并发闸门 / 成本账本 / Prometheus 指标 / SSE 加固）。
 
+**状态（W3 收口 = M1）**：124 个测试全绿 · 覆盖率 93.31% · CI 两个 job 绿（`.github/workflows/ci.yml`） · `docker compose up -d --build` 一键起 app + postgres(pgvector) + redis · 镜像 227.9 MiB（未压缩）
+
 ## 快速开始
 
 ```bash
@@ -301,6 +303,15 @@ bash scripts/smoke_w3.sh         # 真实调用 DeepSeek 的全链路冒烟（�
 
 为什么 ruff 用 local hook 而不是 `ruff-pre-commit`：那样版本号会同时存在于 `pyproject.toml` 和 `.pre-commit-config.yaml` 两处，半年后必然漂移，出现「pre-commit 过了 CI 红」。
 
+## 文档
+
+| 文件 | 内容 |
+|---|---|
+| [`docs/progress.md`](docs/progress.md) | 逐日进度、每天的关键数字、取舍与「有意未做」清单、每周复盘 |
+| [`docs/litellm-对照.md`](docs/litellm-对照.md) | 与 LiteLLM 的 13 条设计对照，每条都带 `文件:行号`（有脚本核验过） |
+
+博客（复盘长文）：W1《从 hello.py 到 llm-cli》、W2《从 CLI 到 HTTP：如何用 FastAPI 包住一个 LLM 内核》、W3《LLM 服务的成本核算与降级设计》。
+
 ## 常用命令
 
 ```bash
@@ -318,4 +329,4 @@ uv run mypy src tests     # 类型检查
 | W0 | 环境 + 骨架 + 首次调用 | 完成 |
 | W1 | 类型注解 / asyncio / 日志配置异常 / ruff+mypy+pytest / llm-cli | 完成 |
 | W2 | FastAPI + SSE + 结构化输出 | 完成（D1–D5；D6 复盘见 `docs/progress.md`） |
-| W3 | 重试熔断降级 + token 成本 + Docker + CI | 进行中（D1–D5 完成，D6 待做） |
+| W3 | 重试熔断降级 + token 成本 + Docker + CI | **完成（D1–D6）→ M1 达成** |
