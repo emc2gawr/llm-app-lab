@@ -73,3 +73,41 @@ jobs:
       # 说明：这里只 build，不跑 compose smoke。最后一步需要真实 LLM_API_KEY，
       # 放进 GitHub Actions 意味着密钥以 secret 形式存在于仓库设置里；
       # W3 的选择是「真实冒烟只在本机跑」，代价是 CI 不覆盖线上调用链路。
+
+  # W4-D1：迁移必须能在**干净的库**上跑通，这一条只有真起一个 pgvector 实例才能验证。
+  # 单独开一个 job 而不是塞进 check：主 job 不该为了等数据库变慢。
+  db:
+    name: alembic + pgvector roundtrip
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: llm
+          POSTGRES_PASSWORD: llm_dev_pw
+          POSTGRES_DB: llm
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U llm -d llm"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      # 注意这里覆盖掉了默认的 127.0.0.1 端口映射：service container 直接在本机 5432。
+      DATABASE_URL: postgresql+psycopg://llm:llm_dev_pw@127.0.0.1:5432/llm
+      # Settings 是必填项，测试进程 import 配置时就会构造它。
+      LLM_API_KEY: sk-test-hermetic
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+      - run: uv python install ${{ env.PYTHON_VERSION }}
+      - run: uv sync --frozen
+      # DATABASE_URL 已由 job env 提供，脚本会跳过 docker compose，直接跑迁移 + 往返。
+      - name: migration + roundtrip
+        run: bash scripts/db_smoke.sh

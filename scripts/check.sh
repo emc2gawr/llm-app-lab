@@ -7,11 +7,16 @@
 set -e
 cd "$(dirname "$0")/.."
 
+# ruff 覆盖 alembic/ 与 scripts/：pre-commit 里的 ruff hook 是全仓库生效的。
+# 如果这里只查 src tests，就会出现"check.sh 绿 → git commit 被 pre-commit 重排"的错配。
+# mypy 仍然只看 src tests —— 那两个目录没有类型注解约定，要求它们 strict 没有性价比。
+LINT_PATHS="src tests alembic scripts"
+
 echo "==> ruff check"
-uv run ruff check src tests
+uv run ruff check $LINT_PATHS
 
 echo "==> ruff format --check"
-uv run ruff format --check src tests
+uv run ruff format --check $LINT_PATHS
 
 echo "==> mypy"
 uv run mypy src tests

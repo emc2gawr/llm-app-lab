@@ -27,7 +27,17 @@ cleanup() {
 trap cleanup EXIT
 
 echo "[1/6] 启动 app + postgres + redis"
-$COMPOSE up -d --build >/dev/null
+# stdout 和 stderr 必须一起重定向。只吃 stdout（`>/dev/null`）而 stderr 还连着终端时，
+# Compose 的 tty 进度 UI 会因为"stdout 不是控制台"而在初始化控制台时崩掉：
+#   failed to get console: provided file is not a console
+# 两个流都收进日志后 Compose 自动降级成 plain 进度；失败时把日志打出来，
+# 这样"构建失败"仍然可见，不被静音。
+UP_LOG="${TMPDIR:-/tmp}/compose_up.log"
+if ! $COMPOSE up -d --build >"$UP_LOG" 2>&1; then
+  echo "!! docker compose up 失败，最后 60 行日志："
+  tail -n 60 "$UP_LOG"
+  exit 1
+fi
 
 echo "[2/6] 等待三个服务 healthy（最多 120s）"
 for _ in $(seq 1 40); do
