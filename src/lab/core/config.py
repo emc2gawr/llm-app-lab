@@ -11,7 +11,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field, SecretStr, model_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # 锚定项目根：src/lab/core/config.py → parents[3] = 仓库根
@@ -83,6 +83,36 @@ class Settings(BaseSettings):
     chunk_size: int = Field(400, ge=1, alias="CHUNK_SIZE")
     chunk_overlap: int = Field(60, ge=0, alias="CHUNK_OVERLAP")
     top_k: int = Field(5, ge=1, le=50, alias="TOP_K")
+
+    # ------------------------------------------------------------------
+    # W4-D2：图片 / 扫描件 OCR（决策见 docs/decisions-w4.md §D12）
+    # ------------------------------------------------------------------
+    # "api" = DashScope 的 qwen-vl-ocr（OpenAI 兼容接口）；"none" = 明确关掉，
+    # 遇到图片件报 ocr_not_configured，而不是静默返回空文本。
+    ocr_provider: Literal["api", "none"] = Field("api", alias="OCR_PROVIDER")
+    ocr_api_base: str = Field(
+        "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        alias="OCR_API_BASE",
+    )
+    # 留空时回退到 EMBEDDING_API_KEY：同一个 DashScope 账号，多数人只需要配一个 key。
+    ocr_api_key: SecretStr | None = Field(None, alias="OCR_API_KEY")
+    ocr_model: str = Field("qwen-vl-ocr-latest", alias="OCR_MODEL")
+    # 视觉 OCR 比文本 embedding 慢得多（整图推理），默认 60s 而不是 30s。
+    ocr_timeout_s: float = Field(60.0, gt=0, alias="OCR_TIMEOUT_S")
+    # 请求体里图片是 base64，膨胀约 1/3；10MB 原图 ≈ 13.3MB 请求体，接近多数网关上限。
+    ocr_max_bytes: int = Field(10 * 1024 * 1024, gt=0, alias="OCR_MAX_BYTES")
+
+    @field_validator("embedding_api_key", "ocr_api_key", mode="before")
+    @classmethod
+    def _empty_secret_to_none(cls, value: object) -> object:
+        """`.env` 里写 `OCR_API_KEY=` 时 pydantic 会给空字符串而不是 None。
+
+        空 SecretStr 是"真值"，会让"留空就回退到 EMBEDDING_API_KEY"的逻辑失效、
+        变成拿空 Bearer 去请求（401）。在入口处把空串归一成 None，比在每个调用点判断便宜。
+        """
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
 
     @model_validator(mode="after")
     def _validate_chunk_params(self) -> Settings:

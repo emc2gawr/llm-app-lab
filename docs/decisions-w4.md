@@ -149,13 +149,73 @@
 
 ---
 
-## 待办清单（D1 收口时要回来勾掉）
+## D10 解析器：PyMuPDF 1.28，版本钉 `>=1.26,<2`
 
-- [ ] `docker compose up -d postgres` + `alembic upgrade head` 跑通
-- [ ] `\d+ chunks` 能看到 `VECTOR(1024)` 和 HNSW 索引
-- [ ] `.env` / `.env.example` 补 `DATABASE_URL` / `REDIS_URL` / `EMBEDDING_*`
-- [ ] `bash scripts/check.sh` 全绿，覆盖率不降
-- [ ] 新依赖进 `uv.lock`，镜像体积变化记录到 D1 汇报里
+**决策**：PDF 解析用 `pymupdf`（老名字 `fitz`），`uv add "pymupdf>=1.26,<2"` → 落地 1.28.2。
+
+**理由**
+- `get_text("dict")` 一次给出 block→line→span 三层 + 每层 bbox，D3 判"页眉页脚 / 双栏"要的坐标全在里面；
+- `find_tables()` 直接给表格单元格（M4 转 Markdown 用），不必再引 camelot/tabula；
+- 纯 wheel，不依赖系统 Poppler/Java，CI 里 `uv sync` 就能跑。
+
+**为什么钉 `<2`**：PyMuPDF 2.x 会连带装 `pymupdf-layout`（拖 `onnxruntime` 1.31 + 版式模型）和
+`pymupdf4llm`，实测多 ~200MB 镜像、`uv.lock` 多出 4 个包。W4 用不到版式模型，1.28 的 `find_tables()` 够用。
+
+**代价**：PyMuPDF 是 **AGPL-3.0**。个人项目和开源仓库没问题；商用要么买商业授权，要么换
+pypdfium2(BSD) + pdfplumber(MIT)。W5 决定"是否对外发布"时要复核这一条。
+
+## D11 解析阶段不清洗，脏数据留给 D3
+
+**决策**：D2 的产物 `ParsedDocument` **原样保留**页眉页脚、硬换行、被拍平的表格、页码字符串。
+解析器只负责"字节 → 带页码和坐标的文本块"，一个字都不删。
+
+**理由**
+- 清洗规则（"页眉 = 页边距内跨页重复出现的行"）需要跨页统计，属于 D3 的职责；
+- D2 先删的话，D3 想证明"删对了"就没有原始对照；
+- 单测能钉住契约：`test_header_and_footer_are_kept_verbatim` 要求页眉页脚**必须还在**。
+
+**代价**：D3 之前任何检索都带噪。所以 W4 的验收顺序必须是 D3 → D4，不能跳步。
+
+**真实语料的证据**：央行报告第 31 页抽出来第一行是 `24`（页码），正文被硬换行切成多行，
+表格被拍平成 `表1 / 中资大型银行① / 51640` —— 这三件正是 D3 要干的活。
+
+## D12 Office 三件套的页码语义与 OCR 选型（D2 收口，2026-11-04）
+
+**决定**：
+
+1. **`.docx` 用虚拟分页**：python-docx 不给版面坐标（`body.iterchildren()` 只给顺序），
+   Word 真正的分页由排版引擎算。我们按「显式分页符优先 + 每页 3000 字符预算」切虚拟页，
+   `ParsedDocument.meta["page_mode"] = "synthetic"` 标明这是估算。
+2. **`.pptx` 一 slide 一页**：PPT 本来就是"页"，`page_mode = "native"`，页码不含糊。
+3. **图片走云 OCR**（DashScope `qwen-vl-ocr-latest`），不本地装 PaddleOCR：
+   W4 的重点是"链路与元数据"，不是 OCR 精度；本地 PaddleOCR 要拖 onnxruntime/paddle 几百 MB，
+   而我们已经有 DashScope key（embedding 用的就是它）。没配 key 时抛
+   `OcrNotConfiguredError`，让调用方看到"该配什么"，而不是猜解析器坏了。
+
+**代价（必须写下来，面试会追问）**：
+
+- 虚拟页号 ≠ Word 里看到的页号：`chunks.page` 对 docx 是"第几个 3000 字窗口"。
+  检索时给用户看"第 3 页"可能对不上原件 —— 所以 `meta["page_mode"]` 一定要跟着 chunk 走，
+  前端在 synthetic 模式下改成"位置（第 N 段）"而不是"第 N 页"。
+- 3000 字符/页是按 A4 + 小四号估算的，字号大或行距宽的文档会偏少页；
+  反过来表格多的文档 3000 字符实际占的版面更多。这是**已知误差**，不是 bug。
+- OCR 是**按次计费的外部调用**：一份 10 页扫描件就是 10 次请求，失败要重试、要限流，
+  所以 `parse_image` 只做单图，批处理留给 D5 的流水线统一控速。
+
+**实测（2026-11-04，21 份真实语料）**：PDF 11 份 455 页 / 637,742 字符；
+Word 5 份 76 页（虚拟）/ 172,157 字符；PPT 5 份 102 页（原生）/ 95,137 字符；
+合计 **21 份 / 633 页 / 905,036 字符**，全量解析 5.5s。
+`.pptx` 里 `UAB-2026-dumontier-Keynote.pptx` 有 5 张真空白页，验证了"空页不崩、只记 `is_empty`"。
+
+## 待办清单（D1 收口已完成，2026-11-04 实测）
+
+- [x] `docker compose up -d postgres` + `alembic upgrade head` 跑通 —— `scripts/db_smoke.sh` 六步 PASS，往返 61ms
+- [x] 表结构验证 —— `chunks.embedding` 落地为 `vector(1024)`，`ix_chunks_embedding_hnsw` 的 `pg_index.indisvalid/indisready` 都为真
+- [x] `.env.example` 补 `DATABASE_URL` / `REDIS_URL` / `EMBEDDING_*`（`.env` 由开发者自己补，仓库里不带）
+- [x] `bash scripts/check.sh` 全绿 —— 151 passed / 93.83% / ALL CHECKS PASSED
+- [x] 新依赖进 `uv.lock`（sqlalchemy 2.1.6 / alembic 1.20.1 / psycopg 3.3.7 / pgvector 0.5.1），镜像 239MB → 355MB
+
+D2 阶段的解析器选型见 D10/D11。
 
 ---
 

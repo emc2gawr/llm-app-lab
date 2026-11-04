@@ -1,0 +1,58 @@
+"""解析层的错误。
+
+分层规则和 `lab.core.errors` 一致：所有错误都继承 `AppError`，自带稳定的 `code`，
+这样 API 层（D6）能把它们原样映射成 HTTP 状态码和错误体，不需要 `isinstance` 判断。
+
+- `ParseError`：这一份文档解析不了（坏文件、加密、格式不认识……），**可归因到用户输入**；
+- 子类只是把 `code` 细分，方便检索调试页按错误类型统计"语料里有多少份是坏的"。
+"""
+
+from __future__ import annotations
+
+from lab.core.errors import AppError
+
+
+class ParseError(AppError):
+    """解析失败的总类。HTTP 层应映射成 4xx（文件问题），而不是 5xx。"""
+
+    code = "parse_error"
+
+
+class UnsupportedFormatError(ParseError):
+    """扩展名不在支持列表里。
+
+    单独一个 code 的原因是：这是"我们不做"，不是"文件坏了"，
+    调试页要能区分"不支持"和"解析出错"，否则会误判成解析器的 bug。
+    """
+
+    code = "unsupported_format"
+
+
+class EncryptedDocumentError(ParseError):
+    """带密码的 PDF。W4 不支持解密。
+
+    为什么不让 PyMuPDF 传空密码试试：有的文档空密码能开（只是"权限口令"），
+    有的不行。静默尝试会让人以为"解析成功了，只是内容少"，比直接报错更难查。
+    """
+
+    code = "encrypted_document"
+
+
+class EmptyTextLayerError(ParseError):
+    """没有文字层：纯图片扫描件、或者只有图的 PPT。
+
+    它是最常见的"解析成功但没内容"，必须显式失败，否则会往库里塞一堆空切片，
+    D5 之后再排查就要逐个文件回看。
+    """
+
+    code = "empty_text_layer"
+
+
+class OcrNotConfiguredError(ParseError):
+    """需要 OCR（图片/扫描件），但没有配置 OCR 凭据。
+
+    单独成类是为了让报错可操作：用户看到 `ocr_not_configured` 就知道
+    "去 .env 配 OCR_API_KEY"，而不是去猜图片格式解析哪里写错了。
+    """
+
+    code = "ocr_not_configured"
