@@ -40,6 +40,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, create_model
 from starlette.concurrency import run_in_threadpool
 from starlette.types import Receive, Scope, Send
 
+from lab.api.ask_routes import register_ask_routes
 from lab.api.deps import ClientDep, UsageLedgerDep
 from lab.api.errors import ExtractionError, error_body, register_exception_handlers
 from lab.api.middleware import AccessLogMiddleware, MetricsMiddleware, RequestIdMiddleware
@@ -439,6 +440,7 @@ def create_app(
     app.add_middleware(MetricsMiddleware, registry=metrics_registry)
     register_exception_handlers(app)
     # W4-D6：上传 / 检索两个端点单独一个模块，避免这个工厂继续膨胀。
+    register_ask_routes(app)
     register_rag_routes(app)
 
     @app.get("/", response_class=HTMLResponse, include_in_schema=False)

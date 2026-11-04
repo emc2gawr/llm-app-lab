@@ -120,6 +120,17 @@ class Settings(BaseSettings):
     # 关掉就不调重排服务（离线 / 冒烟环境用），响应里 rerank.applied 为 false。
     rerank_enabled: bool = Field(True, alias="RERANK_ENABLED")
 
+    # --- W5：生成（answer） ---
+    # 温度 0：这不是写作任务，是要"照着资料复述 + 标注来源"，采样创意都是幻觉来源。
+    answer_temperature: float = Field(0.0, ge=0.0, le=2.0, alias="ANSWER_TEMPERATURE")
+    # 上限 800：够写 5 条引用段落，又能把"继续胡说的冲动"截断。
+    answer_max_tokens: int = Field(800, ge=1, alias="ANSWER_MAX_TOKENS")
+    # 拒答阈值：最相关片段的余弦距离超过它就拒答、不调模型。
+    # W5 实测真实向量命中距离在 0.31~0.51，0.55 留了一点余量（见 decisions-w5 D4）。
+    answer_distance_threshold: float = Field(
+        0.55, ge=0.0, le=2.0, alias="ANSWER_DISTANCE_THRESHOLD"
+    )
+
     @field_validator("embedding_api_key", "ocr_api_key", "rerank_api_key", mode="before")
     @classmethod
     def _empty_secret_to_none(cls, value: object) -> object:

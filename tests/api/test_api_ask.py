@@ -1,0 +1,243 @@
+"""W5-D4：`POST /v1/ask` 的 HTTP 契约（依赖全部替身，不连库不联网）。"""
+
+from __future__ import annotations
+
+import uuid
+from collections.abc import AsyncIterator, Sequence
+from typing import Any
+
+import pytest
+from fastapi.testclient import TestClient
+
+from lab.api.deps import get_client
+from lab.api.main import create_app
+from lab.api.rag_deps import (
+    get_embedder,
+    get_hybrid_searcher,
+    get_rag_session,
+    get_reranker,
+)
+from lab.core.cost import Usage
+from lab.providers.base import LLMResponse
+from lab.rag.hybrid import HybridHit
+from lab.rag.rerank.pipeline import RerankOutcome
+
+_DIM = 4
+_DOC = uuid.UUID("11111111-2222-3333-4444-555555555555")
+
+
+class _FakeEmbedder:
+    def __init__(self) -> None:
+        self.calls: list[list[str]] = []
+
+    @property
+    def dim(self) -> int:
+        return _DIM
+
+    @property
+    def api_calls(self) -> int:
+        return len(self.calls)
+
+    async def embed(self, texts: Sequence[str]) -> list[list[float]]:
+        self.calls.append(list(texts))
+        return [[0.5] * _DIM for _ in texts]
+
+
+class _FakeSession:
+    async def commit(self) -> None:  # pragma: no cover - 问答不需要提交
+        return None
+
+
+class _FakeLLM:
+    """同步假客户端：`answer_from_hits` 是同步函数，不能塞 async 的替身。"""
+
+    def __init__(self, content: str) -> None:
+        self.calls: list[dict[str, Any]] = []
+        self._content = content
+
+    def complete(
+        self, messages: Any, *, temperature: float, max_tokens: int | None = None
+    ) -> LLMResponse:
+        self.calls.append({"temperature": temperature, "max_tokens": max_tokens})
+        return LLMResponse(
+            content=self._content,
+            model="deepseek-flash",
+            provider="deepseek",
+            usage=Usage(prompt_tokens=120, completion_tokens=30),
+            cost_usd=0.0002,
+            latency_ms=500,
+        )
+
+
+def _hit(chunk_id: int, *, distance: float | None = 0.3) -> HybridHit:
+    return HybridHit(
+        chunk_id=chunk_id,
+        document_id=_DOC,
+        filename="pbc-2026q2.pdf",
+        doc_type="pdf",
+        page=chunk_id + 4,
+        section="2 货币政策操作",
+        kind="text",
+        content=f"第 {chunk_id} 段：央行通过公开市场操作投放流动性。",
+        score=0.02,
+        distance=distance,
+    )
+
+
+class _Harness:
+    def __init__(
+        self,
+        *,
+        answer: str = "央行通过公开市场操作投放流动性[1]。",
+        hits: list[HybridHit] | None = None,
+        rerank_applied: bool = True,
+    ) -> None:
+        self.embedder = _FakeEmbedder()
+        self.llm = _FakeLLM(answer)
+        self.reranker_calls: list[dict[str, Any]] = []
+        self.searches: list[dict[str, Any]] = []
+        base_hits = hits if hits is not None else [_hit(1), _hit(2)]
+        app = create_app()
+        session = _FakeSession()
+
+        async def _session_override() -> AsyncIterator[_FakeSession]:
+            yield session
+
+        async def _hybrid(
+            sess: object, vector: Sequence[float], text: str, *, top_k: int, mode: str
+        ) -> list[HybridHit]:
+            self.searches.append({"top_k": top_k, "mode": mode, "text": text})
+            return list(base_hits)
+
+        async def _reranker(
+            query: str, candidates: Sequence[Any], *, top_n: int
+        ) -> RerankOutcome[HybridHit]:
+            self.reranker_calls.append({"top_n": top_n, "count": len(list(candidates))})
+            return RerankOutcome(
+                hits=list(base_hits)[:top_n],
+                applied=rerank_applied,
+                candidates=len(base_hits),
+                took_ms=12.5,
+                tokens=48,
+                overlap=0.5,
+            )
+
+        app.dependency_overrides[get_rag_session] = _session_override
+        app.dependency_overrides[get_embedder] = lambda: self.embedder
+        app.dependency_overrides[get_hybrid_searcher] = lambda: _hybrid
+        app.dependency_overrides[get_reranker] = lambda: _reranker
+        app.dependency_overrides[get_client] = lambda: self.llm
+        self.client = TestClient(app)
+
+
+def test_ask_returns_answer_with_citations() -> None:
+    harness = _Harness()
+
+    response = harness.client.post("/v1/ask", json={"question": "央行怎么看待流动性投放"})
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["abstained"] is False
+    assert body["answer"].endswith("[1]。")
+    assert len(body["citations"]) == 1
+    citation = body["citations"][0]
+    assert citation["index"] == 1
+    assert citation["filename"] == "pbc-2026q2.pdf"
+    assert citation["page"] == 5
+    assert citation["section"] == "2 货币政策操作"
+    assert citation["quote"].startswith("第 1 段")
+    assert body["usage"]["total_tokens"] == 150
+    assert body["provider"] == "deepseek"
+    assert body["mode"] == "hybrid"
+    assert body["rerank"]["applied"] is True
+    assert body["took_ms"] >= 0
+    # 精排候选池用的是配置里的 rerank_candidates（20），不是 top_k
+    assert harness.searches[0]["top_k"] == 20
+    assert harness.reranker_calls[0]["top_n"] == 5
+
+
+def test_ask_reports_invalid_citations() -> None:
+    harness = _Harness(answer="有依据[1]，也有乱指[99]。")
+
+    body = harness.client.post("/v1/ask", json={"question": "问"}).json()
+
+    assert body["invalid_citations"] == [99]
+    assert [item["index"] for item in body["citations"]] == [1]
+
+
+def test_ask_marks_uncited_answer() -> None:
+    harness = _Harness(answer="一段没有任何标注的回答。")
+
+    body = harness.client.post("/v1/ask", json={"question": "问"}).json()
+
+    assert body["uncited"] is True
+    assert body["citations"] == []
+
+
+def test_ask_abstains_without_calling_model() -> None:
+    harness = _Harness(hits=[_hit(1, distance=0.87), _hit(2, distance=0.91)])
+
+    response = harness.client.post("/v1/ask", json={"question": "知识库里没有的问题"})
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["abstained"] is True
+    assert "0.870" in body["reason"]
+    assert body["provider"] == "none"
+    assert body["usage"]["total_tokens"] == 0
+    assert body["citations"] == []
+    assert harness.llm.calls == []
+
+
+def test_ask_bm25_mode_skips_embedding_and_does_not_abstain_on_missing_distance() -> None:
+    harness = _Harness(hits=[_hit(1, distance=None)])
+
+    body = harness.client.post(
+        "/v1/ask", json={"question": "货币政策操作框架", "mode": "bm25"}
+    ).json()
+
+    assert harness.embedder.calls == []
+    assert body["mode"] == "bm25"
+    assert body["abstained"] is False
+    assert body["citations"][0]["distance"] is None
+
+
+def test_ask_with_rerank_false_skips_reranker_and_uses_top_k_pool() -> None:
+    harness = _Harness()
+
+    body = harness.client.post(
+        "/v1/ask", json={"question": "问", "rerank": False, "top_k": 3}
+    ).json()
+
+    assert harness.reranker_calls == []
+    assert body["rerank"] is None
+    assert harness.searches[0]["top_k"] == 3
+
+
+def test_ask_rejects_bad_payloads() -> None:
+    harness = _Harness()
+
+    assert harness.client.post("/v1/ask", json={"question": ""}).status_code == 422
+    assert harness.client.post("/v1/ask", json={"question": "q", "top_k": 21}).status_code == 422
+    assert (
+        harness.client.post("/v1/ask", json={"question": "q", "mode": "keyword"}).status_code == 422
+    )
+
+
+def test_ask_is_registered_in_openapi() -> None:
+    harness = _Harness()
+
+    schema = harness.client.get("/openapi.json").json()
+
+    assert "post" in schema["paths"]["/v1/ask"]
+
+
+@pytest.mark.parametrize("answer", ["答案[2]", "答案[1][2]"])
+def test_ask_keeps_citation_order_as_first_appearance(answer: str) -> None:
+    harness = _Harness(answer=answer)
+
+    body = harness.client.post("/v1/ask", json={"question": "问"}).json()
+
+    indices = [item["index"] for item in body["citations"]]
+    assert indices == sorted(set(indices), key=indices.index)
+    assert indices[0] == int(answer[answer.index("[") + 1])
