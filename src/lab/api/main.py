@@ -44,6 +44,7 @@ from lab.api.deps import ClientDep, UsageLedgerDep
 from lab.api.errors import ExtractionError, error_body, register_exception_handlers
 from lab.api.middleware import AccessLogMiddleware, MetricsMiddleware, RequestIdMiddleware
 from lab.api.page import INDEX_HTML
+from lab.api.rag_routes import register_rag_routes
 from lab.api.schemas import (
     AssistantMessage,
     ChatCompletionChunk,
@@ -437,6 +438,8 @@ def create_app(
     app.add_middleware(AccessLogMiddleware)
     app.add_middleware(MetricsMiddleware, registry=metrics_registry)
     register_exception_handlers(app)
+    # W4-D6：上传 / 检索两个端点单独一个模块，避免这个工厂继续膨胀。
+    register_rag_routes(app)
 
     @app.get("/", response_class=HTMLResponse, include_in_schema=False)
     def index() -> str:

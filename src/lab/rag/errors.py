@@ -78,3 +78,13 @@ class EmbeddingNotConfiguredError(EmbeddingError):
     """
 
     code = "embedding_not_configured"
+
+
+class DocumentTooLargeError(AppError):
+    """上传文件超过体积上限。
+
+    用 413 而不是 422：这不是"内容格式不对"，而是"这个请求体我们收不下"；
+    客户端看到 413 该做的是分片/换对象存储，而不是改文件格式重试。
+    """
+
+    code = "document_too_large"

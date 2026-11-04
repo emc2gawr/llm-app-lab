@@ -1,0 +1,102 @@
+"""W4-D6：RAG 路由的依赖注入。
+
+四个可替换依赖，测试全靠 `app.dependency_overrides` 换掉，不需要真数据库、真网络：
+
+- `get_rag_session`：异步会话（**不 commit**，事务边界在端点里，见 D15）；
+- `get_embedder`：按 `Settings.embedding_provider` 造 embedder（默认 `api`，
+  离线环境设 `EMBEDDING_PROVIDER=hash` 就能跑通整条链路）；
+- `get_indexer` / `get_searcher`：把"落库"和"检索"包成**可替身的可调用对象**。
+
+为什么不像 `main.py` 那样直接 import `index_document` / `search_chunks` 进端点：
+那样测试必须造一个假 `AsyncSession`（`execute()` 得返回 SQLAlchemy 的 `Row`，
+造得像的成本比被测代码还高），而现在只要替换这两个可调用对象，就能在不连库的
+前提下把 HTTP 契约（状态码、字段、错误映射）验完。真库链路由 `scripts/api_smoke.sh`
+覆盖 —— 单测和冒烟各管一段，别让单测假装自己是集成测试。
+"""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator, Sequence
+from functools import lru_cache
+from pathlib import Path
+from typing import Annotated, Protocol
+
+from fastapi import Depends
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from lab.core.config import get_settings
+from lab.db.session import get_session
+from lab.rag.embedding import Embedder
+from lab.rag.embedding.dashscope import make_embedder
+from lab.rag.indexing import IndexStats, index_document
+from lab.rag.search import SearchHit, search_chunks
+
+
+class Indexer(Protocol):
+    """把一个已经落盘的文件索引进库。"""
+
+    async def __call__(
+        self,
+        session: AsyncSession,
+        path: Path,
+        *,
+        embedder: Embedder,
+    ) -> IndexStats: ...
+
+
+class Searcher(Protocol):
+    """按查询向量取最近邻切片。"""
+
+    async def __call__(
+        self,
+        session: AsyncSession,
+        vector: Sequence[float],
+        *,
+        top_k: int,
+    ) -> list[SearchHit]: ...
+
+
+async def get_rag_session() -> AsyncIterator[AsyncSession]:
+    """复用 `lab.db.session.get_session`：**只 yield，不 commit**。"""
+    async for session in get_session():
+        yield session
+
+
+@lru_cache(maxsize=1)
+def get_embedder() -> Embedder:
+    """进程级单例：embedder 内有 httpx 连接池，别每个请求造一个。"""
+    return make_embedder(get_settings())
+
+
+async def index_path(
+    session: AsyncSession,
+    path: Path,
+    *,
+    embedder: Embedder,
+) -> IndexStats:
+    """真实索引实现：解析 → 清洗 → 切片 → 向量化 → 写库（只 flush）。"""
+    return await index_document(session, path, embedder=embedder)
+
+
+async def search_by_vector(
+    session: AsyncSession,
+    vector: Sequence[float],
+    *,
+    top_k: int,
+) -> list[SearchHit]:
+    """真实检索实现：`embedding <=> :vector` 排序 + join 文档信息。"""
+    return await search_chunks(session, vector, top_k=top_k)
+
+
+def get_indexer() -> Indexer:
+    return index_path
+
+
+def get_searcher() -> Searcher:
+    return search_by_vector
+
+
+SessionDep = Annotated[AsyncSession, Depends(get_rag_session)]
+EmbedderDep = Annotated[Embedder, Depends(get_embedder)]
+IndexerDep = Annotated[Indexer, Depends(get_indexer)]
+SearcherDep = Annotated[Searcher, Depends(get_searcher)]

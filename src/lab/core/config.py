@@ -62,7 +62,9 @@ class Settings(BaseSettings):
     # ------------------------------------------------------------------
     # W4-D1：embedding（决策见 docs/decisions-w4.md §D3）
     # ------------------------------------------------------------------
-    embedding_provider: Literal["api", "local"] = Field("api", alias="EMBEDDING_PROVIDER")
+    #: `hash` 是离线确定性实现（无 key 也能跑通"入库 + 检索"），
+    #: 只用于冒烟/联调；它产出的向量没有语义，不能用来评估检索质量。
+    embedding_provider: Literal["api", "local", "hash"] = Field("api", alias="EMBEDDING_PROVIDER")
     embedding_api_base: str = Field(
         "https://dashscope.aliyuncs.com/compatible-mode/v1",
         alias="EMBEDDING_API_BASE",

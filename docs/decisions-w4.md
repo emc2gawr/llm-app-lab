@@ -282,6 +282,23 @@ D1 冻结了参数（`chunk_size=400 token` / `chunk_overlap=60 token`），这�
 "切片 → 写入 → HNSW 近邻 → 幂等"整条管道。哈希向量没有语义，但**维度、顺序、入库、索引、
 余弦距离**全都能验；检索质量另说。这也是为什么它放在 `src/` 而不是测试目录。
 
+## D16 检索接口与上传（W4-D6 上半）
+
+| # | 决策 | 选择的理由 | 代价 |
+| --- | --- | --- | --- |
+| 1 | 端点独立成 `register_rag_routes(app)`，不在 `create_app()` 里加闭包 | `main.py` 已 640 行；独立模块让路由可单独 import、单独测 | 多一个模块级函数调用，和 `main.py` 的"工厂里全是闭包"风格不一致 |
+| 2 | 重复上传返回 **200 + `created=false`**，不是 409 | 幂等语义：客户端拿到同一个 `document_id` 继续用，不用写错误分支 | 监控里 200 与 201 要分别统计，否则看不出"重复上传率" |
+| 3 | 体积校验放在 `save_upload()` 里，和写盘同一个函数 | 新加路由不可能忘了校验（唯一写用户数据的地方） | 需要把 `MAX_UPLOAD_BYTES` 从路由里挪到 `upload.py` |
+| 4 | 文件名"basename + 白名单字符 + 保留扩展名 + 内容哈希前缀" | 挡住 `../`、绝对路径、超长名；内容寻址让重复上传不占额外磁盘 | 落盘名和原名不同，溯源要看 `documents.filename`（存的是落盘名） |
+| 5 | 检索排在 `embedding <=> :vector` 上，`WHERE embedding IS NOT NULL` | 和 D4 的 `vector_cosine_ops` 一致才会走 HNSW；过滤 NULL 避免白占 `LIMIT` | 过滤条件让优化器可能放弃索引（filtered HNSW 的精度问题留 W5） |
+| 6 | `embedding_provider` 增加 `hash` 取值 | 无 key 环境能跑通"上传 → 检索"冒烟，CI/本机都能验 | `hash` 向量无语义，容易让人误以为检索质量可用（文档和 `--help` 都写明） |
+| 7 | `get_indexer` / `get_searcher` 包成可替身依赖 | 单测不需要假 `AsyncSession`，只替两个可调用对象就能验 HTTP 契约 | 多一层间接；真库链路由 `scripts/api_smoke.sh` 单独覆盖 |
+| 8 | 上传端点是事务边界（`index_document` 只 flush，端点 commit） | "解析成功、向量化失败"不会在库里留半份文档 | 一次上传要等整份文件处理完才提交，大文件事务较长 |
+
+**为什么 `skipped` 用 200**：409 Conflict 的语义是"你的请求和服务器当前状态冲突，需要你改请求"；
+而重复上传是"我已经有了，给你 id"，客户端不需要改任何东西。用 200 + 布尔字段，
+前端只需要判断 `created` 一个字段，不用同时处理两种成功状态码。
+
 ## 待办清单（D1 收口已完成，2026-11-04 实测）
 
 - [x] `docker compose up -d postgres` + `alembic upgrade head` 跑通 —— `scripts/db_smoke.sh` 六步 PASS，往返 61ms

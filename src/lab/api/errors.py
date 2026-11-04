@@ -38,6 +38,15 @@ _STATUS_BY_CODE: dict[str, int] = {
     "rate_limit": 429,
     "concurrency_limit": 503,
     "extraction_error": 502,
+    # W4-D6：解析/清洗/上传/embedding 这几类错误的 HTTP 语义
+    "unsupported_format": 415,
+    "document_too_large": 413,
+    "parse_error": 422,
+    "empty_text_layer": 422,
+    "encrypted_document": 422,
+    "embedding_error": 502,
+    "embedding_not_configured": 503,
+    "ocr_not_configured": 503,
     "app_error": 500,
     "internal_error": 500,
 }

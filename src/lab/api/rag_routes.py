@@ -1,0 +1,158 @@
+"""W4-D6 上半：`POST /v1/documents`（上传并索引）+ `GET /v1/search`（向量检索）。
+
+为什么独立成 `register_rag_routes(app)` 而不是继续在 `create_app()` 里写闭包：
+`main.py` 已经 640 行（聊天 / SSE / 抽取 / 指标 / 账本），再塞 RAG 就没人愿意读了。
+`create_app()` 里只加一行 `register_rag_routes(app)`，路由本身在这里。
+
+状态码约定（客户端和调试页都依赖这个表）：
+
+| 情况 | 状态码 | code |
+| --- | --- | --- |
+| 新建并索引成功 | 201 | — |
+| 内容哈希已存在（幂等跳过） | 200 | — |
+| 扩展名不支持 | 415 | `unsupported_format` |
+| 文件超过 20MB | 413 | `document_too_large` |
+| 解析/清洗失败（加密、空文本层、坏包） | 422 | `parse_error` 及其子类 |
+| 没有 embedding 凭据 | 503 | `embedding_not_configured` |
+| embedding 服务报错 | 502 | `embedding_error` |
+
+`skipped` 用 200 而不是 409：重复上传同一份文档不是错误，是幂等语义 ——
+客户端拿到 200 + `created=false` 就能继续用返回的 `document_id`，不需要写分支。
+"""
+
+from __future__ import annotations
+
+import time
+import uuid
+from pathlib import Path
+from typing import Annotated
+
+from fastapi import FastAPI, File, Query, Response, UploadFile
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from lab.api.rag_deps import EmbedderDep, IndexerDep, SearcherDep, SessionDep
+from lab.api.rag_schemas import DocumentOut, SearchResponse, hit_to_out
+from lab.core.config import get_settings
+from lab.core.errors import AppError
+from lab.db.models import Document
+from lab.rag.errors import EmbeddingError, UnsupportedFormatError
+from lab.rag.parsing import SUPPORTED_SUFFIXES
+from lab.rag.upload import save_upload
+
+#: 检索返回条数的上限。20 是"够调试页看一屏"的量级；再大就该上 rerank 而不是堆 top_k。
+MAX_TOP_K = 20
+
+
+def register_rag_routes(app: FastAPI) -> None:
+    """把 RAG 的两个端点注册到应用上。"""
+
+    @app.post(
+        "/v1/documents",
+        status_code=201,
+        tags=["rag"],
+        summary="上传文档，解析 + 清洗 + 切片 + 向量化后入库",
+    )
+    async def upload_document(
+        response: Response,
+        file: Annotated[UploadFile, File(description="pdf / docx / pptx / 图片")],
+        session: SessionDep,
+        embedder: EmbedderDep,
+        indexer: IndexerDep,
+    ) -> DocumentOut:
+        """上传一份文档并建立索引。
+
+        先用扩展名挡掉不支持的格式（便宜），再读字节（贵）。体积校验在
+        `save_upload()` 里做，和"写盘"放在一起，新加路由不会漏。
+        """
+        started = time.perf_counter()
+        raw_name = file.filename or ""
+        suffix = Path(raw_name).suffix.lower()
+        if suffix not in SUPPORTED_SUFFIXES:
+            raise UnsupportedFormatError(
+                f"不支持的文件类型：{suffix or '（没有扩展名）'}",
+                detail="支持：" + "、".join(sorted(SUPPORTED_SUFFIXES)),
+            )
+
+        payload = await file.read()
+        path = save_upload(raw_name, payload)
+
+        # 事务边界在这里：`index_document` 只 flush，提交由端点决定 ——
+        # 这样"解析成功但向量化失败"不会在库里留下半份文档（D15）。
+        stats = await indexer(session, path, embedder=embedder)
+        await session.commit()
+
+        document_id = stats.document_id
+        if document_id is None:
+            raise AppError(
+                "索引完成但没有返回 document_id",
+                detail="内部一致性错误：index_document 必须返回新建或已存在文档的 id",
+            )
+
+        status = "skipped" if stats.skipped else "indexed"
+        page_count = stats.page_count
+        filename = path.name
+        if stats.skipped:
+            response.status_code = 200
+            existing: Document | None = await _get_document(session, document_id)
+            if existing is not None:
+                # `Document.page_count` 允许 NULL（还没解析完的文档），跳过分支拿到 None
+                # 时保留本次索引的页数，而不是把响应里的页数写成 null。
+                page_count = existing.page_count or page_count
+                filename = existing.filename
+
+        return DocumentOut(
+            document_id=document_id,
+            filename=filename,
+            doc_type=_doc_type_of(filename),
+            page_count=page_count,
+            chunk_count=stats.chunk_count,
+            status=status,
+            created=not stats.skipped,
+            embedded_count=stats.embedded_count,
+            reused_count=stats.reused_count,
+            took_ms=int((time.perf_counter() - started) * 1000),
+        )
+
+    @app.get("/v1/search", tags=["rag"], summary="按余弦距离检索切片")
+    async def search(
+        q: Annotated[str, Query(min_length=1, max_length=500, description="查询文本")],
+        session: SessionDep,
+        embedder: EmbedderDep,
+        searcher: SearcherDep,
+        top_k: Annotated[int, Query(ge=1, le=MAX_TOP_K, description="返回条数")] = 5,
+    ) -> SearchResponse:
+        """把查询文本向量化，再按余弦距离取最近邻切片。
+
+        检索用的是**向量**，所以查询也要走一次 embedding：这一步的成本和延迟
+        要算进检索耗时里（`took_ms`），不能只统计 SQL 那一段。
+        """
+        started = time.perf_counter()
+        vectors = await embedder.embed([q])
+        if not vectors:
+            raise EmbeddingError("embedding 服务没有返回任何向量", detail=f"query={q!r}")
+        vector = vectors[0]
+
+        hits = await searcher(session, vector, top_k=top_k)
+        settings = get_settings()
+        return SearchResponse(
+            query=q,
+            top_k=top_k,
+            model=settings.embedding_model,
+            provider=settings.embedding_provider,
+            dim=len(vector),
+            took_ms=int((time.perf_counter() - started) * 1000),
+            hits=[hit_to_out(hit) for hit in hits],
+        )
+
+
+async def _get_document(session: AsyncSession, document_id: uuid.UUID) -> Document | None:
+    """按主键取文档；跳过分支要用它补 `page_count` / 落盘文件名。"""
+    return await session.get(Document, document_id)
+
+
+def _doc_type_of(filename: str) -> str:
+    """从落盘文件名反推解析器类型（`pdf` / `docx` / `pptx` / 图片统一成 `image`）。"""
+    suffix = Path(filename).suffix.lower().lstrip(".")
+    if suffix in {"png", "jpg", "jpeg", "webp", "bmp"}:
+        return "image"
+    return suffix

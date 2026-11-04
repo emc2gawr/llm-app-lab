@@ -222,16 +222,21 @@ class DashScopeEmbedder:
         return [vector for vector in ordered if vector is not None]
 
 
-def make_embedder(settings: Settings, *, kind: str = "api") -> Embedder:
-    """按 `kind` 造一个 embedder。
+def make_embedder(settings: Settings, *, kind: str | None = None) -> Embedder:
+    """按 `kind` 造一个 embedder；`kind=None` 时用 `Settings.embedding_provider`。
 
     `kind="hash"` 是**离线确定性**实现（见 `hash.py`），只用来在没有 key 的环境里
     验证"入库 + 检索"链路；它产出的向量没有语义，不能用来评估检索质量。
+
+    为什么默认值走 settings 而不是写死 `"api"`：D6 的 HTTP 端点也要造 embedder，
+    若它写死 `"api"`，`EMBEDDING_PROVIDER=hash` 就只对命令行脚本生效，
+    接口冒烟在无 key 的环境里根本跑不起来。
     """
-    if kind == "api":
+    resolved = settings.embedding_provider if kind is None else kind
+    if resolved == "api":
         return DashScopeEmbedder.from_settings(settings)
-    if kind == "hash":
+    if resolved == "hash":
         from lab.rag.embedding.hash import HashEmbedder
 
         return HashEmbedder(dim=settings.embedding_dim)
-    raise ValueError(f"未知的 embedder 类型：{kind!r}（可选 api / hash）")
+    raise ValueError(f"未知的 embedder 类型：{resolved!r}（可选 api / hash；local 尚未实现）")

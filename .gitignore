@@ -12,3 +12,6 @@ __pycache__/
 .coverage.*
 htmlcov/
 coverage.xml
+
+# W4-D6：上传落盘目录（内容寻址，可由原文件重新索引，不进版本库）
+data/
