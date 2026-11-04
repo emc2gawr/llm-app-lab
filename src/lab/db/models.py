@@ -33,6 +33,7 @@ from typing import Any
 from pgvector.sqlalchemy import Vector
 from sqlalchemy import (
     BigInteger,
+    Boolean,
     CheckConstraint,
     DateTime,
     ForeignKey,
@@ -202,8 +203,18 @@ class Chunk(Base):
     )
 
 
+#: `conversations.intent` 的取值，和迁移里的 CHECK 保持一致。
+CONVERSATION_INTENTS = ("knowledge", "chat", "tool")
+
+
 class Conversation(Base):
-    """W5 才写。W4 只把表建出来，避免 W5 第一天先写迁移。"""
+    """W5 多轮问答的落点（W4 只建表，D5 才开始写）。
+
+    一轮一行：`session_id` 串起同一通对话，`turn_index` 定序，
+    `rewritten_question` 记录"模型实际拿哪个问题去检索的"，`abstained` 记录这轮是拒答还是作答。
+    """
+
+    __tablename__ = "conversations"
 
     __tablename__ = "conversations"
 
@@ -219,8 +230,28 @@ class Conversation(Base):
     citations: Mapped[list[dict[str, Any]]] = mapped_column(
         JSONB, nullable=False, server_default=text("'[]'::jsonb")
     )
+    # --- W5-D5：多轮会话 ---
+    # 会话 id：同一通对话的所有轮次共用一个值。默认空串是为了让迁移能安全加 NOT NULL 列。
+    session_id: Mapped[str] = mapped_column(String(64), nullable=False, server_default="")
+    # 轮次序号：同一毫秒写入时靠它定序（created_at 精度不够稳定）。
+    turn_index: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    # 改写后的问题：badcase 复盘第一个要看"是检索错，还是改写先把问题带歪"。
+    rewritten_question: Mapped[str | None] = mapped_column(Text)
+    # 意图：规则分流结果落库，才能统计"多少提问根本不该检索"。
+    intent: Mapped[str] = mapped_column(String(16), nullable=False, server_default="knowledge")
+    # 这一轮是拒答还是作答：拒答率是 W6 的核心指标，不落库没法算。
+    abstained: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("false"))
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+    __table_args__ = (
+        Index("ix_conversations_session_created", "session_id", "created_at"),
+        CheckConstraint("turn_index >= 0", name="turn_index_non_negative"),
+        CheckConstraint(
+            "intent in " + str(CONVERSATION_INTENTS).replace("[", "(").replace("]", ")"),
+            name="intent",
+        ),
     )
 
 

@@ -1,8 +1,16 @@
-"""W5-D4：`/v1/ask` 的请求/响应模型。
+"""W5-D4/D5：`/v1/ask` 的请求/响应模型。
 
 响应刻意把"答案"与"引用"分开：`answer` 里只有模型写的文本（含 `[n]`），
 `citations` 是后端拿 `[n]` 反查命中生成的定位信息。前端点开引用只要读 `citations`，
 不需要去解析 `answer` 里的标记。
+
+D5 加进三个"能复盘"的字段：
+
+- `session_id`：本次对话的会话 id（请求没带就由服务端生成并回传）；
+- `rewritten_question`：真正送去检索的那句（改写过才有，否则为 null）；
+- `intent` / `turn_index`：这一轮被判成知识问题还是寒暄、在会话里是第几轮。
+
+这些字段不参与"答案好不好"，但回答"为什么这次答错了"时第一个要看它们。
 """
 
 from __future__ import annotations
@@ -27,6 +35,11 @@ class AskRequest(BaseModel):
         default="hybrid", description="检索模式：向量 / 关键词 / 混合（RRF）"
     )
     rerank: bool = Field(default=True, description="是否对候选做精排")
+    session_id: str | None = Field(
+        default=None,
+        max_length=64,
+        description="会话 id；同一通对话里保持不变。不传则服务端生成并在响应里返回",
+    )
 
 
 class AskCitationOut(BaseModel):
@@ -65,3 +78,9 @@ class AskResponse(BaseModel):
     mode: Literal["vector", "bm25", "hybrid"]
     rerank: RerankMeta | None = None
     took_ms: float = Field(description="端到端耗时（检索 + 精排 + 生成）")
+    session_id: str = Field(description="本次会话 id（请求没带则由服务端生成）")
+    turn_index: int = Field(default=0, description="这一轮在会话里的序号（从 0 开始）")
+    intent: str = Field(default="knowledge", description="知识问题 knowledge / 寒暄 chat")
+    rewritten_question: str | None = Field(
+        default=None, description="实际送去检索的问题（改写过才有值）"
+    )

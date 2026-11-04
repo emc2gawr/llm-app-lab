@@ -13,12 +13,16 @@ from lab.api.deps import get_client
 from lab.api.main import create_app
 from lab.api.rag_deps import (
     get_embedder,
+    get_history_loader,
     get_hybrid_searcher,
     get_rag_session,
     get_reranker,
+    get_rewriter,
+    get_turn_writer,
 )
 from lab.core.cost import Usage
 from lab.providers.base import LLMResponse
+from lab.rag.conversation import DialogueTurn
 from lab.rag.hybrid import HybridHit
 from lab.rag.rerank.pipeline import RerankOutcome
 
@@ -126,7 +130,30 @@ class _Harness:
         app.dependency_overrides[get_embedder] = lambda: self.embedder
         app.dependency_overrides[get_hybrid_searcher] = lambda: _hybrid
         app.dependency_overrides[get_reranker] = lambda: _reranker
+
+        async def _history(sess: object, session_id: str, *, limit: int) -> list[DialogueTurn]:
+            return []
+
+        async def _rewriter(question: str, turns: Sequence[DialogueTurn]) -> object | None:
+            return None
+
+        async def _writer(
+            sess: object,
+            *,
+            session_id: str,
+            question: str,
+            answer: str,
+            citations: list[dict[str, Any]],
+            rewritten_question: str | None,
+            abstained: bool,
+            intent: str,
+        ) -> int:
+            return 0
+
         app.dependency_overrides[get_client] = lambda: self.llm
+        app.dependency_overrides[get_history_loader] = lambda: _history
+        app.dependency_overrides[get_rewriter] = lambda: _rewriter
+        app.dependency_overrides[get_turn_writer] = lambda: _writer
         self.client = TestClient(app)
 
 

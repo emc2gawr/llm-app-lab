@@ -131,6 +131,14 @@ class Settings(BaseSettings):
         0.55, ge=0.0, le=2.0, alias="ANSWER_DISTANCE_THRESHOLD"
     )
 
+    # --- W5-D5：多轮与查询改写 ---
+    # 带几轮历史进 prompt。3 轮是"够用且不挤占资料"的经验值；0 等于关掉多轮。
+    conversation_history_turns: int = Field(3, ge=0, le=10, alias="CONVERSATION_HISTORY_TURNS")
+    # 改写的总开关：关掉后「那第二点呢」会原样进检索（用于对照实验）。
+    rewrite_enabled: bool = Field(True, alias="REWRITE_ENABLED")
+    # 改写输出很短，120 已足够；给多了模型容易开始"解释为什么这么改"。
+    rewrite_max_tokens: int = Field(120, ge=1, alias="REWRITE_MAX_TOKENS")
+
     @field_validator("embedding_api_key", "ocr_api_key", "rerank_api_key", mode="before")
     @classmethod
     def _empty_secret_to_none(cls, value: object) -> object:

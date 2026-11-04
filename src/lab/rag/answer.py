@@ -123,9 +123,21 @@ def format_context(hits: Sequence[AnswerHit]) -> str:
     return "\n\n".join(blocks)
 
 
-def build_messages(question: str, hits: Sequence[AnswerHit]) -> list[dict[str, str]]:
-    """拼成 LLMClient 吃的消息列表：system 放规则，user 放资料 + 问题。"""
-    user = f"【资料】\n{format_context(hits)}\n\n【问题】\n{question}\n\n请按规则作答。"
+def build_messages(
+    question: str,
+    hits: Sequence[AnswerHit],
+    *,
+    history: str = "",
+) -> list[dict[str, str]]:
+    """拼成 LLMClient 吃的消息列表：system 放规则，user 放历史 + 资料 + 问题。
+
+    `history` 为空时与 D4 的消息完全一致 —— 多轮是增量，不改变单轮行为。
+    """
+    parts = [f"【资料】\n{format_context(hits)}"]
+    if history:
+        # 历史放在资料之前：模型先看"刚才聊到哪"，再看"这次给了什么依据"。
+        parts.insert(0, f"【对话历史】\n{history}")
+    user = "\n\n".join(parts) + f"\n\n【问题】\n{question}\n\n请按规则作答。"
     return [
         {"role": "system", "content": ANSWER_SYSTEM_PROMPT},
         {"role": "user", "content": user},
@@ -198,6 +210,7 @@ def answer_from_hits(
     *,
     client: Any,
     settings: Settings | None = None,
+    history: str = "",
 ) -> GeneratedAnswer:
     """调一次模型生成答案并解析引用。
 
@@ -206,7 +219,7 @@ def answer_from_hits(
     """
     resolved = settings or get_settings()
     started = time.perf_counter()
-    messages = build_messages(question, hits)
+    messages = build_messages(question, hits, history=history)
     result = client.complete(
         messages,
         temperature=resolved.answer_temperature,

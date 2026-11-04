@@ -24,13 +24,16 @@ from typing import Annotated, Any, Protocol
 from fastapi import Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from lab.api.deps import get_client
 from lab.core.config import get_settings
 from lab.db.session import get_session
+from lab.rag.conversation import DialogueTurn, load_recent, save_turn
 from lab.rag.embedding import Embedder
 from lab.rag.embedding.dashscope import make_embedder
 from lab.rag.hybrid import HybridHit, hybrid_search
 from lab.rag.indexing import IndexStats, index_document
 from lab.rag.rerank.pipeline import RerankOutcome, rerank_hits
+from lab.rag.rewrite import RewriteOutcome, rewrite_question
 from lab.rag.search import SearchHit, search_chunks
 
 
@@ -160,3 +163,92 @@ IndexerDep = Annotated[Indexer, Depends(get_indexer)]
 SearcherDep = Annotated[Searcher, Depends(get_searcher)]
 HybridSearcherDep = Annotated[HybridSearcher, Depends(get_hybrid_searcher)]
 RerankerDep = Annotated[Reranker, Depends(get_reranker)]
+
+
+class HistoryLoader(Protocol):
+    """读某个会话最近几轮。"""
+
+    async def __call__(
+        self, session: AsyncSession, session_id: str, *, limit: int
+    ) -> list[DialogueTurn]: ...
+
+
+class TurnWriter(Protocol):
+    """写一轮问答，返回它的 `turn_index`（只 flush，不 commit）。"""
+
+    async def __call__(
+        self,
+        session: AsyncSession,
+        *,
+        session_id: str,
+        question: str,
+        answer: str,
+        citations: list[dict[str, Any]],
+        rewritten_question: str | None,
+        abstained: bool,
+        intent: str,
+    ) -> int: ...
+
+
+class QueryRewriter(Protocol):
+    """把指代型追问改写成独立问题（失败自动降级为原问题）。"""
+
+    async def __call__(
+        self, question: str, turns: Sequence[DialogueTurn]
+    ) -> RewriteOutcome | None: ...
+
+
+async def load_history(session: AsyncSession, session_id: str, *, limit: int) -> list[DialogueTurn]:
+    """真实历史加载：`turn_index DESC LIMIT n` 再翻回正序。"""
+    return await load_recent(session, session_id, limit=limit)
+
+
+async def write_turn(
+    session: AsyncSession,
+    *,
+    session_id: str,
+    question: str,
+    answer: str,
+    citations: list[dict[str, Any]],
+    rewritten_question: str | None,
+    abstained: bool,
+    intent: str,
+) -> int:
+    """真实落库：写 `conversations` 一行，返回轮次序号。"""
+    row = await save_turn(
+        session,
+        session_id=session_id,
+        question=question,
+        answer=answer,
+        citations=citations,
+        rewritten_question=rewritten_question,
+        abstained=abstained,
+        intent=intent,
+    )
+    return row.turn_index
+
+
+async def rewrite_query(question: str, turns: Sequence[DialogueTurn]) -> RewriteOutcome | None:
+    """真实改写：走 `LLMClient`（同步客户端，端点已在 async 上下文里，耗时很短）。"""
+    if not turns:
+        return None
+    settings = get_settings()
+    client = get_client()
+    return await rewrite_question(question, list(turns), client=client, settings=settings)
+
+
+def get_history_loader() -> HistoryLoader:
+    return load_history
+
+
+def get_turn_writer() -> TurnWriter:
+    return write_turn
+
+
+def get_rewriter() -> QueryRewriter:
+    return rewrite_query
+
+
+HistoryLoaderDep = Annotated[HistoryLoader, Depends(get_history_loader)]
+TurnWriterDep = Annotated[TurnWriter, Depends(get_turn_writer)]
+QueryRewriterDep = Annotated[QueryRewriter, Depends(get_rewriter)]
