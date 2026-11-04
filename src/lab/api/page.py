@@ -4,12 +4,14 @@
 整个前端就是一个字符串常量——因为这份项目的目标是证明「后端能跑、能被验证」，
 不是做 UI 产品。课程文档的口径也是「一个 HTML + fetch 渲染流式结果，不要做 UI 设计」。
 
-前四个 tab 对应 M1 验收清单，第五个是 W4 的检索调试台：
+前四个 tab 对应 M1 验收清单，第五个是检索与问答台（W4 检索 + W5 问答）：
 1. 对话：`POST /v1/chat/completions`，`stream=true` 用 `ReadableStream` 逐块读取 SSE；
 2. 抽取：`POST /v1/extract`，看四层防线给出的结构化结果；
 3. 运行状态：读 `/metrics`、`/admin/usage`、`/admin/resilience` 三份进程内状态；
 4. M1 对照：把五条验收点、本页怎么演示、命令行怎么验证写成一张表。
-5. 检索调试（W4-D6）：上传文档 → 入库 → 向量检索，每条命中带文件名 / 页码 / 章节溯源。
+5. 检索调试（W4-D6）：上传文档 → 入库 → 向量检索，每条命中带文件名 / 页码 / 章节溯源；
+6. 问答（W5-D4/D5）：`POST /v1/ask` 生成带强制引用的答案，低置信直接拒答（不编）；
+   带 `session_id` 追问会先用 LLM 改写指代（"那第二点呢" → 完整问题），改写结果落库便于归因。
 
 两处刻意的取舍：
 - 状态页轮询自己会在 `requests_total` 里留下 `/admin/*` 行，表格里把它们过滤掉，
@@ -148,7 +150,7 @@ INDEX_HTML: str = r"""<!doctype html>
   <button class="tab" data-tab="extract">② 结构化抽取</button>
   <button class="tab" data-tab="ops">③ 运行状态</button>
   <button class="tab" data-tab="m1">④ M1 验收对照</button>
-  <button class="tab" data-tab="rag">⑤ 检索调试（RAG）</button>
+  <button class="tab" data-tab="rag">⑤ 检索与问答（RAG）</button>
 </nav>
 
 <!-- ---------------------------------------------------------------- 对话 -->
@@ -315,6 +317,37 @@ INDEX_HTML: str = r"""<!doctype html>
     text / table / notes）/ <code class="inline">distance</code>（余弦距离，越小越像）与
     <code class="inline">score = 1 - distance</code>。表格块是整块入库的，点开能看到 Markdown 表格原文。
   </p>
+
+  <div class="card" style="margin-top:16px">
+    <h2>③ 问答 <code class="inline">POST /v1/ask</code>（W5：混合检索 → 精排 → 生成 + 强制引用 + 拒答）</h2>
+    <label for="ask-question">问题（中文即可；留空会话就是单轮）</label>
+    <textarea id="ask-question" rows="2">混合检索为什么用 RRF 而不是把两路分数加权相加？</textarea>
+    <div class="row">
+      <label for="ask-topk" style="margin:0">Top-K</label>
+      <input id="ask-topk" type="number" min="1" max="20" value="5" style="width:74px">
+      <label for="ask-mode" style="margin:0">模式</label>
+      <select id="ask-mode">
+        <option value="hybrid">混合（向量 + BM25）</option>
+        <option value="vector">纯向量</option>
+        <option value="bm25">纯 BM25</option>
+      </select>
+      <label for="ask-rerank" style="margin:0">
+        <input id="ask-rerank" type="checkbox" checked style="width:auto"> 精排
+      </label>
+      <button class="primary" id="ask-run">提问</button>
+      <button id="ask-new">新会话</button>
+    </div>
+    <div class="status" id="ask-status"></div>
+    <div class="meta" id="ask-meta"></div>
+    <pre class="out" id="ask-answer" style="min-height:90px;white-space:pre-wrap"></pre>
+    <div id="ask-citations" style="margin-top:12px"></div>
+    <p class="hint">
+      引用由后端生成：模型只能在正文里写 <code class="inline">[n]</code>，编号越界会被单独列成「无效引用」，
+      正文里一次都没被引用的片段列成「未被引用」——两者都不藏起来，因为它们是提示词与模型的真实表现。
+      点引用卡上的「查看同页上下文」会把该片段原文再检索一次，落在第 ② 张卡的命中里。
+      拒绝回答时不花生成费用（<code class="inline">tokens=0</code>），原因写在状态行。
+    </p>
+  </div>
 </section>
 
 <script>
@@ -860,6 +893,117 @@ INDEX_HTML: str = r"""<!doctype html>
     $("#rag-hits").innerHTML = "";
     $("#rag-search-status").textContent = "";
     $("#rag-search-meta").textContent = "";
+  });
+  // ---- ⑥ 问答（W5-D4/D5）：答案 + 强制引用 + 拒答 + 多轮
+  let askSessionId = "";
+  function renderAsk(body) {
+    const answer = $("#ask-answer");
+    const cites = $("#ask-citations");
+    if (body.abstained) {
+      answer.textContent = "（拒答）" + (body.answer || "") + "\n原因：" + (body.reason || "—");
+    } else {
+      answer.textContent = body.answer || "";
+    }
+    const list = body.citations || [];
+    if (!list.length) {
+      cites.innerHTML = "<div class='empty'>没有引用（拒答时正常：没有依据就不给答案）</div>";
+    } else {
+      cites.innerHTML = list.map((cite) => {
+        const where = [cite.filename, "第 " + cite.page + " 页", cite.section || "（无章节）"].join(" · ");
+        return "<div class='hit'>" +
+          "<div class='hit-head'><span class='rank'>[" + cite.index + "]</span>" +
+          "<span>" + esc(where) + "</span>" +
+          "<span class='tag'>" + esc(cite.doc_type) + "</span>" +
+          "<span class='score'>distance " +
+          (cite.distance == null ? "—" : Number(cite.distance).toFixed(4)) +
+          " · chunk_id " + cite.chunk_id + "</span></div>" +
+          "<div class='hit-text'>" + esc(cite.quote || "") + "</div>" +
+          "<div class='row' style='margin-top:6px'>" +
+          "<button class='ask-jump' data-quote='" + esc(cite.quote || "") + "'>查看同页上下文</button>" +
+          "</div></div>";
+      }).join("");
+      cites.querySelectorAll(".ask-jump").forEach((button) => {
+        button.addEventListener("click", () => {
+          $("#rag-query").value = button.dataset.quote || "";
+          searchChunks();
+          document.getElementById("panel-rag").scrollIntoView({ behavior: "smooth", block: "start" });
+        });
+      });
+    }
+    const bad = body.invalid_citations || [];
+    const unused = body.uncited || false;
+    let tail = "";
+    if (bad.length) tail += " · 无效引用 [" + bad.join(", ") + "]";
+    if (unused) tail += " · 有片段未被引用";
+    $("#ask-status").textContent =
+      (body.abstained ? "拒答" : "作答") + " · 端到端 " + Math.round(performance.now() - askStartedAt) + "ms" + tail;
+    const rerank = body.rerank == null ? "—" :
+      (body.rerank.applied
+        ? "on " + body.rerank.took_ms + "ms/" + body.rerank.tokens + "tok"
+        : "off（" + body.rerank.reason + "）");
+    $("#ask-meta").textContent =
+      "mode=" + body.mode + " · model=" + body.model + " · provider=" + body.provider +
+      " · tokens " + (body.usage ? body.usage.total_tokens : 0) +
+      " · server " + body.took_ms + "ms · rerank " + rerank +
+      " · 会话 " + (body.session_id || "（未落库）") +
+      " · 轮次 " + (body.turn_index == null ? "—" : body.turn_index) +
+      (body.rewritten_question && body.rewritten_question !== body.question
+        ? " · 改写：" + body.rewritten_question
+        : "") +
+      (body.intent && body.intent !== "knowledge" ? " · 意图 " + body.intent : "");
+  }
+
+  let askStartedAt = 0;
+  async function askQuestion() {
+    const status = $("#ask-status");
+    const question = $("#ask-question").value.trim();
+    if (!question) {
+      status.textContent = "问题不能为空";
+      return;
+    }
+    const topK = Number($("#ask-topk").value || 5);
+    const mode = $("#ask-mode").value || "hybrid";
+    const rerank = $("#ask-rerank").checked;
+    status.textContent = "检索并生成中…（要等模型把一段话写完）";
+    $("#ask-meta").textContent = "";
+    $("#ask-answer").textContent = "";
+    $("#ask-citations").innerHTML = "";
+    askStartedAt = performance.now();
+    try {
+      const res = await fetch("/v1/ask", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          question: question,
+          top_k: topK,
+          mode: mode,
+          rerank: rerank,
+          session_id: askSessionId || null,
+        }),
+      });
+      const body = await res.json();
+      if (!res.ok) {
+        const err = body && body.error ? body.error : body;
+        status.textContent = "失败 " + res.status + " · " + (err.code || "error") + " · " + (err.message || "");
+        return;
+      }
+      askSessionId = body.session_id || askSessionId;
+      renderAsk(body);
+    } catch (err) {
+      status.textContent = "请求失败：" + err;
+    }
+  }
+
+  $("#ask-run").addEventListener("click", askQuestion);
+  $("#ask-question").addEventListener("keydown", (event) => {
+    if ((event.metaKey || event.ctrlKey) && event.key === "Enter") askQuestion();
+  });
+  $("#ask-new").addEventListener("click", () => {
+    askSessionId = "";
+    $("#ask-answer").textContent = "";
+    $("#ask-citations").innerHTML = "";
+    $("#ask-meta").textContent = "";
+    $("#ask-status").textContent = "已开新会话（下次提问不带历史）";
   });
   checkHealth();
 </script>

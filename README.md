@@ -2,7 +2,7 @@
 
 一个仓库走完 W1–W4：`llm-cli`（命令行）→ FastAPI 服务（HTTP）→ `llm-gateway`（统一网关：重试 / 熔断 / 并发闸门 / 成本账本 / Prometheus 指标 / SSE 加固）→ RAG 数据侧（解析 → 清洗 → 切片 → 向量化 → 入库 → 检索）。
 
-**状态（W4 收口 = P1-②）**：392 个测试全绿 · 覆盖率 93.26% · CI 三个 job 绿（`.github/workflows/ci.yml`：check / docker / alembic+pgvector roundtrip） · `docker compose up -d --build` 一键起 app + postgres(pgvector) + redis · 镜像 485.1 MiB（未压缩；`docker save | gzip -9` = 109.2 MiB） · 21 份真实文档（PDF 11 / Word 5 / PPT 5，633 页）→ 1587 个切片、0 空向量 · `/` 是五 tab 调试页（对话 / 抽取 / 运行状态 / M1 对照 / 检索调试）
+**状态（W5 收口 = P1-③）**：564 个测试全绿 · 覆盖率 93.98% · CI 三个 job 绿（`.github/workflows/ci.yml`：check / docker / alembic+pgvector roundtrip） · `docker compose up -d --build` 一键起 app + postgres(pgvector) + redis · 镜像 485.1 MiB（W5 没有新增运行时依赖，体积不动） · 21 份真实文档（PDF 11 / Word 5 / PPT 5，633 页）→ 1587 个切片、0 空向量 · 检索：`vector / bm25 / hybrid` 三模式 + RRF(k=60) + `qwen3-rerank` 精排 · 问答：`POST /v1/ask` 强制引用 + 低置信拒答 + 多轮指代改写 · `/` 是五 tab 调试页（对话 / 抽取 / 运行状态 / M1 对照 / **检索与问答**）
 
 ## 快速开始
 
@@ -52,7 +52,13 @@ src/lab/
 │   ├── embedding/         # Embedder 协议 + DashScope(text-embedding-v3) + hash 替身
 │   ├── indexing.py        # 文件级幂等入库（两层向量复用，只 flush 不 commit）
 │   ├── search.py          # pgvector 余弦检索（与 HNSW 的 vector_cosine_ops 对齐）
-│   └── upload.py          # 上传落盘（安全文件名 + 20MB 上限 + 内容哈希前缀）
+│   ├── upload.py          # 上传落盘（安全文件名 + 20MB 上限 + 内容哈希前缀）
+│   ├── lexical/           # W5：CJK bigram 分词 + BM25 打分 + chunk_terms 落库
+│   ├── hybrid.py          # W5：vector / bm25 / hybrid 三模式 + RRF(k=60) 融合
+│   ├── rerank/            # W5：qwen3-rerank 客户端 + 精排 pipeline（失败降级不报错）
+│   ├── answer.py          # W5：拼 prompt + 强制引用编号 + 低置信拒答
+│   ├── conversation.py    # W5：会话轮次 / 最近 3 轮窗口 / 早期提问摘要
+│   └── rewrite.py         # W5：指代改写 + 意图分流（失败降级成原问题）
 ├── providers/
 │   ├── base.py            # LLMRequest / LLMResponse / BaseProvider（2 个抽象方法）
 │   ├── openai_compat.py   # OpenAI 兼容协议
@@ -64,6 +70,8 @@ src/lab/
     ├── rag_routes.py      # POST /v1/documents + GET /v1/search（W4-D6，独立注册避免 main 膨胀）
     ├── rag_schemas.py     # DocumentOut / SearchHitOut / SearchResponse
     ├── rag_deps.py        # SessionDep / EmbedderDep / IndexerDep / SearcherDep（测试可替换）
+    ├── ask_routes.py       # POST /v1/ask：检索 → 精排 → 生成 + 引用 + 拒答（W5-D4/D5）
+    ├── ask_schemas.py      # AskRequest / AskResponse / AskCitationOut
     ├── schemas.py         # ChatCompletion / Extract 的 Pydantic 请求响应模型
     ├── deps.py            # get_client Depends 注入（测试可替换）
     ├── errors.py          # 统一错误体 + 全局异常处理器
@@ -331,7 +339,7 @@ curl -N --noproxy '*' http://127.0.0.1:8000/v1/chat/completions \
   -d '{"messages":[{"role":"user","content":"用一句话介绍你自己"}],"stream":true}'
 ```
 
-### ⑤ 检索调试（W4）
+### ⑤ 检索与问答（W4 / W5）
 
 ![检索调试](docs/screenshots/demo-rag.png)
 
@@ -339,16 +347,58 @@ curl -N --noproxy '*' http://127.0.0.1:8000/v1/chat/completions \
 
 截图里 `provider=api`：库里 1587 条向量是用真实 `text-embedding-v3` 重灌的（166 次请求 / 337,128 tokens / 92.2s / ≈¥0.17），所以 `distance 0.41` 是真实语义距离。换成 `hash` 替身时同一条 query 的距离在 0.90 附近、命中基本是随机的 —— 前后对照写在 [`docs/decisions-w4.md`](docs/decisions-w4.md) 的 D18。
 
+## 检索与问答 API（W5）
+
+```bash
+# 三种检索模式：vector（纯向量）/ bm25（纯关键词）/ hybrid（RRF 融合，默认）
+curl -s --get 'http://127.0.0.1:8000/v1/search' \
+  --data-urlencode 'q=货币政策操作框架' --data 'mode=hybrid' --data 'top_k=5'
+
+# 精排开关：默认 true（20 候选 → qwen3-rerank → top_k），失败自动降级不报错
+curl -s --get 'http://127.0.0.1:8000/v1/search' \
+  --data-urlencode 'q=注意力机制解决了什么问题' --data 'rerank=false'
+```
+
+`/v1/search` 的响应除了 `hits[]`，还带 `mode` / `rerank{applied,candidates,took_ms,tokens,overlap,reason}`；
+每条命中带 `vector_rank` / `lexical_rank` / `matched_by`（`vector` / `lexical` / `both`）与 `rerank_score`，
+所以「这条是向量召回的、还是关键词召回的、精排把它挪了几位」都能从响应里读出来。
+
+```bash
+# 生成 + 强制引用 + 拒答（不带 session_id 就是单轮）
+curl -s -X POST http://127.0.0.1:8000/v1/ask \
+  -H 'Content-Type: application/json' \
+  -d '{"question":"混合检索为什么用 RRF 而不是把两路分数加权相加？","top_k":5,"mode":"hybrid"}'
+
+# 多轮：把上一轮拿到的 session_id 带上，"那第二点呢" 会先被改写成完整问题
+curl -s -X POST http://127.0.0.1:8000/v1/ask \
+  -H 'Content-Type: application/json' \
+  -d '{"question":"那第二点呢？","session_id":"req-xxxx"}'
+```
+
+`/v1/ask` 的响应用四个字段把「有没有答、依据是什么、答得干不干净」分开：
+
+| 字段 | 含义 |
+|---|---|
+| `abstained` / `reason` | 低置信直接拒答（最相关片段余弦距离 > `ANSWER_DISTANCE_THRESHOLD`，默认 0.55），拒答时不调用生成模型，`tokens=0` |
+| `citations[]` | 后端生成的引用快照：`index` / `filename` / `page` / `section` / `quote` / `chunk_id` / `distance`，模型只能在正文里写 `[n]` |
+| `invalid_citations[]` | 模型写了但不存在的编号（越界），单独列出来而不是悄悄丢掉 |
+| `uncited` | 正文里一次都没被引用的片段存在时为 true |
+| `rewritten_question` / `turn_index` / `session_id` | 多轮：实际用于检索的改写句、轮次、会话号（落 `conversations` 表，便于复盘「是检索错了还是改写带歪了」） |
+
+实测口径（本机、21 份文档 1587 个切片、`text-embedding-v3` 真向量）：精排平均 **287 ms** / 6 次查询
+**35,836 tokens**（≈¥0.018）/ 重排前后 top-5 重合率 **50%**；`/v1/ask` 一次可答问题约 **1.1–1.3k tokens**、
+端到端 **2.2 s**，拒答路径 **0 token**。数字与取舍都写在 [`docs/decisions-w5.md`](docs/decisions-w5.md) 的 D2–D5。
+
 ## 测试与质量门禁
 
 ```bash
-uv run pytest                    # 392 个测试（unit 307 / api 65 / integration 20）
+uv run pytest                    # 564 个测试（unit 429 / api 115 / integration 20）
 uv run pytest --cov -q           # 带覆盖率；低于 60% 直接失败
 bash scripts/check.sh            # ruff check + ruff format --check + mypy + pytest --cov（= CI 的 check job）
 bash scripts/smoke_w3.sh         # 真实调用 DeepSeek 的全链路冒烟（不打桩）
 ```
 
-- 覆盖率当前 **93.26%**（`src/lab` 2865 语句 / 193 未覆盖），门禁 `fail_under=60`。60 是防倒退的棘轮，不是质量刻度：定 90% 会逼出大量只调一行 getter 的假测试。
+- 覆盖率当前 **93.98%**（`src/lab` 3721 语句 / 224 未覆盖），门禁 `fail_under=60`。60 是防倒退的棘轮，不是质量刻度：定 90% 会逼出大量只调一行 getter 的假测试。
 - 测试按层分目录：`tests/unit`（不碰 HTTP）、`tests/api`（TestClient）、`tests/integration`（真实 httpx 传输层 + respx）。
 - 单层调试用 `uv run pytest tests/unit --no-cov`，否则 307 个测试会按整仓门槛判定而误红。
 - HTTP 语义（超时映射、429/5xx 重试次数、SSE `[DONE]`、坏 JSON 修复）由 `tests/integration/test_http_semantics.py` 用 respx 覆盖，断言的是**真正发出去的请求体**，不是 mock 收到了什么。
@@ -387,8 +437,9 @@ bash scripts/smoke_w3.sh         # 真实调用 DeepSeek 的全链路冒烟（�
 | [`docs/progress.md`](docs/progress.md) | 逐日进度、每天的关键数字、取舍与「有意未做」清单、每周复盘 |
 | [`docs/litellm-对照.md`](docs/litellm-对照.md) | 与 LiteLLM 的 13 条设计对照，每条都带 `文件:行号`（有脚本核验过） |
 | [`docs/decisions-w4.md`](docs/decisions-w4.md) | W4 的 D1–D18 决策冻结：每条都写清取舍与代价，附翻案记录 |
+| [`docs/decisions-w5.md`](docs/decisions-w5.md) | W5 的 D1–D6：分词与 BM25、RRF、rerank、引用与拒答、多轮，各带实测数字 |
 
-博客（复盘长文）：W1《从 hello.py 到 llm-cli》、W2《从 CLI 到 HTTP：如何用 FastAPI 包住一个 LLM 内核》、W3《LLM 服务的成本核算与降级设计》。
+博客（复盘长文）：W1《从 hello.py 到 llm-cli》、W2《从 CLI 到 HTTP：如何用 FastAPI 包住一个 LLM 内核》、W3《LLM 服务的成本核算与降级设计》、W4《把文档变成可检索的向量：一次 21 份真实文档的 RAG 数据链路》、W5《混合检索 + Rerank 到底提升了多少：一次 6 条查询的诚实记录》。
 
 ## 常用命令
 
@@ -399,6 +450,9 @@ bash scripts/check.sh     # ruff + format + mypy + pytest --cov 一条命令
 bash scripts/db_smoke.sh  # 迁移 + 表结构 + HNSW + 余弦 + 级联
 bash scripts/api_smoke.sh # 上传 → 检索 端到端（离线 hash；配 EMBEDDING_API_KEY 后走真实向量）
 bash scripts/page_smoke.sh # 调试页结构 + 两个端点
+bash scripts/ask_page_smoke.sh # 问答卡片 + /v1/ask 拒答路径（零 token）
+bash scripts/multiturn_smoke.sh # 三轮多轮对话（真模型，需要 key）
+uv run python scripts/rerank_eval.py # 纯向量 / 混合 / 混合+精排 三列对照
 uv run ruff check .       # 代码检查
 uv run mypy src tests     # 类型检查
 ```
@@ -412,3 +466,4 @@ uv run mypy src tests     # 类型检查
 | W2 | FastAPI + SSE + 结构化输出 | 完成（D1–D5；D6 复盘见 `docs/progress.md`） |
 | W3 | 重试熔断降级 + token 成本 + Docker + CI | 完成（D1–D6）→ M1 达成 |
 | W4 | RAG 数据侧：pgvector / 解析 / 清洗 / 切片 / embedding / 检索接口 / 调试页 | **完成（D1–D6）→ P1-② 达成** |
+| W5 | 检索侧：BM25 + RRF 混合检索 / qwen3-rerank 精排 / 引用与拒答 / 多轮改写 | **完成（D1–D6）→ P1-③ 达成** |

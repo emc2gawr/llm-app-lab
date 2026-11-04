@@ -191,3 +191,21 @@ k 的敏感性（同一组 query，只看 hybrid）：`k=20 → 4/6, MRR 0.742`�
 ## 翻案记录
 
 （暂无）
+
+## W5 收口自查（2026-11-04）
+
+课程 W5 的交付物对照：
+
+| 交付物 | 落点 | 实测 |
+|---|---|---|
+| 混合检索 + RRF + rerank 全链路 | `rag/lexical/` + `rag/hybrid.py` + `rag/rerank/` | 三模式可切换；精排 287ms / 35,836 tokens；失败自动降级 |
+| 答案带「文件名 + 页码 + 原文」引用 | `rag/answer.py` + `POST /v1/ask` | 引用后端生成，越界编号进 `invalid_citations`，未引用片段 `uncited=true` |
+| 多轮指代 | `rag/rewrite.py` + `rag/conversation.py` + `conversations` 表 | 「那第二点呢」→ 改写成完整问题（实测 2 条引用、1302 tokens） |
+| 低置信拒答 | `abstain_reason()`（余弦距离阈值 0.55） | 无关问题 0.656 拒答、`tokens=0`、仍落库 `abstained=true` |
+| 一组对比数据 | `scripts/{hybrid,rerank}_eval.py` | vector 5/6·0.833 · hybrid 3/6·0.500 · +rerank 3/6·0.500（6 条查询，gold 单点） |
+
+数字快照（W5 收口）：测试 392 → 543，覆盖率 93.26% → 93.98%，mypy 114 → 141 文件，
+迁移到 `w5_0002`，`conversations` 从「只建不写」变成真正落库，镜像不变（无新运行时依赖）。
+
+明确留给 W6 的事：120 条标注评测集（当前只有 6 条抽样、gold 还是循环论证）、
+`dept` 文档命名空间隔离、会话鉴权与清理、精排缓存与 P95 延迟、中文 BM25 的分词器替换评估。
