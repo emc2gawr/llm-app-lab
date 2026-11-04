@@ -28,6 +28,7 @@ from lab.core.config import get_settings
 from lab.db.session import get_session
 from lab.rag.embedding import Embedder
 from lab.rag.embedding.dashscope import make_embedder
+from lab.rag.hybrid import HybridHit, hybrid_search
 from lab.rag.indexing import IndexStats, index_document
 from lab.rag.search import SearchHit, search_chunks
 
@@ -54,6 +55,20 @@ class Searcher(Protocol):
         *,
         top_k: int,
     ) -> list[SearchHit]: ...
+
+
+class HybridSearcher(Protocol):
+    """按"向量 + 原文"两路召回并融合（`vector` / `bm25` / `hybrid`）。"""
+
+    async def __call__(
+        self,
+        session: AsyncSession,
+        vector: Sequence[float],
+        text: str,
+        *,
+        top_k: int,
+        mode: str,
+    ) -> list[HybridHit]: ...
 
 
 async def get_rag_session() -> AsyncIterator[AsyncSession]:
@@ -88,6 +103,18 @@ async def search_by_vector(
     return await search_chunks(session, vector, top_k=top_k)
 
 
+async def search_hybrid(
+    session: AsyncSession,
+    vector: Sequence[float],
+    text: str,
+    *,
+    top_k: int,
+    mode: str,
+) -> list[HybridHit]:
+    """真实混合检索：两路各召回一个候选池，RRF 融合后取前 `top_k`。"""
+    return await hybrid_search(session, vector, text, top_k=top_k, mode=mode)
+
+
 def get_indexer() -> Indexer:
     return index_path
 
@@ -96,7 +123,12 @@ def get_searcher() -> Searcher:
     return search_by_vector
 
 
+def get_hybrid_searcher() -> HybridSearcher:
+    return search_hybrid
+
+
 SessionDep = Annotated[AsyncSession, Depends(get_rag_session)]
 EmbedderDep = Annotated[Embedder, Depends(get_embedder)]
 IndexerDep = Annotated[Indexer, Depends(get_indexer)]
 SearcherDep = Annotated[Searcher, Depends(get_searcher)]
+HybridSearcherDep = Annotated[HybridSearcher, Depends(get_hybrid_searcher)]

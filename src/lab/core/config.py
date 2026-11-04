@@ -102,9 +102,23 @@ class Settings(BaseSettings):
     # 视觉 OCR 比文本 embedding 慢得多（整图推理），默认 60s 而不是 30s。
     ocr_timeout_s: float = Field(60.0, gt=0, alias="OCR_TIMEOUT_S")
     # 请求体里图片是 base64，膨胀约 1/3；10MB 原图 ≈ 13.3MB 请求体，接近多数网关上限。
+    # 请求体里图片是 base64，膨胀约 1/3；10MB 原图 ≈ 13.3MB 请求体，接近多数网关上限。
     ocr_max_bytes: int = Field(10 * 1024 * 1024, gt=0, alias="OCR_MAX_BYTES")
 
-    @field_validator("embedding_api_key", "ocr_api_key", mode="before")
+    # --- W5：重排（rerank） ---
+    # DashScope 的重排端点不是 OpenAI 兼容格式，base 到 /api/v1/services/rerank 为止。
+    rerank_api_base: str = Field(
+        "https://dashscope.aliyuncs.com/api/v1/services/rerank", alias="RERANK_API_BASE"
+    )
+    # 留空则回退到 EMBEDDING_API_KEY（同一个 DashScope key 两种能力都能用）。
+    rerank_api_key: SecretStr | None = Field(None, alias="RERANK_API_KEY")
+    # qwen3-rerank 是当前在售模型；gte-rerank 系列 2026-05-30 下线（见 decisions-w5 D3）。
+    rerank_model: str = Field("qwen3-rerank", alias="RERANK_MODEL")
+    rerank_timeout_s: float = Field(30.0, gt=0, alias="RERANK_TIMEOUT_S")
+    # 初召回多少条进重排：课程建议 20，也是"多花一次 API 调用"的合理上限。
+    rerank_candidates: int = Field(20, ge=1, le=100, alias="RERANK_CANDIDATES")
+
+    @field_validator("embedding_api_key", "ocr_api_key", "rerank_api_key", mode="before")
     @classmethod
     def _empty_secret_to_none(cls, value: object) -> object:
         """`.env` 里写 `OCR_API_KEY=` 时 pydantic 会给空字符串而不是 None。

@@ -47,6 +47,9 @@ _STATUS_BY_CODE: dict[str, int] = {
     "embedding_error": 502,
     "embedding_not_configured": 503,
     "ocr_not_configured": 503,
+    # W5：重排失败 502（上游问题）；没配凭据 503（我们的配置问题）
+    "rerank_error": 502,
+    "rerank_not_configured": 503,
     "app_error": 500,
     "internal_error": 500,
 }

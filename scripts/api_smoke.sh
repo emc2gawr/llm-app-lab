@@ -150,9 +150,9 @@ assert body["chunk_count"] == 0, body
 print("    幂等跳过 OK")
 PY
 
-echo "[5/6] 检索（期望 hits 非空且字段齐全）"
+echo "[5/6] 检索 · 纯向量模式（期望 hits 非空且字段齐全）"
 curl -sS --noproxy '*' -o "$TMP/search.json" -w '%{http_code}' \
-  --get --data-urlencode 'q=dense passage retrieval' --data 'top_k=3' \
+  --get --data-urlencode 'q=dense passage retrieval' --data 'top_k=3' --data 'mode=vector' \
   "$BASE/v1/search" >"$TMP/search.code"
 echo "    HTTP $(cat "$TMP/search.code")"
 "$UV" run python - "$TMP/search.code" "$TMP/search.json" <<'PY' || exit 1
@@ -174,6 +174,44 @@ for hit in hits:
     assert 0.0 <= hit["distance"] <= 2.0, hit
     assert abs(hit["score"] - (1.0 - hit["distance"])) < 1e-9, hit
 print(f"    命中 {len(hits)} 条，首条 page={hits[0]['page']} distance={hits[0]['distance']:.4f}")
+PY
+
+echo "[5b/6] 检索 · 混合模式与纯 BM25（W5）"
+curl -sS --noproxy '*' -o "$TMP/search_hybrid.json" -w '%{http_code}' \
+  --get --data-urlencode 'q=dense passage retrieval' --data 'top_k=3' --data 'mode=hybrid' \
+  "$BASE/v1/search" >"$TMP/search_hybrid.code"
+echo "    HTTP $(cat "$TMP/search_hybrid.code")"
+"$UV" run python - "$TMP/search_hybrid.code" "$TMP/search_hybrid.json" <<'PY' || exit 1
+import json
+import sys
+
+code = int(open(sys.argv[1]).read().strip())
+body = json.loads(open(sys.argv[2]).read())
+assert code == 200, f"混合检索应返回 200，实际 {code}：{body}"
+assert body["mode"] == "hybrid", body
+hits = body["hits"]
+assert hits, f"混合检索没有命中：{body}"
+for hit in hits:
+    assert hit["matched_by"] in {"vector", "bm25", "both"}, hit
+    assert hit["score"] > 0, hit
+    if hit["matched_by"] == "bm25":
+        assert hit["distance"] is None, hit
+print("    混合命中 " + str(len(hits)) + " 条，来源=" + ",".join(sorted({h["matched_by"] for h in hits})))
+PY
+
+curl -sS --noproxy '*' -o "$TMP/search_bm25.json" -w '%{http_code}' \
+  --get --data-urlencode 'q=dense passage retrieval' --data 'top_k=3' --data 'mode=bm25' \
+  "$BASE/v1/search" >"$TMP/search_bm25.code"
+"$UV" run python - "$TMP/search_bm25.code" "$TMP/search_bm25.json" <<'PY' || exit 1
+import json
+import sys
+
+code = int(open(sys.argv[1]).read().strip())
+body = json.loads(open(sys.argv[2]).read())
+assert code == 200, f"BM25 检索应返回 200，实际 {code}：{body}"
+assert body["mode"] == "bm25", body
+assert body["dim"] == 0, body
+print("    BM25 命中 " + str(len(body["hits"])) + " 条（dim=0，未跑 embedding）")
 PY
 
 echo "[6/6] 校验库里确实有向量"

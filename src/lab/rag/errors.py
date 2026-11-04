@@ -88,3 +88,19 @@ class DocumentTooLargeError(AppError):
     """
 
     code = "document_too_large"
+
+
+class RerankError(AppError):
+    """重排失败（网络、HTTP 错误、响应畸形）。
+
+    归 502：重排是**可选增强**，失败时调用方该降级用初召回顺序，而不是把
+    用户挡在错误页上 —— 所以这个异常在 M3 的链路里会被捕获并降级。
+    """
+
+    code = "rerank_error"
+
+
+class RerankNotConfiguredError(RerankError):
+    """没有配置重排凭据：报错要能指导动作（配 RERANK_API_KEY 或关掉 rerank）。"""
+
+    code = "rerank_not_configured"

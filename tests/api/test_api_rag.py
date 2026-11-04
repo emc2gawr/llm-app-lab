@@ -24,7 +24,13 @@ from httpx import Response
 
 from lab.api import rag_routes
 from lab.api.main import create_app
-from lab.api.rag_deps import get_embedder, get_indexer, get_rag_session, get_searcher
+from lab.api.rag_deps import (
+    get_embedder,
+    get_hybrid_searcher,
+    get_indexer,
+    get_rag_session,
+    get_searcher,
+)
 from lab.core.config import get_settings
 from lab.rag.embedding import Embedder
 from lab.rag.errors import (
@@ -150,6 +156,21 @@ def _client(
     app.dependency_overrides[get_embedder] = lambda: embedder
     app.dependency_overrides[get_indexer] = lambda: _index
     app.dependency_overrides[get_searcher] = lambda: _search
+
+    async def _hybrid(
+        sess: object,
+        vector: Sequence[float],
+        text: str,
+        *,
+        top_k: int,
+        mode: str,
+    ) -> list[object]:
+        seen["hybrid_mode"] = mode
+        seen["hybrid_text"] = text
+        seen["hybrid_top_k"] = top_k
+        return []
+
+    app.dependency_overrides[get_hybrid_searcher] = lambda: _hybrid
     if patch_save:
         # 默认把落盘换成 tmp_path：单测不许往仓库的 data/uploads/ 里写东西
         monkeypatch.setattr(
@@ -284,7 +305,9 @@ def test_search_returns_hits_with_provenance(
         monkeypatch, tmp_path, hits=[_hit(distance=0.2), _hit(distance=0.6, page=9)]
     )
 
-    response = client.get("/v1/search", params={"q": "向量索引怎么建", "top_k": 2})
+    response = client.get(
+        "/v1/search", params={"q": "向量索引怎么建", "top_k": 2, "mode": "vector"}
+    )
 
     assert response.status_code == 200
     body = response.json()
@@ -311,7 +334,7 @@ def test_search_returns_hits_with_provenance(
 def test_search_default_top_k_is_five(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     client, _, _, seen = _client(monkeypatch, tmp_path, hits=[])
 
-    response = client.get("/v1/search", params={"q": "表格"})
+    response = client.get("/v1/search", params={"q": "表格", "mode": "vector"})
 
     assert response.status_code == 200
     assert response.json()["top_k"] == 5

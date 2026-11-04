@@ -52,8 +52,15 @@ class SearchHitOut(BaseModel):
     section: str | None = Field(default=None, description="标题面包屑，如 '第三章 > 3.2 模型'")
     kind: str = Field(description="切片类型：text / table / notes")
     content: str = Field(description="切片正文（Markdown 表格也在这里）")
-    distance: float = Field(description="余弦距离，越小越像")
-    score: float = Field(description="相似度 = 1 - distance，越大越像")
+    distance: float | None = Field(
+        default=None, description="余弦距离，越小越像；纯 BM25 命中时为 null"
+    )
+    score: float = Field(
+        description="排序分：vector=1-distance；bm25=BM25 原始分；hybrid=RRF 分（跨模式不可比）"
+    )
+    vector_rank: int | None = Field(default=None, description="在向量通道里的名次（从 1 起）")
+    lexical_rank: int | None = Field(default=None, description="在 BM25 通道里的名次（从 1 起）")
+    matched_by: str = Field(default="vector", description="被哪一路召回：vector / bm25 / both")
 
 
 class SearchResponse(BaseModel):
@@ -70,6 +77,7 @@ class SearchResponse(BaseModel):
     top_k: int = Field(description="请求的条数")
     model: str = Field(description="embedding 模型名")
     provider: str = Field(description="embedding 提供方：api / hash / local")
+    mode: str = Field(default="vector", description="检索模式：vector / bm25 / hybrid")
     dim: int = Field(description="查询向量维度")
     took_ms: int = Field(description="嵌入 + 检索总耗时（毫秒）")
     hits: list[SearchHitOut] = Field(default_factory=list, description="命中的切片，按距离升序")
@@ -92,4 +100,7 @@ def hit_to_out(hit: Any) -> SearchHitOut:
         content=hit.content,
         distance=hit.distance,
         score=hit.score,
+        vector_rank=getattr(hit, "vector_rank", None),
+        lexical_rank=getattr(hit, "lexical_rank", None),
+        matched_by=getattr(hit, "matched_by", "vector"),
     )

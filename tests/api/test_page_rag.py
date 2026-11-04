@@ -93,4 +93,7 @@ def test_score_is_derived_from_distance_in_the_js() -> None:
     # 前端只展示 score/distance 的文本，不做计算；但两个字段都要渲染出来
     assert "score " in INDEX_HTML and "distance " in INDEX_HTML
     assert "Number(hit.score).toFixed(3)" in INDEX_HTML
-    assert "Number(hit.distance).toFixed(4)" in INDEX_HTML
+    # 纯 BM25 命中没有 distance：页面必须能显示「—」而不是 NaN
+    assert 'hit.distance == null ? "—" : Number(hit.distance).toFixed(4)' in INDEX_HTML
+    assert 'id="rag-mode"' in INDEX_HTML
+    assert 'value="hybrid"' in INDEX_HTML

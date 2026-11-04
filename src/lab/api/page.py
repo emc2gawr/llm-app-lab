@@ -292,6 +292,12 @@ INDEX_HTML: str = r"""<!doctype html>
       <div class="row">
         <label for="rag-topk" style="margin:0">Top-K</label>
         <input id="rag-topk" type="number" min="1" max="20" value="5" style="width:74px">
+        <label for="rag-mode" style="margin:0">模式</label>
+        <select id="rag-mode">
+          <option value="hybrid">混合（向量 + BM25）</option>
+          <option value="vector">纯向量</option>
+          <option value="bm25">纯 BM25</option>
+        </select>
         <button class="primary" id="rag-search">检索</button>
       </div>
       <div class="status" id="rag-search-status"></div>
@@ -792,7 +798,8 @@ INDEX_HTML: str = r"""<!doctype html>
         "<span>" + esc(where) + "</span>" +
         "<span class='tag'>" + esc(hit.kind) + "</span>" +
         "<span class='score'>score " + Number(hit.score).toFixed(3) +
-        " · distance " + Number(hit.distance).toFixed(4) + "</span></div>" +
+        " · distance " + (hit.distance == null ? "—" : Number(hit.distance).toFixed(4)) +
+        " · " + esc(hit.matched_by || "vector") + "</span></div>" +
         "<div class='hit-text'>" + highlightHit(hit.content, query) + "</div>" +
         "<div class='hit-head' style='margin-top:8px'><span>chunk_id " + hit.chunk_id +
         "</span><span>document_id " + esc(hit.document_id) + "</span></div>" +
@@ -810,7 +817,8 @@ INDEX_HTML: str = r"""<!doctype html>
       status.textContent = "查询不能为空";
       return;
     }
-    const params = new URLSearchParams({ q: query, top_k: String(topK) });
+    const mode = $("#rag-mode").value || "hybrid";
+    const params = new URLSearchParams({ q: query, top_k: String(topK), mode });
     const started = performance.now();
     status.textContent = "检索中…";
     meta.textContent = "";
@@ -825,8 +833,9 @@ INDEX_HTML: str = r"""<!doctype html>
       }
       renderHits(body, query);
       status.textContent = "命中 " + body.hits.length + " 条 · 端到端 " + ms + "ms";
-      meta.textContent = "model=" + body.model + " · provider=" + body.provider +
-        " · dim=" + body.dim + " · server " + body.took_ms + "ms";
+      meta.textContent = "mode=" + body.mode + " · model=" + body.model +
+        " · provider=" + body.provider + " · dim=" + body.dim +
+        " · server " + body.took_ms + "ms";
     } catch (err) {
       status.textContent = "请求失败：" + err;
     }
