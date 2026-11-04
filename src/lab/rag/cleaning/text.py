@@ -36,6 +36,21 @@ _NO_SPACE_AFTER = "（《「『【〔（([{'\"'"
 _ASCII_WORD = re.compile(r"[A-Za-z0-9]")
 
 #: 连续两个以上的空格/制表符/全角空格 → 一个半角空格。
+#: PostgreSQL 的 text 列不允许 NUL（0x00）；PDF 子集字体还会漏出 0x01/0x13/0x17，
+#: PPT 里出现过竖制表符 0x0B。肉眼不可见，但会让 INSERT 直接失败。
+#: 保留 `\n`(0x0A) 与 `\t`(0x09)：换行是段落边界，制表符是表格分隔符，都有语义。
+_CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
+
+
+def strip_control_chars(text: str) -> str:
+    """删掉 C0/C1 控制字符（保留换行与制表符）。
+
+    为什么放在清洗入口而不是入库前：D5 只负责"搬运"，脏字符是 D2/D3 的问题；
+    而且切片文本和 `content_hash` 都基于清洗后的结果，越早剥掉越一致。
+    """
+    return _CONTROL_CHARS.sub("", text)
+
+
 _MULTI_SPACE = re.compile(r"[ \t\u3000]{2,}")
 
 

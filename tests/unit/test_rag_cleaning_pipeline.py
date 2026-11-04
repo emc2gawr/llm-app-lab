@@ -130,3 +130,13 @@ def test_stats_as_dict_has_stable_keys() -> None:
         "headings_inferred",
     }
     assert result.stats.chars_removed == 0
+
+
+def test_nul_bytes_are_removed_before_reaching_the_database() -> None:
+    # 端到端：解析结果里带 NUL，清洗之后必须一个都不剩（否则 INSERT 会失败）。
+    document = _document(_page(1, [_block("正文" + chr(0) + "带 NUL 的段落", number=1)]))
+
+    result = clean_document(document)
+
+    assert chr(0) not in result.document.text
+    assert "正文带 NUL 的段落" in result.document.text

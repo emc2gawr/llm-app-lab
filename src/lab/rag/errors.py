@@ -56,3 +56,25 @@ class OcrNotConfiguredError(ParseError):
     """
 
     code = "ocr_not_configured"
+
+
+class EmbeddingError(AppError):
+    """向量化失败的总类（重试用尽、响应畸形、维度不一致……）。
+
+    归到 5xx 一类：这不是用户文件的问题，是"外部服务/我们自己的配置"的问题。
+    4xx 的 401（key 错）我们也在实现里直接抛这个 —— 因为它同样是"配置问题"，
+    让用户去改 .env，而不是让他怀疑自己上传的文件。
+    """
+
+    code = "embedding_error"
+
+
+class EmbeddingNotConfiguredError(EmbeddingError):
+    """没有可用的 embedding 凭据。
+
+    单独一个 code，和 `OcrNotConfiguredError` 同一个道理：报错要能指导动作 ——
+    看到 `embedding_not_configured` 就知道"去 .env 配 EMBEDDING_API_KEY，
+    或者先用 --embedder hash 跑离线链路"，而不是去翻 embedding 请求的代码。
+    """
+
+    code = "embedding_not_configured"

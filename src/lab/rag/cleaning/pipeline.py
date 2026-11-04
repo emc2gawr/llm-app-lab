@@ -21,7 +21,7 @@ from lab.rag.cleaning.headings import infer_heading_level
 from lab.rag.cleaning.layout import strip_headers
 from lab.rag.cleaning.report import CleanResult, CleanStats, DroppedBlock
 from lab.rag.cleaning.tables import tsv_to_markdown
-from lab.rag.cleaning.text import clean_paragraph, normalize_spaces
+from lab.rag.cleaning.text import clean_paragraph, normalize_spaces, strip_control_chars
 from lab.rag.errors import EmptyTextLayerError
 from lab.rag.types import ParsedDocument, ParsedPage, TextBlock
 
@@ -38,7 +38,9 @@ def _clean_block(
     返回（新块或 None 表示应删掉, 发生了哪类处理, 合并行数, 是否推断了标题）。
     返回"处理类型"字符串是为了让 stats 的统计口径和实际分支一一对应，不靠猜。
     """
-    text = block.text
+    # 先剥控制字符：NUL 会让 PostgreSQL 的 text 列拒收整行（D5 真机踩到过），
+    # 而它肉眼不可见，等 INSERT 报错再回头查会绕很大一圈。
+    text = strip_control_chars(block.text)
     heading_level = block.heading_level
     action = "kept"
     merged = 0

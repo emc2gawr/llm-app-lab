@@ -260,6 +260,28 @@ D1 冻结了参数（`chunk_size=400 token` / `chunk_overlap=60 token`），这�
 **实测（2026-11-04，21 份真实语料 / 633 页）**：见 `scripts/chunk_report.py` 输出，
 切片数、token p50/p90、表格切片数、超预算数、硬切片段数全部落在报告里。
 
+## D15 索引幂等与向量复用（D5 实现决策）
+
+**一句话**：以「整份文件」为幂等单位，向量分两层复用，事务边界留给调用方。
+
+| # | 决策 | 为什么 | 代价（我认了） |
+|---|------|--------|----------------|
+| 1 | 幂等键是 `documents.content_hash`（文件字节的 sha256），不是文件名 | 同一份文件改名再传不该产生第二份向量；反过来同名不同内容必须重灌 | 内容改一个字节就整份重算（切片级幂等要等 D6 做增量更新） |
+| 2 | 已存在同 hash 的 document 直接 `skipped=True` 返回，不重写 | `db` 里 `documents.content_hash` 本来就有唯一约束，重复插入会被拒；先查再回比"插了再捕异常"干净 | 命中跳过时索引时间会"看起来为 0"，报表要单独统计 skipped |
+| 3 | 第一层复用：本轮内存缓存（`MemoryEmbeddingCache`） | 同一份文档里重复段落很常见，同一段文本第二次不该再花钱 | 进程结束即失效，只省同一轮 |
+| 4 | 第二层复用：库里 `chunks.content_hash + embedding IS NOT NULL` | 跨次运行的第二层缓存，重新索引整库时只算新增文本 | 多一次 `SELECT ... WHERE content_hash IN (...)`；切片文本改动 1 个字就换 hash，复用失效（设计如此） |
+| 5 | 不做 Redis 缓存 | 向量是"内容哈希 → 永久有效"的纯函数结果，Redis 的 TTL/淘汰语义会引入"缓存过期但向量仍有效"的矛盾 | 多进程并发时每个进程各算一遍冷启动那部分 |
+| 6 | `index_document` 只 `flush()` 不 `commit()`，事务由调用方开 | 一份文档 1000 个切片要么全进要么全不进，半成品切片会让检索结果错乱 | 调用方必须记得包 `async with session.begin()`；写错了会自动提交/回滚时机不明 |
+| 7 | 失败文档不留 `status='failed'` 记录 | D5 的入口是命令行脚本，失败原因打到 stderr 就够；`failed` 状态是 D6 上传接口（HTTP）才需要的"可查询失败态" | 脚本失败后库里查不到"这份曾经失败过"，重跑才知道 |
+| 8 | `embedding` 允许 NULL 但本模块写完就一定有值 | 让 D4 的切片与 D5 的向量化解耦：切片可以先入库、向量慢慢灌 | 任何绕过本模块直接插切片的地方都可能留 NULL，靠 `index_smoke.py` 的 `embedding IS NULL` 断言兜底 |
+
+**为什么 `EMBEDDING_BATCH_SIZE` 卡在 10**：通义 `text-embedding-v3` 单批上限 10 条，超了直接 `InvalidParameter`。
+这是服务端硬限制，不是调优参数，所以 `Field(10, ge=1, le=10)` 把上界写死；想换供应商要同时改 `dashscope.py` 的 `_MAX_BATCH`。
+
+**为什么要有 `HashEmbedder`**：没有 `EMBEDDING_API_KEY` 时，`index_smoke.sh` 仍然要能验证
+"切片 → 写入 → HNSW 近邻 → 幂等"整条管道。哈希向量没有语义，但**维度、顺序、入库、索引、
+余弦距离**全都能验；检索质量另说。这也是为什么它放在 `src/` 而不是测试目录。
+
 ## 待办清单（D1 收口已完成，2026-11-04 实测）
 
 - [x] `docker compose up -d postgres` + `alembic upgrade head` 跑通 —— `scripts/db_smoke.sh` 六步 PASS，往返 61ms

@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
-from lab.rag.cleaning.text import clean_paragraph, merge_hard_wraps, normalize_spaces
+from lab.rag.cleaning.text import (
+    clean_paragraph,
+    merge_hard_wraps,
+    normalize_spaces,
+    strip_control_chars,
+)
 
 
 def test_cjk_lines_are_joined_without_space() -> None:
@@ -55,3 +60,20 @@ def test_clean_paragraph_combines_both_steps() -> None:
     text, joins = clean_paragraph("  检索\n效果  ")
     assert text == "检索效果"
     assert joins == 1
+
+
+def test_strip_control_chars_removes_nul_and_friends() -> None:
+    # PDF 子集字体漏出来的编码残留：肉眼不可见，但 PostgreSQL 的 text 列拒收。
+    dirty = "正常文本" + chr(0) + "带 NUL" + chr(1) + chr(0x13) + chr(0x17) + "结尾"
+    assert strip_control_chars(dirty) == "正常文本带 NUL结尾"
+
+
+def test_strip_control_chars_keeps_newline_and_tab() -> None:
+    # 换行是段落边界、制表符是表格分隔符，都不能删。
+    text = "第一行\n第二行\t单元格"
+    assert strip_control_chars(text) == text
+
+
+def test_strip_control_chars_drops_carriage_return() -> None:
+    # CRLF 统一成 LF：留着回车会让切片文本里混进看不见的字符。
+    assert strip_control_chars("a\r\nb\r") == "a\nb"
