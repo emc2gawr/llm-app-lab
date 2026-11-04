@@ -337,6 +337,8 @@ curl -N --noproxy '*' http://127.0.0.1:8000/v1/chat/completions \
 
 左卡上传一份文档（`POST /v1/documents`，新建返回 201、内容重复返回 200 且 `created=false`），右卡输入 query 调 `GET /v1/search`：每条命中显示文件名 / 第几页 / 章节 / `kind` / `score` 与 `distance`，并把命中的词高亮。页码与章节直接来自 `chunks.page` 和 `chunks.section`——这两个字段是 DB 约束，不是提示词。
 
+截图里 `provider=api`：库里 1587 条向量是用真实 `text-embedding-v3` 重灌的（166 次请求 / 337,128 tokens / 92.2s / ≈¥0.17），所以 `distance 0.41` 是真实语义距离。换成 `hash` 替身时同一条 query 的距离在 0.90 附近、命中基本是随机的 —— 前后对照写在 [`docs/decisions-w4.md`](docs/decisions-w4.md) 的 D18。
+
 ## 测试与质量门禁
 
 ```bash
@@ -384,7 +386,7 @@ bash scripts/smoke_w3.sh         # 真实调用 DeepSeek 的全链路冒烟（�
 |---|---|
 | [`docs/progress.md`](docs/progress.md) | 逐日进度、每天的关键数字、取舍与「有意未做」清单、每周复盘 |
 | [`docs/litellm-对照.md`](docs/litellm-对照.md) | 与 LiteLLM 的 13 条设计对照，每条都带 `文件:行号`（有脚本核验过） |
-| [`docs/decisions-w4.md`](docs/decisions-w4.md) | W4 的 D1–D17 决策冻结：每条都写清取舍与代价，附翻案记录 |
+| [`docs/decisions-w4.md`](docs/decisions-w4.md) | W4 的 D1–D18 决策冻结：每条都写清取舍与代价，附翻案记录 |
 
 博客（复盘长文）：W1《从 hello.py 到 llm-cli》、W2《从 CLI 到 HTTP：如何用 FastAPI 包住一个 LLM 内核》、W3《LLM 服务的成本核算与降级设计》。
 
@@ -395,7 +397,7 @@ uv run pytest             # 392 个测试
 uv run pytest --cov       # 带覆盖率（门禁 60%）
 bash scripts/check.sh     # ruff + format + mypy + pytest --cov 一条命令
 bash scripts/db_smoke.sh  # 迁移 + 表结构 + HNSW + 余弦 + 级联
-bash scripts/api_smoke.sh # 上传 → 检索 端到端（离线 hash embedder）
+bash scripts/api_smoke.sh # 上传 → 检索 端到端（离线 hash；配 EMBEDDING_API_KEY 后走真实向量）
 bash scripts/page_smoke.sh # 调试页结构 + 两个端点
 uv run ruff check .       # 代码检查
 uv run mypy src tests     # 类型检查
