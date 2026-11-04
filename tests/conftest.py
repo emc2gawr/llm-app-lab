@@ -30,3 +30,9 @@ import os
 # 只兜底必填项。其余字段（LLM_BASE_URL / LLM_MODEL / 超时 / 并发）都有默认值，
 # 在这里重复声明只会让「配置默认值改了但测试没跟上」更难发现。
 os.environ.setdefault("LLM_API_KEY", "sk-test-hermetic")
+
+# W4 的可选凭据：开发机的 `.env` 里可能真的配了 DashScope key（D18 实测用了真模型），
+# 但测试必须能验证「没有 key 时也能导入/解析/切片」。空串会被
+# `Settings._empty_secret_to_none` 归一成 None，等价于"未配置"。
+os.environ.setdefault("EMBEDDING_API_KEY", "")
+os.environ.setdefault("OCR_API_KEY", "")
