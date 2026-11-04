@@ -799,7 +799,9 @@ INDEX_HTML: str = r"""<!doctype html>
         "<span class='tag'>" + esc(hit.kind) + "</span>" +
         "<span class='score'>score " + Number(hit.score).toFixed(3) +
         " · distance " + (hit.distance == null ? "—" : Number(hit.distance).toFixed(4)) +
-        " · " + esc(hit.matched_by || "vector") + "</span></div>" +
+        " · " + esc(hit.matched_by || "vector") +
+        (hit.rerank_score == null ? "" : " · rerank " + Number(hit.rerank_score).toFixed(3)) +
+        "</span></div>" +
         "<div class='hit-text'>" + highlightHit(hit.content, query) + "</div>" +
         "<div class='hit-head' style='margin-top:8px'><span>chunk_id " + hit.chunk_id +
         "</span><span>document_id " + esc(hit.document_id) + "</span></div>" +
@@ -835,7 +837,12 @@ INDEX_HTML: str = r"""<!doctype html>
       status.textContent = "命中 " + body.hits.length + " 条 · 端到端 " + ms + "ms";
       meta.textContent = "mode=" + body.mode + " · model=" + body.model +
         " · provider=" + body.provider + " · dim=" + body.dim +
-        " · server " + body.took_ms + "ms";
+        " · server " + body.took_ms + "ms" +
+        " · rerank " + (body.rerank == null ? "—" :
+          (body.rerank.applied
+            ? "on " + body.rerank.took_ms + "ms/" + body.rerank.tokens + "tok · 重合 " +
+              Math.round(body.rerank.overlap * 100) + "%"
+            : "off（" + body.rerank.reason + "）"));
     } catch (err) {
       status.textContent = "请求失败：" + err;
     }

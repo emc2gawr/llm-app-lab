@@ -82,6 +82,8 @@ class HybridHit:
     distance: float | None = None
     vector_rank: int | None = None
     lexical_rank: int | None = None
+    #: 精排分（没有精排时是 None）。
+    rerank_score: float | None = None
 
     @property
     def matched_by(self) -> str:

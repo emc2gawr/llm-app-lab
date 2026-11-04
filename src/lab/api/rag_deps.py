@@ -19,7 +19,7 @@ from __future__ import annotations
 from collections.abc import AsyncIterator, Sequence
 from functools import lru_cache
 from pathlib import Path
-from typing import Annotated, Protocol
+from typing import Annotated, Any, Protocol
 
 from fastapi import Depends
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -30,6 +30,7 @@ from lab.rag.embedding import Embedder
 from lab.rag.embedding.dashscope import make_embedder
 from lab.rag.hybrid import HybridHit, hybrid_search
 from lab.rag.indexing import IndexStats, index_document
+from lab.rag.rerank.pipeline import RerankOutcome, rerank_hits
 from lab.rag.search import SearchHit, search_chunks
 
 
@@ -69,6 +70,18 @@ class HybridSearcher(Protocol):
         top_k: int,
         mode: str,
     ) -> list[HybridHit]: ...
+
+
+class Reranker(Protocol):
+    """对粗排命中做精排；失败时降级成原顺序（不抛异常）。"""
+
+    async def __call__(
+        self,
+        query: str,
+        hits: Sequence[Any],
+        *,
+        top_n: int,
+    ) -> RerankOutcome[Any]: ...
 
 
 async def get_rag_session() -> AsyncIterator[AsyncSession]:
@@ -115,6 +128,16 @@ async def search_hybrid(
     return await hybrid_search(session, vector, text, top_k=top_k, mode=mode)
 
 
+async def rerank_candidates(
+    query: str,
+    hits: Sequence[Any],
+    *,
+    top_n: int,
+) -> RerankOutcome[Any]:
+    """真实精排：`qwen3-rerank`；没配 key 或服务失败时自动降级。"""
+    return await rerank_hits(query, hits, top_n=top_n)
+
+
 def get_indexer() -> Indexer:
     return index_path
 
@@ -127,8 +150,13 @@ def get_hybrid_searcher() -> HybridSearcher:
     return search_hybrid
 
 
+def get_reranker() -> Reranker:
+    return rerank_candidates
+
+
 SessionDep = Annotated[AsyncSession, Depends(get_rag_session)]
 EmbedderDep = Annotated[Embedder, Depends(get_embedder)]
 IndexerDep = Annotated[Indexer, Depends(get_indexer)]
 SearcherDep = Annotated[Searcher, Depends(get_searcher)]
 HybridSearcherDep = Annotated[HybridSearcher, Depends(get_hybrid_searcher)]
+RerankerDep = Annotated[Reranker, Depends(get_reranker)]

@@ -12,12 +12,22 @@ from lab.rag.rerank.client import (
     rerank_url,
     usage_tokens,
 )
+from lab.rag.rerank.pipeline import (
+    DEFAULT_CANDIDATES,
+    MIN_CANDIDATES,
+    RerankOutcome,
+    rerank_hits,
+)
 
 __all__ = [
+    "DEFAULT_CANDIDATES",
     "DEFAULT_MODEL",
     "MAX_CANDIDATES",
     "MAX_DOCUMENT_TOKENS",
+    "MIN_CANDIDATES",
     "RerankClient",
+    "RerankOutcome",
+    "rerank_hits",
     "rerank_url",
     "usage_tokens",
 ]

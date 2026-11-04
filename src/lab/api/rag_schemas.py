@@ -61,6 +61,22 @@ class SearchHitOut(BaseModel):
     vector_rank: int | None = Field(default=None, description="在向量通道里的名次（从 1 起）")
     lexical_rank: int | None = Field(default=None, description="在 BM25 通道里的名次（从 1 起）")
     matched_by: str = Field(default="vector", description="被哪一路召回：vector / bm25 / both")
+    rerank_score: float | None = Field(
+        default=None, description="qwen3-rerank 的相关性分；只在本次请求内可比"
+    )
+
+
+class RerankMeta(BaseModel):
+    """精排元信息。`applied=false` 时 `reason` 说明为什么没生效（降级不报错）。"""
+
+    model_config = ConfigDict(frozen=True)
+
+    applied: bool = Field(description="是否真正做了精排")
+    candidates: int = Field(description="送进重排的候选条数")
+    took_ms: float = Field(description="重排调用耗时（毫秒）")
+    tokens: int = Field(description="本次重排消耗的 token 数")
+    overlap: float = Field(description="重排后 top_n 仍属于原 top_n 的比例")
+    reason: str | None = Field(default=None, description="未生效的原因")
 
 
 class SearchResponse(BaseModel):
@@ -81,6 +97,9 @@ class SearchResponse(BaseModel):
     dim: int = Field(description="查询向量维度")
     took_ms: int = Field(description="嵌入 + 检索总耗时（毫秒）")
     hits: list[SearchHitOut] = Field(default_factory=list, description="命中的切片，按距离升序")
+    rerank: RerankMeta | None = Field(
+        default=None, description="精排信息；请求 rerank=false 时为 null"
+    )
 
 
 def hit_to_out(hit: Any) -> SearchHitOut:
@@ -103,4 +122,5 @@ def hit_to_out(hit: Any) -> SearchHitOut:
         vector_rank=getattr(hit, "vector_rank", None),
         lexical_rank=getattr(hit, "lexical_rank", None),
         matched_by=getattr(hit, "matched_by", "vector"),
+        rerank_score=getattr(hit, "rerank_score", None),
     )

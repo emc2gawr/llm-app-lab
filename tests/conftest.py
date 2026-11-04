@@ -36,3 +36,4 @@ os.environ.setdefault("LLM_API_KEY", "sk-test-hermetic")
 # `Settings._empty_secret_to_none` 归一成 None，等价于"未配置"。
 os.environ.setdefault("EMBEDDING_API_KEY", "")
 os.environ.setdefault("OCR_API_KEY", "")
+os.environ.setdefault("RERANK_API_KEY", "")

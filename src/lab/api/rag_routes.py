@@ -25,7 +25,7 @@ from __future__ import annotations
 import time
 import uuid
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import FastAPI, File, Query, Response, UploadFile
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -34,10 +34,11 @@ from lab.api.rag_deps import (
     EmbedderDep,
     HybridSearcherDep,
     IndexerDep,
+    RerankerDep,
     SearcherDep,
     SessionDep,
 )
-from lab.api.rag_schemas import DocumentOut, SearchHitOut, SearchResponse, hit_to_out
+from lab.api.rag_schemas import DocumentOut, RerankMeta, SearchResponse, hit_to_out
 from lab.core.config import get_settings
 from lab.core.errors import AppError
 from lab.db.models import Document
@@ -126,6 +127,7 @@ def register_rag_routes(app: FastAPI) -> None:
         embedder: EmbedderDep,
         searcher: SearcherDep,
         hybrid_searcher: HybridSearcherDep,
+        reranker: RerankerDep,
         top_k: Annotated[int, Query(ge=1, le=MAX_TOP_K, description="返回条数")] = 5,
         mode: Annotated[
             str,
@@ -134,12 +136,18 @@ def register_rag_routes(app: FastAPI) -> None:
                 description="检索模式：vector 纯向量 / bm25 纯关键词 / hybrid 混合（默认）",
             ),
         ] = "hybrid",
+        rerank: Annotated[
+            bool, Query(description="是否精排（rerank）；false 时直接用粗排顺序")
+        ] = True,
     ) -> SearchResponse:
         """按 `mode` 检索切片。
 
         - `vector`：查询向量化后按余弦距离取最近邻（W4 的行为）；
         - `bm25`：只走关键词通道，查询文本不向量化（省一次 embedding 调用）；
         - `hybrid`：两路各召回一个候选池再 RRF 融合（W5 默认）。
+
+        `rerank=true`（默认）时把融合后的前 20 条交给 `qwen3-rerank` 重排；
+        重排失败/没配 key 时自动降级成粗排顺序，响应里 `rerank.applied=false`。
 
         查询向量只有 `vector` / `hybrid` 需要。`took_ms` 覆盖 embedding **和**
         SQL 两段，混着看才像用户实际等的时间。
@@ -148,7 +156,11 @@ def register_rag_routes(app: FastAPI) -> None:
         if mode == "bm25":
             # 纯关键词模式不需要查询向量，省一次 embedding 调用（也就能在没配
             # EMBEDDING_API_KEY 的环境里单独验 BM25）。
-            hits = await hybrid_searcher(session, [], q, top_k=top_k, mode=mode)
+            raw_hits: list[Any] = list(
+                await hybrid_searcher(session, [], q, top_k=top_k, mode=mode)
+            )
+            outcome = await reranker(q, raw_hits, top_n=top_k) if rerank else None
+            final_hits = raw_hits if outcome is None else outcome.hits
             settings = get_settings()
             return SearchResponse(
                 query=q,
@@ -158,7 +170,17 @@ def register_rag_routes(app: FastAPI) -> None:
                 provider=settings.embedding_provider,
                 dim=0,
                 took_ms=int((time.perf_counter() - started) * 1000),
-                hits=[hit_to_out(hit) for hit in hits],
+                hits=[hit_to_out(hit) for hit in final_hits],
+                rerank=None
+                if outcome is None
+                else RerankMeta(
+                    applied=outcome.applied,
+                    candidates=outcome.candidates,
+                    took_ms=outcome.took_ms,
+                    tokens=outcome.tokens,
+                    overlap=outcome.overlap,
+                    reason=outcome.reason,
+                ),
             )
 
         vectors = await embedder.embed([q])
@@ -167,14 +189,11 @@ def register_rag_routes(app: FastAPI) -> None:
         vector = vectors[0]
 
         if mode == "vector":
-            outs: list[SearchHitOut] = [
-                hit_to_out(hit) for hit in await searcher(session, vector, top_k=top_k)
-            ]
+            raw: list[Any] = list(await searcher(session, vector, top_k=top_k))
         else:
-            outs = [
-                hit_to_out(hit)
-                for hit in await hybrid_searcher(session, vector, q, top_k=top_k, mode=mode)
-            ]
+            raw = list(await hybrid_searcher(session, vector, q, top_k=top_k, mode=mode))
+        outcome = await reranker(q, raw, top_n=top_k) if rerank else None
+        final = raw if outcome is None else outcome.hits
         settings = get_settings()
         return SearchResponse(
             query=q,
@@ -184,7 +203,17 @@ def register_rag_routes(app: FastAPI) -> None:
             provider=settings.embedding_provider,
             dim=len(vector),
             took_ms=int((time.perf_counter() - started) * 1000),
-            hits=outs,
+            hits=[hit_to_out(hit) for hit in final],
+            rerank=None
+            if outcome is None
+            else RerankMeta(
+                applied=outcome.applied,
+                candidates=outcome.candidates,
+                took_ms=outcome.took_ms,
+                tokens=outcome.tokens,
+                overlap=outcome.overlap,
+                reason=outcome.reason,
+            ),
         )
 
 

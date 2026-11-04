@@ -46,6 +46,8 @@ class SearchHit:
     kind: str
     content: str
     distance: float
+    #: 精排分（qwen3-rerank 的 relevance_score）；没做精排时是 None。
+    rerank_score: float | None = None
 
     @property
     def score(self) -> float:

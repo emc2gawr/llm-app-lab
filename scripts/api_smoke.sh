@@ -90,7 +90,8 @@ asyncio.run(main())
 PY
 
 echo "[2/6] 启动 uvicorn（EMBEDDING_PROVIDER=hash，端口 $PORT）"
-EMBEDDING_PROVIDER=hash "$UV" run uvicorn lab.api.main:create_app --factory \
+EMBEDDING_PROVIDER=hash RERANK_ENABLED=false \
+  "$UV" run uvicorn lab.api.main:create_app --factory \
   --host 127.0.0.1 --port "$PORT" >"$LOG" 2>&1 &
 PID=$!
 
@@ -197,6 +198,10 @@ for hit in hits:
     if hit["matched_by"] == "bm25":
         assert hit["distance"] is None, hit
 print("    混合命中 " + str(len(hits)) + " 条，来源=" + ",".join(sorted({h["matched_by"] for h in hits})))
+# 冒烟里 RERANK_ENABLED=false，必须看到降级事实而不是报错
+assert body["rerank"] is not None, "响应里应该有 rerank 元信息"
+assert body["rerank"]["applied"] is False, body["rerank"]
+print("    精排降级：" + str(body["rerank"]["reason"]))
 PY
 
 curl -sS --noproxy '*' -o "$TMP/search_bm25.json" -w '%{http_code}' \

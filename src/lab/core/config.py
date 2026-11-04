@@ -117,6 +117,8 @@ class Settings(BaseSettings):
     rerank_timeout_s: float = Field(30.0, gt=0, alias="RERANK_TIMEOUT_S")
     # 初召回多少条进重排：课程建议 20，也是"多花一次 API 调用"的合理上限。
     rerank_candidates: int = Field(20, ge=1, le=100, alias="RERANK_CANDIDATES")
+    # 关掉就不调重排服务（离线 / 冒烟环境用），响应里 rerank.applied 为 false。
+    rerank_enabled: bool = Field(True, alias="RERANK_ENABLED")
 
     @field_validator("embedding_api_key", "ocr_api_key", "rerank_api_key", mode="before")
     @classmethod
