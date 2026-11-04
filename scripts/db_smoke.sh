@@ -53,8 +53,10 @@ echo "      第二次没有执行任何迁移（幂等 OK）"
 echo "[5/6] 当前版本"
 current=$($UV run alembic current 2>/dev/null | tr -d '\r')
 echo "      $current"
-printf '%s' "$current" | grep -q "w4_0001" || {
-  echo "!! 当前版本不是 w4_0001"
+# 不写死版本号：每加一个迁移都要来改脚本，说明脚本把「版本号」当成了断言对象。
+# 真正要断言的只有一件事：升级后停在 head。
+printf '%s' "$current" | grep -q "(head)" || {
+  echo "!! 当前版本不在 head（当前：$current）"
   exit 1
 }
 

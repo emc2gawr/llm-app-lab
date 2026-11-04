@@ -62,6 +62,10 @@ EMBEDDING_DIM = 1024
 #: documents.status 的状态机取值。写在这里是为了让代码和 DB 的 CHECK 用同一份清单。
 DOC_STATUSES = ("pending", "parsing", "parsed", "indexed", "failed")
 
+#: `chunks.kind` 的取值：正文 / 表格 / 演讲者备注。
+#: 和 `DOC_STATUSES` 一样，代码与 DB 的 CHECK 共用这一份清单。
+CHUNK_KINDS = ("text", "table", "notes")
+
 
 def ensure_embedding_dim(configured: int) -> None:
     """启动期自检：配置的维度必须和表结构一致。
@@ -150,6 +154,10 @@ class Chunk(Base):
     chunk_index: Mapped[int] = mapped_column(Integer, nullable=False)
     #: 页码，从 1 开始。**NOT NULL 是本周最重要的一条约束**，见模块 docstring。
     page: Mapped[int] = mapped_column(Integer, nullable=False)
+    #: 块类型：正文 / 表格 / 演讲者备注（D3 的 `w4_0002` 迁移加的列）。
+    #: 它不是「给前端看的标签」：表格里的数字必须整块给模型（不能被切散），
+    #: PPT 备注是正文之外的额外素材（不能混进同一片），D4 靠它决定切法。
+    kind: Mapped[str] = mapped_column(String(16), nullable=False, server_default="text")
     # 所在章节标题（面包屑形式，如 "第 2 章 > 2.3 向量索引"）。
     # 允许 NULL：技术文档里确实存在不属于任何标题的文字（封面、附录尾）。
     section: Mapped[str | None] = mapped_column(Text)
@@ -178,6 +186,10 @@ class Chunk(Base):
         CheckConstraint("page >= 1", name="page_positive"),
         CheckConstraint("chunk_index >= 0", name="chunk_index_non_negative"),
         CheckConstraint("token_count > 0", name="token_count_positive"),
+        CheckConstraint(
+            "kind in " + str(CHUNK_KINDS).replace("[", "(").replace("]", ")"),
+            name="kind",
+        ),
         Index(
             "ix_chunks_embedding_hnsw",
             "embedding",

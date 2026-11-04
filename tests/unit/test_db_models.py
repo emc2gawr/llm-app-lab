@@ -15,7 +15,14 @@ from sqlalchemy.schema import CreateIndex, CreateTable
 
 from lab.core.errors import ConfigError
 from lab.db.base import Base
-from lab.db.models import DOC_STATUSES, EMBEDDING_DIM, Chunk, Document, ensure_embedding_dim
+from lab.db.models import (
+    CHUNK_KINDS,
+    DOC_STATUSES,
+    EMBEDDING_DIM,
+    Chunk,
+    Document,
+    ensure_embedding_dim,
+)
 from lab.db.session import dispose_engine, get_engine, get_sessionmaker
 
 
@@ -98,7 +105,14 @@ def test_ensure_embedding_dim_rejects_mismatch() -> None:
 def test_provenance_columns_are_not_null() -> None:
     # 课程要求"元数据完整到页码"。写成 NOT NULL，D2/D3 忘记传页码时插入会直接失败，
     # 不可能悄悄丢页码然后在 D6 引用不到原文。
-    for column_name in ("page", "chunk_index", "content", "token_count", "content_hash"):
+    for column_name in (
+        "page",
+        "chunk_index",
+        "kind",
+        "content",
+        "token_count",
+        "content_hash",
+    ):
         assert Chunk.__table__.c[column_name].nullable is False, column_name
 
 
@@ -195,3 +209,27 @@ async def test_dispose_engine_is_safe_when_never_used() -> None:
     get_sessionmaker.cache_clear()
     await dispose_engine()
     assert get_engine.cache_info().currsize == 0
+
+
+# ---------------------------------------------------------------------------
+# D3：块类型（表格必须整块给模型，PPT 备注是额外素材）
+# ---------------------------------------------------------------------------
+
+
+def test_chunk_kind_is_required_with_text_default() -> None:
+    # 默认值写在 DB 侧：w4_0001 之后写进来的切片（如果有）被还原成正文，
+    # D5 批量插入时也不必每条显式传 kind。
+    column = Chunk.__table__.c.kind
+    assert column.nullable is False
+    assert column.server_default is not None
+    assert "text" in str(column.server_default.arg)
+
+
+def test_kind_check_covers_every_kind() -> None:
+    check = _check_constraint(_table(Chunk), "kind")
+    sqltext = str(check.sqltext)
+    for kind in CHUNK_KINDS:
+        assert kind in sqltext, kind
+    # 三种就够：正文、表格、演讲者备注。加第四种要同时改 CHECK 和 D4 的分支，
+    # 所以这条断言是"别顺手加值"的护栏。
+    assert CHUNK_KINDS == ("text", "table", "notes")

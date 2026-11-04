@@ -18,6 +18,7 @@ import time
 import uuid
 
 from sqlalchemy import delete, func, select, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from lab.core.config import get_settings
@@ -124,6 +125,7 @@ async def check_roundtrip(session: AsyncSession) -> dict[str, object]:
             page=1,
             section="第 1 章 > 1.1 向量",
             content="切片 A：讲向量索引",
+            kind="table",
             token_count=8,
             content_hash=hashlib.sha256(b"chunk-a").hexdigest(),
             embedding=_one_hot(0),
@@ -134,6 +136,7 @@ async def check_roundtrip(session: AsyncSession) -> dict[str, object]:
             page=2,
             section="第 2 章 > 2.1 检索",
             content="切片 B：讲完全不同的主题",
+            kind="text",
             token_count=9,
             content_hash=hashlib.sha256(b"chunk-b").hexdigest(),
             embedding=_one_hot(1),
@@ -145,13 +148,13 @@ async def check_roundtrip(session: AsyncSession) -> dict[str, object]:
     # 读回：确认页页码等元数据是真的落库了，不是只活在 Python 对象里。
     read_back = (
         await session.execute(
-            select(Chunk.page, Chunk.chunk_index)
+            select(Chunk.page, Chunk.chunk_index, Chunk.kind)
             .where(Chunk.doc_id == document.id)
             .order_by(Chunk.chunk_index)
         )
     ).all()
-    if read_back != [(1, 0), (2, 1)]:
-        _fail(f"读回的 (page, chunk_index) 不对：{read_back}")
+    if read_back != [(1, 0, "table"), (2, 1, "text")]:
+        _fail(f"读回的 (page, chunk_index, kind) 不对：{read_back}")
 
     # 余弦检索：查询向量 = 切片 A 的向量，最近的必须就是切片 A。
     query_vector = _one_hot(0)
@@ -171,8 +174,43 @@ async def check_roundtrip(session: AsyncSession) -> dict[str, object]:
     if farthest_page != 2 or abs(farthest_distance - 1.0) > 1e-6:
         _fail(f"最远邻不对：page={farthest_page} distance={farthest_distance}")
 
+    # kind 的取值由 CHECK 约束守住：写错值必须是 DB 拒绝，而不是等到 D6
+    # 的调试页里出现一堆 kind='image' 的怪切片才发现。
+    reject_document = Document(
+        filename="db_roundtrip_reject.pdf",
+        doc_type="pdf",
+        content_hash=hashlib.sha256(uuid.uuid4().bytes).hexdigest(),
+        page_count=1,
+    )
+    session.add(reject_document)
+    await session.flush()
+    # 用 SAVEPOINT 包住这次"故意失败"：直接 session.rollback() 会把前面写入的
+    # document + 2 个切片一起回滚掉（第一次跑就是这么挂的：级联删除断言变成了
+    # 在空表上跑，连接还被标成 invalid，下一次 checkout 直接 MissingGreenlet）。
+    try:
+        async with session.begin_nested():
+            session.add(
+                Chunk(
+                    doc_id=reject_document.id,
+                    chunk_index=0,
+                    page=1,
+                    kind="image",
+                    content="kind 不在 CHECK 清单里",
+                    token_count=1,
+                    content_hash=hashlib.sha256(b"chunk-bad-kind").hexdigest(),
+                )
+            )
+            await session.flush()
+    except IntegrityError:
+        pass
+    else:
+        _fail("kind='image' 没有被 CHECK 约束拒绝")
+
     # 级联删除：删文档，切片必须一起走（否则会留下找不到出处的"孤儿向量"）。
-    await session.execute(delete(Document).where(Document.id == document.id))
+    # 顺手把那份「故意写坏」的文档一起删掉，别给下一次冒烟留一行垃圾数据。
+    await session.execute(
+        delete(Document).where(Document.id.in_([document.id, reject_document.id]))
+    )
     await session.commit()
     remaining = (
         await session.execute(
@@ -188,6 +226,7 @@ async def check_roundtrip(session: AsyncSession) -> dict[str, object]:
         "nearest_distance": nearest_distance,
         "farthest_distance": farthest_distance,
         "remaining_chunks": remaining,
+        "kind_checked": "text/table 读回一致，非法 kind 被 CHECK 拒绝",
     }
 
 
@@ -208,7 +247,8 @@ async def main() -> int:
     elapsed_ms = (time.perf_counter() - started) * 1000
     print("      表结构：5 张表（含 alembic_version）/ vector 列类型 / HNSW 索引 OK")
     print(f"      pgvector 扩展版本：{pgvector_version}")
-    print(f"      写入：1 document + 2 chunks（{EMBEDDING_DIM} 维向量）")
+    print(f"      写入：1 document + 2 chunks（{EMBEDDING_DIM} 维向量，kind=table/text）")
+    print(f"      kind 约束：{metrics['kind_checked']}")
     print(
         f"      余弦检索：最近 page={metrics['nearest_page']} "
         f"distance={metrics['nearest_distance']:.3e}"
