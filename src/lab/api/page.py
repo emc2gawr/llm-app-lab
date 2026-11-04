@@ -4,11 +4,12 @@
 整个前端就是一个字符串常量——因为这份项目的目标是证明「后端能跑、能被验证」，
 不是做 UI 产品。课程文档的口径也是「一个 HTML + fetch 渲染流式结果，不要做 UI 设计」。
 
-四个 tab 对应 M1 验收清单：
+前四个 tab 对应 M1 验收清单，第五个是 W4 的检索调试台：
 1. 对话：`POST /v1/chat/completions`，`stream=true` 用 `ReadableStream` 逐块读取 SSE；
 2. 抽取：`POST /v1/extract`，看四层防线给出的结构化结果；
 3. 运行状态：读 `/metrics`、`/admin/usage`、`/admin/resilience` 三份进程内状态；
 4. M1 对照：把五条验收点、本页怎么演示、命令行怎么验证写成一张表。
+5. 检索调试（W4-D6）：上传文档 → 入库 → 向量检索，每条命中带文件名 / 页码 / 章节溯源。
 
 两处刻意的取舍：
 - 状态页轮询自己会在 `requests_total` 里留下 `/admin/*` 行，表格里把它们过滤掉，
@@ -110,6 +111,27 @@ INDEX_HTML: str = r"""<!doctype html>
     .hint { font-size: 12px; color: var(--muted); margin-top: 10px; }
     .empty { font-size: 12px; color: var(--muted); padding: 6px 0; }
     #m1 table td:first-child { font-weight: 600; width: 22%; }
+    input[type="file"] { font: inherit; font-size: 13px; color: var(--muted); max-width: 100%; }
+    input[type="number"] {
+      font: inherit; font-size: 13px; color: var(--fg); background: var(--card);
+      border: 1px solid var(--line); border-radius: 8px; padding: 7px 9px;
+    }
+    .hit {
+      background: var(--card); border: 1px solid var(--line); border-radius: 10px;
+      padding: 12px 14px; margin-top: 10px;
+    }
+    .hit-head {
+      display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap;
+      font-size: 12px; color: var(--muted);
+    }
+    .hit-head .rank { font-weight: 600; color: var(--fg); }
+    .hit-head .score { margin-left: auto; color: var(--ok); font-variant-numeric: tabular-nums; }
+    .hit-text { font-size: 13px; margin-top: 8px; white-space: pre-wrap; }
+    .hit-text mark { background: transparent; color: var(--accent); font-weight: 600; }
+    .tag {
+      font-size: 11px; border: 1px solid currentColor; border-radius: 999px;
+      padding: 1px 7px; color: var(--accent);
+    }
   </style>
 </head>
 <body>
@@ -126,6 +148,7 @@ INDEX_HTML: str = r"""<!doctype html>
   <button class="tab" data-tab="extract">② 结构化抽取</button>
   <button class="tab" data-tab="ops">③ 运行状态</button>
   <button class="tab" data-tab="m1">④ M1 验收对照</button>
+  <button class="tab" data-tab="rag">⑤ 检索调试（RAG）</button>
 </nav>
 
 <!-- ---------------------------------------------------------------- 对话 -->
@@ -242,6 +265,50 @@ INDEX_HTML: str = r"""<!doctype html>
       这里的测试数与覆盖率是写死的快照，以 README 顶部状态行为准。
     </p>
   </div>
+</section>
+
+<!-- ---------------------------------------------------------- 检索调试 -->
+<section class="panel" id="panel-rag">
+  <div class="grid">
+    <div class="card">
+      <h2>① 上传文档 <code class="inline">POST /v1/documents</code></h2>
+      <label for="rag-file">文件（PDF / Word / PPT / 图片）</label>
+      <input type="file" id="rag-file" accept=".pdf,.docx,.pptx,.png,.jpg,.jpeg,.webp,.bmp">
+      <div class="row">
+        <button class="primary" id="rag-upload">上传并入库</button>
+        <button id="rag-clear-upload">清空结果</button>
+      </div>
+      <div class="status" id="rag-upload-status"></div>
+      <pre class="out" id="rag-upload-result" style="min-height:60px"></pre>
+      <p class="hint">
+        首次上传返回 <code class="inline">201</code>，同一内容再传返回
+        <code class="inline">200 + created=false</code>（内容哈希幂等）。
+      </p>
+    </div>
+    <div class="card">
+      <h2>② 检索 <code class="inline">GET /v1/search</code></h2>
+      <label for="rag-query">查询（中文也可以）</label>
+      <textarea id="rag-query" rows="2">检索增强生成怎么解决长尾知识</textarea>
+      <div class="row">
+        <label for="rag-topk" style="margin:0">Top-K</label>
+        <input id="rag-topk" type="number" min="1" max="20" value="5" style="width:74px">
+        <button class="primary" id="rag-search">检索</button>
+      </div>
+      <div class="status" id="rag-search-status"></div>
+      <div class="meta" id="rag-search-meta"></div>
+      <p class="hint">
+        检索质量取决于 <code class="inline">EMBEDDING_PROVIDER</code>：
+        <code class="inline">hash</code> 只保证链路通（向量无语义），
+        真实语义要配 <code class="inline">text-embedding-v3</code>。
+      </p>
+    </div>
+  </div>
+  <div id="rag-hits" style="margin-top:14px"></div>
+  <p class="hint">
+    溯源字段：文件名 / 页码 / 章节路径 / 块类型（<code class="inline">kind</code>：
+    text / table / notes）/ <code class="inline">distance</code>（余弦距离，越小越像）与
+    <code class="inline">score = 1 - distance</code>。表格块是整块入库的，点开能看到 Markdown 表格原文。
+  </p>
 </section>
 
 <script>
@@ -644,7 +711,140 @@ INDEX_HTML: str = r"""<!doctype html>
   $("#send-once").addEventListener("click", sendOnce);
   $("#extract-run").addEventListener("click", () => runExtract(false));
   $("#extract-bad").addEventListener("click", () => runExtract(true));
+  // ---- ⑤ 检索调试：上传 → 入库 → 检索，命中带溯源
+  function renderUploadResult(body) {
+    const rows = [
+      ["document_id", body.document_id],
+      ["filename", body.filename],
+      ["doc_type", body.doc_type],
+      ["page_count", body.page_count],
+      ["chunk_count", body.chunk_count],
+      ["status", body.status],
+      ["created", String(body.created)],
+      ["embedded / reused", body.embedded_count + " / " + body.reused_count],
+      ["took_ms", body.took_ms],
+    ];
+    return rows.map(([key, value]) => key + ": " + value).join("\n");
+  }
+
+  async function uploadDocument() {
+    const status = $("#rag-upload-status");
+    const out = $("#rag-upload-result");
+    const input = $("#rag-file");
+    const file = input.files && input.files[0];
+    if (!file) {
+      status.textContent = "先选一个文件";
+      return;
+    }
+    const form = new FormData();
+    form.append("file", file);
+    const started = performance.now();
+    status.textContent = "上传并入库中…（大文件要等整份处理完）";
+    out.textContent = "";
+    try {
+      const res = await fetch("/v1/documents", { method: "POST", body: form });
+      const body = await res.json();
+      const ms = Math.round(performance.now() - started);
+      if (!res.ok) {
+        const err = body && body.error ? body.error : body;
+        status.textContent = "失败 " + res.status + " · " + (err.code || "error") + " · " + (err.message || "");
+        out.textContent = JSON.stringify(body, null, 2);
+        return;
+      }
+      status.textContent = (body.created ? "首次入库 201" : "已存在，跳过 200") + " · " + ms + "ms";
+      out.textContent = renderUploadResult(body);
+    } catch (err) {
+      status.textContent = "请求失败：" + err;
+    }
+  }
+
+  // 高亮只做字面量子串：按 indexOf 切段，逐段 esc 之后再拼 <mark>。
+  // 反过来（先 esc 整段再拼标签）会把用户输入里的 <mark> 之类原样渲染，等于给自己开 XSS。
+  function highlightHit(text, query) {
+    const needle = String(query || "").trim();
+    const source = String(text || "");
+    if (!needle) return esc(source);
+    const haystack = source.toLowerCase();
+    const lowered = needle.toLowerCase();
+    let html = "";
+    let from = 0;
+    let at = haystack.indexOf(lowered);
+    while (at !== -1) {
+      html += esc(source.slice(from, at)) + "<mark>" + esc(source.slice(at, at + needle.length)) + "</mark>";
+      from = at + needle.length;
+      at = haystack.indexOf(lowered, from);
+    }
+    return html + esc(source.slice(from));
+  }
+
+  function renderHits(body, query) {
+    const box = $("#rag-hits");
+    const hits = body.hits || [];
+    if (!hits.length) {
+      box.innerHTML = "<div class='empty'>没有命中：库里可能还没有向量（先上传一份文档）</div>";
+      return;
+    }
+    let html = "";
+    hits.forEach((hit, index) => {
+      const where = [hit.filename, "第 " + hit.page + " 页", hit.section || "（无章节）"].join(" · ");
+      html += "<div class='hit'>" +
+        "<div class='hit-head'><span class='rank'>#" + (index + 1) + "</span>" +
+        "<span>" + esc(where) + "</span>" +
+        "<span class='tag'>" + esc(hit.kind) + "</span>" +
+        "<span class='score'>score " + Number(hit.score).toFixed(3) +
+        " · distance " + Number(hit.distance).toFixed(4) + "</span></div>" +
+        "<div class='hit-text'>" + highlightHit(hit.content, query) + "</div>" +
+        "<div class='hit-head' style='margin-top:8px'><span>chunk_id " + hit.chunk_id +
+        "</span><span>document_id " + esc(hit.document_id) + "</span></div>" +
+        "</div>";
+    });
+    box.innerHTML = html;
+  }
+
+  async function searchChunks() {
+    const status = $("#rag-search-status");
+    const meta = $("#rag-search-meta");
+    const query = $("#rag-query").value.trim();
+    const topK = Number($("#rag-topk").value || 5);
+    if (!query) {
+      status.textContent = "查询不能为空";
+      return;
+    }
+    const params = new URLSearchParams({ q: query, top_k: String(topK) });
+    const started = performance.now();
+    status.textContent = "检索中…";
+    meta.textContent = "";
+    try {
+      const res = await fetch("/v1/search?" + params.toString());
+      const body = await res.json();
+      const ms = Math.round(performance.now() - started);
+      if (!res.ok) {
+        const err = body && body.error ? body.error : body;
+        status.textContent = "失败 " + res.status + " · " + (err.code || "error") + " · " + (err.message || "");
+        return;
+      }
+      renderHits(body, query);
+      status.textContent = "命中 " + body.hits.length + " 条 · 端到端 " + ms + "ms";
+      meta.textContent = "model=" + body.model + " · provider=" + body.provider +
+        " · dim=" + body.dim + " · server " + body.took_ms + "ms";
+    } catch (err) {
+      status.textContent = "请求失败：" + err;
+    }
+  }
+
   $("#refresh-ops").addEventListener("click", refreshOps);
+  $("#rag-upload").addEventListener("click", uploadDocument);
+  $("#rag-search").addEventListener("click", searchChunks);
+  $("#rag-query").addEventListener("keydown", (event) => {
+    if ((event.metaKey || event.ctrlKey) && event.key === "Enter") searchChunks();
+  });
+  $("#rag-clear-upload").addEventListener("click", () => {
+    $("#rag-upload-result").textContent = "";
+    $("#rag-upload-status").textContent = "";
+    $("#rag-hits").innerHTML = "";
+    $("#rag-search-status").textContent = "";
+    $("#rag-search-meta").textContent = "";
+  });
   checkHealth();
 </script>
 </body>

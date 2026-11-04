@@ -299,6 +299,22 @@ D1 冻结了参数（`chunk_size=400 token` / `chunk_overlap=60 token`），这�
 而重复上传是"我已经有了，给你 id"，客户端不需要改任何东西。用 200 + 布尔字段，
 前端只需要判断 `created` 一个字段，不用同时处理两种成功状态码。
 
+## D17 检索调试页：一个原生 HTML 页面，五个 tab（W4-D6 下半）
+
+| # | 决策 | 选择的理由 | 代价 |
+| --- | --- | --- | --- |
+| 1 | 页面仍是一个字符串常量（`src/lab/api/page.py`），不引入前端工具链 | 目标是"能被验证的后端"，不是 UI 产品；零构建 = CI 里没有 node 步骤 | 页面无法组件化，改一处要读 650+ 行 |
+| 2 | 检索区只暴露 `top_k`（1–20），不暴露 distance 阈值 | 阈值要按语料和 embedding 调，现在没有评测集，暴露阈值等于请人乱调 | 前端只能看排序，不能"过滤掉明显不相关的" |
+| 3 | 命中同时显示 `distance` 与 `score = 1 - distance` | distance 是原始量（余弦距离），score 更符合人对"相关性"的直觉 | 两个数容易让人误以为 score 是概率，所以页面写清公式 |
+| 4 | 高亮在**纯文本**上按 `indexOf` 切段，逐段 `esc` 后才拼 `<mark>` | 先整段转义再拼标签会和"把用户输入当 HTML"打架，先切段永远不会 | 只支持字面量子串，不做分词高亮 |
+| 5 | 上传同步返回，不做后台任务队列 | W4 契约里没有异步任务；同步才有确定的状态码（201/200/4xx） | 大文件要等整份处理完，长事务风险留给 W5 |
+| 6 | 页面断言写成 `tests/api/test_page_rag.py` 的字符串/集合检查 | 没有前端测试框架，但"契约漂移"能被测出来（见下） | 只能测"有没有"，测不了"好不好用" |
+
+**为什么 `accept` 列表要和 `SUPPORTED_SUFFIXES` 交叉测试**：页面里的
+`accept=".pdf,.docx,..."` 是手写的，后端 `SUPPORTED_SUFFIXES` 是从 `_PARSERS` 派生的。
+两边漂移的后果很具体：用户能选中一个必然返回 415 的文件。测试直接拿
+`set(SUPPORTED_SUFFIXES)` 和页面 `accept` 解析出来的集合比，改后端忘了改页面就会红。
+
 ## 待办清单（D1 收口已完成，2026-11-04 实测）
 
 - [x] `docker compose up -d postgres` + `alembic upgrade head` 跑通 —— `scripts/db_smoke.sh` 六步 PASS，往返 61ms
@@ -310,6 +326,22 @@ D1 冻结了参数（`chunk_size=400 token` / `chunk_overlap=60 token`），这�
 D2 阶段的解析器选型见 D10/D11。
 
 ---
+
+## W4 收口自查（2026-11-04）
+
+课程对 W4 的四条交付物，逐条对照实测（细节见 `docs/decisions-w4.md` 的 D1–D17 与 README 状态行）：
+
+| 交付物 | 实测 |
+| --- | --- |
+| 全链路可跑 | `POST /v1/documents`（201 新建 / 200 幂等）→ 解析 → 清洗 → 切片 → 向量化 → 入库；`GET /v1/search` 返回带溯源的 Top-K。`scripts/api_smoke.sh` 六步 + `scripts/page_smoke.sh` 全绿 |
+| 真实文档 ≥15 份 | **21 份**：PDF 11（arXiv 英文 5 + 央行货币政策报告 中文 6）/ Word 5 / PPT 5，合计 633 页、905,036 字符；来源与许可见 `_corpus/SOURCES.md`（仓库外） |
+| 元数据完整到页码 | `chunks.page` NOT NULL + `CHECK (page >= 1)`；`chunks.kind`（text/table/notes）由 `w4_0002` 落成 CHECK；`chunks.section` 存 heading_path，`meta` 里还有 `page_end` / `block_numbers` / `oversized` / `reasons` |
+| 检索调试界面 | `/` 第五个 tab：选文件 → 上传入库 → 输入查询 → Top-K 结果卡片（文件名 / 页码 / 章节 / kind / distance / score + 命中词高亮）；无外部依赖，离线可用 |
+
+**数字快照**：1587 个切片（21 份语料）、`text 1524 / notes 39 / table 24`、0 空向量、0 维度不符、全量入库幂等（第二次 0 新增 / 21 跳过）、HNSW `m=16 / ef_construction=64 / vector_cosine_ops`。
+测试数与覆盖率以 README 顶部状态行为准（每次合入都会变，写死会过期）。
+
+**W4 明确留给后面的事**（不是遗漏，是契约）：filtered HNSW 的过滤精度、中文 BM25 分词器（`pgvector/pgvector:pg16` 镜像没有 zhparser）、rerank、引用溯源成品、多轮对话、`/admin/*` 鉴权、并发压测 —— 全部在 W5/W6 或 M5 的清单上。
 
 ## 翻案记录
 

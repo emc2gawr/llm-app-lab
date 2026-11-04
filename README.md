@@ -1,8 +1,8 @@
 # llm-app-lab
 
-一个仓库走完 W1–W3：`llm-cli`（命令行）→ FastAPI 服务（HTTP）→ `llm-gateway`（统一网关：重试 / 熔断 / 并发闸门 / 成本账本 / Prometheus 指标 / SSE 加固）。
+一个仓库走完 W1–W4：`llm-cli`（命令行）→ FastAPI 服务（HTTP）→ `llm-gateway`（统一网关：重试 / 熔断 / 并发闸门 / 成本账本 / Prometheus 指标 / SSE 加固）→ RAG 数据侧（解析 → 清洗 → 切片 → 向量化 → 入库 → 检索）。
 
-**状态（W3 收口 = M1）**：127 个测试全绿 · 覆盖率 93.66% · CI 两个 job 绿（`.github/workflows/ci.yml`） · `docker compose up -d --build` 一键起 app + postgres(pgvector) + redis · 镜像 227.9 MiB（未压缩） · `/` 是四 tab 的 M1 演示页（对话 / 抽取 / 运行状态 / 验收对照）
+**状态（W4 收口 = P1-②）**：392 个测试全绿 · 覆盖率 93.26% · CI 三个 job 绿（`.github/workflows/ci.yml`：check / docker / alembic+pgvector roundtrip） · `docker compose up -d --build` 一键起 app + postgres(pgvector) + redis · 镜像 485.1 MiB（未压缩；`docker save | gzip -9` = 109.2 MiB） · 21 份真实文档（PDF 11 / Word 5 / PPT 5，633 页）→ 1587 个切片、0 空向量 · `/` 是五 tab 调试页（对话 / 抽取 / 运行状态 / M1 对照 / 检索调试）
 
 ## 快速开始
 
@@ -38,6 +38,21 @@ src/lab/
 │   ├── metrics.py         # 手写 Prometheus text 指标（W3-D2）
 │   ├── usage.py           # UsageLedger 成本账本（W3-D2）
 │   └── client.py          # LLMClient：provider + retry + fallback + 成本
+├── db/
+│   ├── base.py            # DeclarativeBase + 约束命名约定（迁移里可用可预测的名字）
+│   ├── models.py          # documents / chunks / conversations / usage_events
+│   └── session.py         # async engine + sessionmaker（expire_on_commit=False）
+├── rag/                   # W4 数据侧：解析 → 清洗 → 切片 → 向量化 → 入库 → 检索
+│   ├── types.py           # ParsedDocument / ParsedPage / TextBlock 统一中间结构
+│   ├── errors.py          # ParseError / EmbeddingError / DocumentTooLargeError 等
+│   ├── parsing/           # pdf(PyMuPDF) / docx / pptx / image(DashScope OCR) + 分发
+│   ├── cleaning/          # 去页眉页脚 / 合并硬换行 / 表格转 Markdown / 标题推断
+│   ├── structure.py       # heading_path 面包屑，供 chunks.section 用
+│   ├── chunking/          # 标题驱动切片 + 整句重叠 + 表格独立成块
+│   ├── embedding/         # Embedder 协议 + DashScope(text-embedding-v3) + hash 替身
+│   ├── indexing.py        # 文件级幂等入库（两层向量复用，只 flush 不 commit）
+│   ├── search.py          # pgvector 余弦检索（与 HNSW 的 vector_cosine_ops 对齐）
+│   └── upload.py          # 上传落盘（安全文件名 + 20MB 上限 + 内容哈希前缀）
 ├── providers/
 │   ├── base.py            # LLMRequest / LLMResponse / BaseProvider（2 个抽象方法）
 │   ├── openai_compat.py   # OpenAI 兼容协议
@@ -45,12 +60,15 @@ src/lab/
 │   ├── mock.py            # 不联网的测试用 provider
 │   └── registry.py        # parse_model("provider/model") + 注册表
 └── api/
-    ├── main.py            # create_app + 路由（/healthz、/v1/chat/completions、/v1/extract、/admin/usage、/admin/resilience、/）
+    ├── main.py            # create_app + 路由（/healthz、/v1/*、/admin/*、/）
+    ├── rag_routes.py      # POST /v1/documents + GET /v1/search（W4-D6，独立注册避免 main 膨胀）
+    ├── rag_schemas.py     # DocumentOut / SearchHitOut / SearchResponse
+    ├── rag_deps.py        # SessionDep / EmbedderDep / IndexerDep / SearcherDep（测试可替换）
     ├── schemas.py         # ChatCompletion / Extract 的 Pydantic 请求响应模型
     ├── deps.py            # get_client Depends 注入（测试可替换）
     ├── errors.py          # 统一错误体 + 全局异常处理器
     ├── middleware.py      # RequestIdMiddleware + AccessLogMiddleware + MetricsMiddleware
-    └── page.py            # 单页 M1 演示：对话 SSE / 结构化抽取 / 运行状态 / 验收对照
+    └── page.py            # 单页调试台：对话 SSE / 抽取 / 运行状态 / M1 验收 / 检索调试（W4）
 ```
 
 ## HTTP API（W2）
@@ -254,7 +272,7 @@ bash scripts/compose_smoke.sh        # 输出 COMPOSE SMOKE OK
 
 三个服务都带 healthcheck，`app` 用 `depends_on: condition: service_healthy` 等依赖就绪，不是只等端口开。
 
-### 镜像大小：实测 1603 MiB → 228 MiB
+### 镜像大小：实测 1603 MiB → 228 MiB（W4 后 485 MiB）
 
 同一份代码、同一台机器，四种写法实测（`docker image inspect -f '{{.Size}}'`）：
 
@@ -263,7 +281,8 @@ bash scripts/compose_smoke.sh        # 输出 COMPOSE SMOKE OK
 | `python:3.12` 全量 + 单阶段 + `pip install` | **1603.4 MiB** | 最朴素的写法，构建工具链全留在镜像里 |
 | `python:3.12-slim` + 单阶段 + `pip install` | 244.8 MiB | 换了 slim 基础镜像 |
 | `python:3.12-slim` + **没有** `.dockerignore` | 441.3 MiB | `.venv`(138M) / `.git` / 测试 / 缓存全被拷进镜像，**且 `.env` 一起进去了** |
-| `python:3.12-slim` + 多阶段 + uv + 非 root（本仓库） | **227.9 MiB** | 最终形态：7 层，其中 `.venv` 一层 48.1 MB，基础镜像本身 169.1 MiB |
+| `python:3.12-slim` + 多阶段 + uv + 非 root（W3 收口） | 227.9 MiB | 7 层，其中 `.venv` 一层 48.1 MB，基础镜像本身 169.1 MiB |
+| 同上 + **W4 RAG 依赖**（本仓库当前） | **485.1 MiB** | 净增 257.2 MiB：PyMuPDF 64 / psycopg libpq 51 / SQLAlchemy 28 / lxml 12 / Pillow 7 MB 等 |
 
 降幅 **85.8%**（少了 1375.5 MiB）。两个结论值得单独记：
 
@@ -281,7 +300,7 @@ bash scripts/compose_smoke.sh        # 输出 COMPOSE SMOKE OK
 
 ## 演示
 
-`GET /` 是一个不用构建、不用前端框架的原生单页（`src/lab/api/page.py`，637 行）。四个 tab 逐个对应 M1 的验收点，页面上每个数字都来自真实请求——不是设计稿，也不是 mock。
+`GET /` 是一个不用构建、不用前端框架的原生单页（`src/lab/api/page.py`，852 行）。前四个 tab 逐个对应 M1 的验收点，第五个是 W4 的检索调试台；页面上每个数字都来自真实请求——不是设计稿，也不是 mock。
 
 ### ① 对话（SSE 打字机）
 
@@ -312,35 +331,42 @@ curl -N --noproxy '*' http://127.0.0.1:8000/v1/chat/completions \
   -d '{"messages":[{"role":"user","content":"用一句话介绍你自己"}],"stream":true}'
 ```
 
+### ⑤ 检索调试（W4）
+
+![检索调试](docs/screenshots/demo-rag.png)
+
+左卡上传一份文档（`POST /v1/documents`，新建返回 201、内容重复返回 200 且 `created=false`），右卡输入 query 调 `GET /v1/search`：每条命中显示文件名 / 第几页 / 章节 / `kind` / `score` 与 `distance`，并把命中的词高亮。页码与章节直接来自 `chunks.page` 和 `chunks.section`——这两个字段是 DB 约束，不是提示词。
+
 ## 测试与质量门禁
 
 ```bash
-uv run pytest -q                 # 127 个测试（unit 75 / api 32 / integration 20）
+uv run pytest                    # 392 个测试（unit 307 / api 65 / integration 20）
 uv run pytest --cov -q           # 带覆盖率；低于 60% 直接失败
 bash scripts/check.sh            # ruff check + ruff format --check + mypy + pytest --cov（= CI 的 check job）
 bash scripts/smoke_w3.sh         # 真实调用 DeepSeek 的全链路冒烟（不打桩）
 ```
 
-- 覆盖率当前 **93.66%**（`src/lab` 1215 语句 / 77 未覆盖），门禁 `fail_under=60`。60 是防倒退的棘轮，不是质量刻度：定 90% 会逼出大量只调一行 getter 的假测试。
+- 覆盖率当前 **93.26%**（`src/lab` 2865 语句 / 193 未覆盖），门禁 `fail_under=60`。60 是防倒退的棘轮，不是质量刻度：定 90% 会逼出大量只调一行 getter 的假测试。
 - 测试按层分目录：`tests/unit`（不碰 HTTP）、`tests/api`（TestClient）、`tests/integration`（真实 httpx 传输层 + respx）。
-- 单层调试用 `uv run pytest tests/unit --no-cov`，否则 74 个测试会按整仓门槛判定而误红。
+- 单层调试用 `uv run pytest tests/unit --no-cov`，否则 307 个测试会按整仓门槛判定而误红。
 - HTTP 语义（超时映射、429/5xx 重试次数、SSE `[DONE]`、坏 JSON 修复）由 `tests/integration/test_http_semantics.py` 用 respx 覆盖，断言的是**真正发出去的请求体**，不是 mock 收到了什么。
 
-### CI 流水线（W3-D5）
+### CI 流水线（W3-D5 / W4-D6）
 
-`.github/workflows/ci.yml`，两个 job：
+`.github/workflows/ci.yml`，三个 job：
 
 | job | 步骤 | 失败意味着 |
 |---|---|---|
 | `check` | `uv sync --frozen` → ruff check → ruff format --check → mypy → pytest --cov | 代码不合规 / 类型错 / 测试红 / 覆盖率跌破 60% |
 | `docker` | `docker build -t llm-gateway:ci .` + 打印镜像字节数（`needs: check`） | 干净机器上构建不出来（漏文件、`.dockerignore` 挡错东西） |
+| `alembic + pgvector roundtrip` | 起 `pgvector/pgvector:pg16` service → `alembic upgrade head` → `scripts/db_smoke.sh`（`needs: check`） | 迁移写坏 / HNSW 建不出来 / 表结构与模型不一致 |
 
 三个刻意的选择：
 
 - **`uv sync --frozen`**：lockfile 与 `pyproject.toml` 不一致时 CI 直接失败，绝不在流水线里偷偷解析新版本。
 - **CI 不跑真实冒烟**：`scripts/smoke_w3.sh` 需要真实 `LLM_API_KEY`。放进 Actions 等于把密钥交给仓库设置，W3 的选择是「真实冒烟只在本机」——代价是 CI 覆盖不到真实上游链路，这个缺口写在 `docs/progress.md` 的「有意未做」里。
 - **`scripts/check.sh` 与 CI 的 `check` job 跑同一套命令**：本地绿了 CI 就绿，避免「本地过 CI 挂」。
-- **镜像大小的两种口径**：CI 日志打印 **54.2 MiB**，本机 `docker image inspect` 给 **227.9 MiB**。runner 用 containerd image store，`.Size` 报压缩后；本机 overlayfs 报未压缩。本机 `docker save | gzip` = 56.4 MB，与 CI 的 56.8 MB 对得上（差 0.7%）。同一个镜像，报数字时必须说清口径。
+- **镜像大小的两种口径**：W4 之后本机 `docker image inspect` 给 **485.1 MiB**（未压缩），`docker save | gzip -9` 给 **109.2 MiB**（压缩）。CI runner 用 containerd image store，`.Size` 报的是压缩后大小，所以日志里会明显小于本机数字——同一个镜像，报数字时必须说清口径。W4 增量主要是 PDF/Office 解析与数据库客户端：PyMuPDF 64 MB、psycopg 自带 libpq/OpenSSL 51 MB、SQLAlchemy 28 MB、lxml 12 MB。
 
 ### pre-commit
 
@@ -358,15 +384,19 @@ bash scripts/smoke_w3.sh         # 真实调用 DeepSeek 的全链路冒烟（�
 |---|---|
 | [`docs/progress.md`](docs/progress.md) | 逐日进度、每天的关键数字、取舍与「有意未做」清单、每周复盘 |
 | [`docs/litellm-对照.md`](docs/litellm-对照.md) | 与 LiteLLM 的 13 条设计对照，每条都带 `文件:行号`（有脚本核验过） |
+| [`docs/decisions-w4.md`](docs/decisions-w4.md) | W4 的 D1–D17 决策冻结：每条都写清取舍与代价，附翻案记录 |
 
 博客（复盘长文）：W1《从 hello.py 到 llm-cli》、W2《从 CLI 到 HTTP：如何用 FastAPI 包住一个 LLM 内核》、W3《LLM 服务的成本核算与降级设计》。
 
 ## 常用命令
 
 ```bash
-uv run pytest -q          # 127 个测试
-uv run pytest --cov -q    # 带覆盖率（门禁 60%）
-bash scripts/check.sh     # ruff + mypy + pytest --cov 一条命令
+uv run pytest             # 392 个测试
+uv run pytest --cov       # 带覆盖率（门禁 60%）
+bash scripts/check.sh     # ruff + format + mypy + pytest --cov 一条命令
+bash scripts/db_smoke.sh  # 迁移 + 表结构 + HNSW + 余弦 + 级联
+bash scripts/api_smoke.sh # 上传 → 检索 端到端（离线 hash embedder）
+bash scripts/page_smoke.sh # 调试页结构 + 两个端点
 uv run ruff check .       # 代码检查
 uv run mypy src tests     # 类型检查
 ```
@@ -378,4 +408,5 @@ uv run mypy src tests     # 类型检查
 | W0 | 环境 + 骨架 + 首次调用 | 完成 |
 | W1 | 类型注解 / asyncio / 日志配置异常 / ruff+mypy+pytest / llm-cli | 完成 |
 | W2 | FastAPI + SSE + 结构化输出 | 完成（D1–D5；D6 复盘见 `docs/progress.md`） |
-| W3 | 重试熔断降级 + token 成本 + Docker + CI | **完成（D1–D6）→ M1 达成** |
+| W3 | 重试熔断降级 + token 成本 + Docker + CI | 完成（D1–D6）→ M1 达成 |
+| W4 | RAG 数据侧：pgvector / 解析 / 清洗 / 切片 / embedding / 检索接口 / 调试页 | **完成（D1–D6）→ P1-② 达成** |
