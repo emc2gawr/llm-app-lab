@@ -255,3 +255,37 @@ class UsageEvent(Base):
         Index("ix_usage_events_created_at", "created_at"),
         Index("ix_usage_events_model", "model"),
     )
+
+
+#: `chunk_terms.term` 的列宽上限。必须与 `lab.rag.lexical.tokenizer.MAX_TOKEN_LEN` 一致：
+#: 两边不一致时，超长词条会被数据库拒掉或截断，而查询侧仍按长词匹配，召回静默变差。
+MAX_TERM_LEN = 40
+
+
+class ChunkTerm(Base):
+    """关键词索引：`(chunk_id, term) -> tf`。W5 的 BM25 地基。
+
+    它不存向量、不存原文，只存"哪个切片里某个词出现了几次"。BM25 需要三样东西：
+    `tf`（这张表）、`df`（`group by term` 聚出来）、文档长度（`chunks.token_count`）。
+
+    分词口径必须和 `lab.rag.lexical.tokenizer.tokenize()` 完全一致。两边不一致时
+    查询词与索引词对不上，召回率直接为零，而且**不会报错**——这是检索系统里最隐蔽的坏。
+    """
+
+    __tablename__ = "chunk_terms"
+
+    #: 级联删除挂在 chunks 上：删文档 → 删切片 → 删词频，一路 CASCADE。
+    chunk_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("chunks.id", ondelete="CASCADE"), primary_key=True
+    )
+    #: 词条。CJK 是 bigram（最长 2 个字符），拉丁词按字母数字切，统一上限 MAX_TERM_LEN。
+    term: Mapped[str] = mapped_column(String(MAX_TERM_LEN), primary_key=True)
+    #: 该词条在这个切片里的出现次数。BM25 里 tf 越大分越高，但被 k1 压出饱和。
+    tf: Mapped[int] = mapped_column(Integer, nullable=False)
+
+    __table_args__ = (
+        # 查询永远是 `term IN (...)` 再聚合，所以要 (term) 上的索引；
+        # 按文档清理与级联删除走主键前缀 (chunk_id, ...)。
+        Index("ix_chunk_terms_term", "term"),
+        CheckConstraint("tf > 0", name="tf_positive"),
+    )

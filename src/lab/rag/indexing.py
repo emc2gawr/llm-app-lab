@@ -37,6 +37,7 @@ from lab.rag.embedding.base import Embedder
 from lab.rag.embedding.cache import EmbeddingCache, MemoryEmbeddingCache
 from lab.rag.embedding.dashscope import make_embedder
 from lab.rag.errors import EmptyTextLayerError
+from lab.rag.lexical.index import store_terms
 from lab.rag.parsing import parse_document
 
 
@@ -193,24 +194,27 @@ async def index_document(
     # flush 拿到 document.id（PgUUID 的 server_default 在 INSERT 之后才生成）。
     await session.flush()
 
-    session.add_all(
-        [
-            Chunk(
-                doc_id=document.id,
-                chunk_index=draft.chunk_index,
-                page=draft.page,
-                kind=draft.kind,
-                section=draft.section,
-                content=draft.content,
-                token_count=draft.token_count,
-                content_hash=draft.content_hash,
-                embedding=list(known[draft.content_hash]),
-                meta=draft.to_meta(),
-            )
-            for draft in drafts
-        ]
-    )
+    chunk_rows = [
+        Chunk(
+            doc_id=document.id,
+            chunk_index=draft.chunk_index,
+            page=draft.page,
+            kind=draft.kind,
+            section=draft.section,
+            content=draft.content,
+            token_count=draft.token_count,
+            content_hash=draft.content_hash,
+            embedding=list(known[draft.content_hash]),
+            meta=draft.to_meta(),
+        )
+        for draft in drafts
+    ]
+    session.add_all(chunk_rows)
     await session.flush()
+
+    # 关键词索引（W5-M1）：切片主键要 flush 之后才拿得到，所以词频只能写在这里。
+    # 与向量同一事务——要么都写进去，要么一起回滚，不会留下"有向量没词频"的半成品。
+    await store_terms(session, [(chunk.id, chunk.content) for chunk in chunk_rows])
 
     return IndexStats(
         path=str(source),

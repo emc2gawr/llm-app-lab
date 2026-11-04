@@ -30,6 +30,7 @@ EXPECTED_TABLES = {
     "alembic_version",
     "documents",
     "chunks",
+    "chunk_terms",
     "conversations",
     "usage_events",
 }

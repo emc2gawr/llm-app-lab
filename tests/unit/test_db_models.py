@@ -54,11 +54,12 @@ def _check_constraint(table: sa.Table, name_suffix: str) -> sa.CheckConstraint:
 # ---------------------------------------------------------------------------
 
 
-def test_four_tables_are_registered() -> None:
+def test_five_tables_are_registered() -> None:
     # 少一张就说明 models.py 漏了类，或者没被 alembic/env.py import 到。
     assert set(Base.metadata.tables) == {
         "documents",
         "chunks",
+        "chunk_terms",
         "conversations",
         "usage_events",
     }
