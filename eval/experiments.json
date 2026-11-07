@@ -1,0 +1,897 @@
+{
+  "dataset": "eval/dataset.jsonl",
+  "cases": 120,
+  "top_k": 5,
+  "depth": 10,
+  "pool": 20,
+  "ks": [
+    1,
+    5,
+    10
+  ],
+  "elapsed_s": 521.2,
+  "restored_index": "21 份文档 / 1587 切片 / 400/60",
+  "index_seconds": {
+    "400": 0.0,
+    "300": 111.1219723840004,
+    "800": 81.22690762799903
+  },
+  "runs": [
+    {
+      "chunk_size": 400,
+      "chunk_overlap": 60,
+      "chunks": 1587,
+      "spec": "vector",
+      "mode": "vector",
+      "rerank": false,
+      "latency_ms": 2.05,
+      "context_chars": 3134.4,
+      "rerank_tokens": 0,
+      "embed_calls": 12,
+      "metrics": {
+        "1": {
+          "n": 95,
+          "hit": 0.4632,
+          "recall": 0.4725
+        },
+        "5": {
+          "n": 95,
+          "hit": 0.8316,
+          "recall": 0.8315
+        },
+        "10": {
+          "n": 95,
+          "hit": 0.9158,
+          "recall": 0.9117
+        }
+      },
+      "per_type": {
+        "factual": {
+          "1": {
+            "n": 40,
+            "recall": 0.5196
+          },
+          "5": {
+            "n": 40,
+            "recall": 0.8933
+          },
+          "10": {
+            "n": 40,
+            "recall": 0.9829
+          }
+        },
+        "multi_hop": {
+          "1": {
+            "n": 30,
+            "recall": 0.3366
+          },
+          "5": {
+            "n": 30,
+            "recall": 0.6422
+          },
+          "10": {
+            "n": 30,
+            "recall": 0.7766
+          }
+        },
+        "table": {
+          "1": {
+            "n": 25,
+            "recall": 0.56
+          },
+          "5": {
+            "n": 25,
+            "recall": 0.96
+          },
+          "10": {
+            "n": 25,
+            "recall": 0.96
+          }
+        }
+      }
+    },
+    {
+      "chunk_size": 400,
+      "chunk_overlap": 60,
+      "chunks": 1587,
+      "spec": "vector+rerank",
+      "mode": "vector",
+      "rerank": true,
+      "latency_ms": 282.37,
+      "context_chars": 2579.1,
+      "rerank_tokens": 718663,
+      "embed_calls": 12,
+      "metrics": {
+        "1": {
+          "n": 95,
+          "hit": 0.6947,
+          "recall": 0.7003
+        },
+        "5": {
+          "n": 95,
+          "hit": 0.9263,
+          "recall": 0.9338
+        },
+        "10": {
+          "n": 95,
+          "hit": 0.9579,
+          "recall": 0.9602
+        }
+      },
+      "per_type": {
+        "factual": {
+          "1": {
+            "n": 40,
+            "recall": 0.7016
+          },
+          "5": {
+            "n": 40,
+            "recall": 0.975
+          },
+          "10": {
+            "n": 40,
+            "recall": 1.0
+          }
+        },
+        "multi_hop": {
+          "1": {
+            "n": 30,
+            "recall": 0.5442
+          },
+          "5": {
+            "n": 30,
+            "recall": 0.8569
+          },
+          "10": {
+            "n": 30,
+            "recall": 0.9074
+          }
+        },
+        "table": {
+          "1": {
+            "n": 25,
+            "recall": 0.8857
+          },
+          "5": {
+            "n": 25,
+            "recall": 0.96
+          },
+          "10": {
+            "n": 25,
+            "recall": 0.96
+          }
+        }
+      }
+    },
+    {
+      "chunk_size": 400,
+      "chunk_overlap": 60,
+      "chunks": 1587,
+      "spec": "hybrid",
+      "mode": "hybrid",
+      "rerank": false,
+      "latency_ms": 14.26,
+      "context_chars": 2744.9,
+      "rerank_tokens": 0,
+      "embed_calls": 12,
+      "metrics": {
+        "1": {
+          "n": 95,
+          "hit": 0.4211,
+          "recall": 0.4287
+        },
+        "5": {
+          "n": 95,
+          "hit": 0.7895,
+          "recall": 0.7876
+        },
+        "10": {
+          "n": 95,
+          "hit": 0.9368,
+          "recall": 0.93
+        }
+      },
+      "per_type": {
+        "factual": {
+          "1": {
+            "n": 40,
+            "recall": 0.4711
+          },
+          "5": {
+            "n": 40,
+            "recall": 0.8329
+          },
+          "10": {
+            "n": 40,
+            "recall": 0.9387
+          }
+        },
+        "multi_hop": {
+          "1": {
+            "n": 30,
+            "recall": 0.3294
+          },
+          "5": {
+            "n": 30,
+            "recall": 0.7501
+          },
+          "10": {
+            "n": 30,
+            "recall": 0.8933
+          }
+        },
+        "table": {
+          "1": {
+            "n": 25,
+            "recall": 0.48
+          },
+          "5": {
+            "n": 25,
+            "recall": 0.76
+          },
+          "10": {
+            "n": 25,
+            "recall": 0.96
+          }
+        }
+      }
+    },
+    {
+      "chunk_size": 400,
+      "chunk_overlap": 60,
+      "chunks": 1587,
+      "spec": "hybrid+rerank",
+      "mode": "hybrid",
+      "rerank": true,
+      "latency_ms": 288.57,
+      "context_chars": 2739.3,
+      "rerank_tokens": 706553,
+      "embed_calls": 12,
+      "metrics": {
+        "1": {
+          "n": 95,
+          "hit": 0.7053,
+          "recall": 0.7147
+        },
+        "5": {
+          "n": 95,
+          "hit": 0.9263,
+          "recall": 0.9384
+        },
+        "10": {
+          "n": 95,
+          "hit": 0.9579,
+          "recall": 0.9601
+        }
+      },
+      "per_type": {
+        "factual": {
+          "1": {
+            "n": 40,
+            "recall": 0.7039
+          },
+          "5": {
+            "n": 40,
+            "recall": 0.9579
+          },
+          "10": {
+            "n": 40,
+            "recall": 0.9829
+          }
+        },
+        "multi_hop": {
+          "1": {
+            "n": 30,
+            "recall": 0.5868
+          },
+          "5": {
+            "n": 30,
+            "recall": 0.8945
+          },
+          "10": {
+            "n": 30,
+            "recall": 0.9299
+          }
+        },
+        "table": {
+          "1": {
+            "n": 25,
+            "recall": 0.8857
+          },
+          "5": {
+            "n": 25,
+            "recall": 0.96
+          },
+          "10": {
+            "n": 25,
+            "recall": 0.96
+          }
+        }
+      }
+    },
+    {
+      "chunk_size": 300,
+      "chunk_overlap": 45,
+      "chunks": 1872,
+      "spec": "vector",
+      "mode": "vector",
+      "rerank": false,
+      "latency_ms": 5.58,
+      "context_chars": 2630.2,
+      "rerank_tokens": 0,
+      "embed_calls": 12,
+      "metrics": {
+        "1": {
+          "n": 95,
+          "hit": 0.4105,
+          "recall": 0.3944
+        },
+        "5": {
+          "n": 95,
+          "hit": 0.7474,
+          "recall": 0.7415
+        },
+        "10": {
+          "n": 95,
+          "hit": 0.8632,
+          "recall": 0.8445
+        }
+      },
+      "per_type": {
+        "factual": {
+          "1": {
+            "n": 40,
+            "recall": 0.4097
+          },
+          "5": {
+            "n": 40,
+            "recall": 0.7504
+          },
+          "10": {
+            "n": 40,
+            "recall": 0.8654
+          }
+        },
+        "multi_hop": {
+          "1": {
+            "n": 30,
+            "recall": 0.3026
+          },
+          "5": {
+            "n": 30,
+            "recall": 0.581
+          },
+          "10": {
+            "n": 30,
+            "recall": 0.7202
+          }
+        },
+        "table": {
+          "1": {
+            "n": 25,
+            "recall": 0.48
+          },
+          "5": {
+            "n": 25,
+            "recall": 0.92
+          },
+          "10": {
+            "n": 25,
+            "recall": 0.96
+          }
+        }
+      }
+    },
+    {
+      "chunk_size": 300,
+      "chunk_overlap": 45,
+      "chunks": 1872,
+      "spec": "vector+rerank",
+      "mode": "vector",
+      "rerank": true,
+      "latency_ms": 276.69,
+      "context_chars": 2340.7,
+      "rerank_tokens": 612801,
+      "embed_calls": 12,
+      "metrics": {
+        "1": {
+          "n": 95,
+          "hit": 0.6316,
+          "recall": 0.6381
+        },
+        "5": {
+          "n": 95,
+          "hit": 0.8842,
+          "recall": 0.8524
+        },
+        "10": {
+          "n": 95,
+          "hit": 0.9158,
+          "recall": 0.8833
+        }
+      },
+      "per_type": {
+        "factual": {
+          "1": {
+            "n": 40,
+            "recall": 0.6253
+          },
+          "5": {
+            "n": 40,
+            "recall": 0.8541
+          },
+          "10": {
+            "n": 40,
+            "recall": 0.9058
+          }
+        },
+        "multi_hop": {
+          "1": {
+            "n": 30,
+            "recall": 0.449
+          },
+          "5": {
+            "n": 30,
+            "recall": 0.7605
+          },
+          "10": {
+            "n": 30,
+            "recall": 0.7892
+          }
+        },
+        "table": {
+          "1": {
+            "n": 25,
+            "recall": 0.8857
+          },
+          "5": {
+            "n": 25,
+            "recall": 0.96
+          },
+          "10": {
+            "n": 25,
+            "recall": 0.96
+          }
+        }
+      }
+    },
+    {
+      "chunk_size": 300,
+      "chunk_overlap": 45,
+      "chunks": 1872,
+      "spec": "hybrid",
+      "mode": "hybrid",
+      "rerank": false,
+      "latency_ms": 15.88,
+      "context_chars": 2353.4,
+      "rerank_tokens": 0,
+      "embed_calls": 12,
+      "metrics": {
+        "1": {
+          "n": 95,
+          "hit": 0.3684,
+          "recall": 0.3654
+        },
+        "5": {
+          "n": 95,
+          "hit": 0.7368,
+          "recall": 0.7191
+        },
+        "10": {
+          "n": 95,
+          "hit": 0.8526,
+          "recall": 0.8317
+        }
+      },
+      "per_type": {
+        "factual": {
+          "1": {
+            "n": 40,
+            "recall": 0.3983
+          },
+          "5": {
+            "n": 40,
+            "recall": 0.7218
+          },
+          "10": {
+            "n": 40,
+            "recall": 0.8105
+          }
+        },
+        "multi_hop": {
+          "1": {
+            "n": 30,
+            "recall": 0.2929
+          },
+          "5": {
+            "n": 30,
+            "recall": 0.6481
+          },
+          "10": {
+            "n": 30,
+            "recall": 0.7864
+          }
+        },
+        "table": {
+          "1": {
+            "n": 25,
+            "recall": 0.4
+          },
+          "5": {
+            "n": 25,
+            "recall": 0.8
+          },
+          "10": {
+            "n": 25,
+            "recall": 0.92
+          }
+        }
+      }
+    },
+    {
+      "chunk_size": 300,
+      "chunk_overlap": 45,
+      "chunks": 1872,
+      "spec": "hybrid+rerank",
+      "mode": "hybrid",
+      "rerank": true,
+      "latency_ms": 284.43,
+      "context_chars": 2388.8,
+      "rerank_tokens": 596474,
+      "embed_calls": 12,
+      "metrics": {
+        "1": {
+          "n": 95,
+          "hit": 0.6316,
+          "recall": 0.6462
+        },
+        "5": {
+          "n": 95,
+          "hit": 0.8842,
+          "recall": 0.862
+        },
+        "10": {
+          "n": 95,
+          "hit": 0.9263,
+          "recall": 0.8882
+        }
+      },
+      "per_type": {
+        "factual": {
+          "1": {
+            "n": 40,
+            "recall": 0.6253
+          },
+          "5": {
+            "n": 40,
+            "recall": 0.8506
+          },
+          "10": {
+            "n": 40,
+            "recall": 0.8889
+          }
+        },
+        "multi_hop": {
+          "1": {
+            "n": 30,
+            "recall": 0.4745
+          },
+          "5": {
+            "n": 30,
+            "recall": 0.7955
+          },
+          "10": {
+            "n": 30,
+            "recall": 0.8275
+          }
+        },
+        "table": {
+          "1": {
+            "n": 25,
+            "recall": 0.8857
+          },
+          "5": {
+            "n": 25,
+            "recall": 0.96
+          },
+          "10": {
+            "n": 25,
+            "recall": 0.96
+          }
+        }
+      }
+    },
+    {
+      "chunk_size": 800,
+      "chunk_overlap": 120,
+      "chunks": 1187,
+      "spec": "vector",
+      "mode": "vector",
+      "rerank": false,
+      "latency_ms": 4.38,
+      "context_chars": 4556.6,
+      "rerank_tokens": 0,
+      "embed_calls": 12,
+      "metrics": {
+        "1": {
+          "n": 95,
+          "hit": 0.4316,
+          "recall": 0.442
+        },
+        "5": {
+          "n": 95,
+          "hit": 0.8316,
+          "recall": 0.8389
+        },
+        "10": {
+          "n": 95,
+          "hit": 0.9158,
+          "recall": 0.9168
+        }
+      },
+      "per_type": {
+        "factual": {
+          "1": {
+            "n": 40,
+            "recall": 0.4869
+          },
+          "5": {
+            "n": 40,
+            "recall": 0.9113
+          },
+          "10": {
+            "n": 40,
+            "recall": 0.9859
+          }
+        },
+        "multi_hop": {
+          "1": {
+            "n": 30,
+            "recall": 0.2838
+          },
+          "5": {
+            "n": 30,
+            "recall": 0.6416
+          },
+          "10": {
+            "n": 30,
+            "recall": 0.7887
+          }
+        },
+        "table": {
+          "1": {
+            "n": 25,
+            "recall": 0.56
+          },
+          "5": {
+            "n": 25,
+            "recall": 0.96
+          },
+          "10": {
+            "n": 25,
+            "recall": 0.96
+          }
+        }
+      }
+    },
+    {
+      "chunk_size": 800,
+      "chunk_overlap": 120,
+      "chunks": 1187,
+      "spec": "vector+rerank",
+      "mode": "vector",
+      "rerank": true,
+      "latency_ms": 296.1,
+      "context_chars": 3452.8,
+      "rerank_tokens": 1012766,
+      "embed_calls": 12,
+      "metrics": {
+        "1": {
+          "n": 95,
+          "hit": 0.7579,
+          "recall": 0.7609
+        },
+        "5": {
+          "n": 95,
+          "hit": 0.9368,
+          "recall": 0.9421
+        },
+        "10": {
+          "n": 95,
+          "hit": 0.9579,
+          "recall": 0.9538
+        }
+      },
+      "per_type": {
+        "factual": {
+          "1": {
+            "n": 40,
+            "recall": 0.7865
+          },
+          "5": {
+            "n": 40,
+            "recall": 1.0
+          },
+          "10": {
+            "n": 40,
+            "recall": 1.0
+          }
+        },
+        "multi_hop": {
+          "1": {
+            "n": 30,
+            "recall": 0.5893
+          },
+          "5": {
+            "n": 30,
+            "recall": 0.85
+          },
+          "10": {
+            "n": 30,
+            "recall": 0.8869
+          }
+        },
+        "table": {
+          "1": {
+            "n": 25,
+            "recall": 0.9257
+          },
+          "5": {
+            "n": 25,
+            "recall": 0.96
+          },
+          "10": {
+            "n": 25,
+            "recall": 0.96
+          }
+        }
+      }
+    },
+    {
+      "chunk_size": 800,
+      "chunk_overlap": 120,
+      "chunks": 1187,
+      "spec": "hybrid",
+      "mode": "hybrid",
+      "rerank": false,
+      "latency_ms": 12.56,
+      "context_chars": 4231.0,
+      "rerank_tokens": 0,
+      "embed_calls": 12,
+      "metrics": {
+        "1": {
+          "n": 95,
+          "hit": 0.4211,
+          "recall": 0.4383
+        },
+        "5": {
+          "n": 95,
+          "hit": 0.7474,
+          "recall": 0.7624
+        },
+        "10": {
+          "n": 95,
+          "hit": 0.9053,
+          "recall": 0.9059
+        }
+      },
+      "per_type": {
+        "factual": {
+          "1": {
+            "n": 40,
+            "recall": 0.4971
+          },
+          "5": {
+            "n": 40,
+            "recall": 0.8031
+          },
+          "10": {
+            "n": 40,
+            "recall": 0.9329
+          }
+        },
+        "multi_hop": {
+          "1": {
+            "n": 30,
+            "recall": 0.2916
+          },
+          "5": {
+            "n": 30,
+            "recall": 0.6769
+          },
+          "10": {
+            "n": 30,
+            "recall": 0.8248
+          }
+        },
+        "table": {
+          "1": {
+            "n": 25,
+            "recall": 0.52
+          },
+          "5": {
+            "n": 25,
+            "recall": 0.8
+          },
+          "10": {
+            "n": 25,
+            "recall": 0.96
+          }
+        }
+      }
+    },
+    {
+      "chunk_size": 800,
+      "chunk_overlap": 120,
+      "chunks": 1187,
+      "spec": "hybrid+rerank",
+      "mode": "hybrid",
+      "rerank": true,
+      "latency_ms": 306.11,
+      "context_chars": 3807.3,
+      "rerank_tokens": 1029180,
+      "embed_calls": 12,
+      "metrics": {
+        "1": {
+          "n": 95,
+          "hit": 0.7579,
+          "recall": 0.7658
+        },
+        "5": {
+          "n": 95,
+          "hit": 0.9263,
+          "recall": 0.9348
+        },
+        "10": {
+          "n": 95,
+          "hit": 0.9474,
+          "recall": 0.9516
+        }
+      },
+      "per_type": {
+        "factual": {
+          "1": {
+            "n": 40,
+            "recall": 0.7865
+          },
+          "5": {
+            "n": 40,
+            "recall": 1.0
+          },
+          "10": {
+            "n": 40,
+            "recall": 1.0
+          }
+        },
+        "multi_hop": {
+          "1": {
+            "n": 30,
+            "recall": 0.6049
+          },
+          "5": {
+            "n": 30,
+            "recall": 0.8269
+          },
+          "10": {
+            "n": 30,
+            "recall": 0.88
+          }
+        },
+        "table": {
+          "1": {
+            "n": 25,
+            "recall": 0.9257
+          },
+          "5": {
+            "n": 25,
+            "recall": 0.96
+          },
+          "10": {
+            "n": 25,
+            "recall": 0.96
+          }
+        }
+      }
+    }
+  ]
+}
