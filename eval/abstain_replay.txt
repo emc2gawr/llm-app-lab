@@ -1,0 +1,61 @@
+总题数 120
+
+口径                               判对       准确率         漏拒(该拒没拒)         误拒(能答却拒)
+-------------------------------------------------------------------------------
+A. distance 阈值（现状）           99    0.8250             21              0
+B. + 零引用                    111    0.9250              8              1
+C. + 正文自陈无依据                115    0.9583              1              4
+
+## 逐条：口径 A 判错、口径 C 判对的题
+  n-004    type=no_answer  gold=0 abstained=False uncited=True no_evi=True
+           答案：知识库里没有找到足够依据
+  n-005    type=no_answer  gold=0 abstained=False uncited=True no_evi=True
+           答案：知识库里没有找到足够依据。
+  n-006    type=no_answer  gold=0 abstained=False uncited=True no_evi=True
+           答案：知识库里没有找到足够依据
+  n-008    type=no_answer  gold=0 abstained=False uncited=False no_evi=True
+           答案：知识库里没有找到足够依据。资料仅包含历史指数点位、成交量与筹资额数据 [1][2][3][4][5]，未提供任何对次日大盘涨跌的预测信息。
+  n-009    type=no_answer  gold=0 abstained=False uncited=False no_evi=True
+           答案：知识库里没有找到足够依据。资料仅显示：2026年一季度美联储维持利率不变，点阵图显示多数委员预计年内可能仅有1次25个基点降息[4]，未提供2026年全年实际降息次数与幅度。
+  n-010    type=no_answer  gold=0 abstained=False uncited=False no_evi=True
+           答案：资料仅提到2026年5月欧元区HICP同比上涨3.2%、6月回落至2.8%[1]，未给出上半年整体同比涨幅，知识库里没有找到足够依据。
+  n-011    type=no_answer  gold=0 abstained=False uncited=True no_evi=True
+           答案：知识库里没有找到足够依据
+  n-012    type=no_answer  gold=0 abstained=False uncited=False no_evi=True
+           答案：知识库里没有找到足够依据。 资料仅提到2025年5月15日降准0.5个百分点[1]，以及2024年2月5日降准后加权平均存款准备金率为7.0%[2]，未给出当前存款准备金率的具体数值，也未提及下一次下调的时间。
+  n-013    type=no_answer  gold=0 abstained=False uncited=True no_evi=True
+           答案：知识库里没有找到足够依据。
+  n-014    type=no_answer  gold=0 abstained=False uncited=True no_evi=True
+           答案：知识库里没有找到足够依据
+  n-015    type=no_answer  gold=0 abstained=False uncited=True no_evi=True
+           答案：知识库里没有找到足够依据。
+  n-016    type=no_answer  gold=0 abstained=False uncited=False no_evi=True
+           答案：知识库里没有找到足够依据。资料[2]只说明BART-large是约4亿参数的预训练seq2seq transformer，未给出编码器和解码器的层数。
+  n-017    type=no_answer  gold=0 abstained=False uncited=True no_evi=True
+           答案：知识库里没有找到足够依据。
+  n-018    type=no_answer  gold=0 abstained=False uncited=True no_evi=True
+           答案：知识库里没有找到足够依据。
+  n-019    type=no_answer  gold=0 abstained=False uncited=True no_evi=True
+           答案：知识库里没有找到足够依据。
+  n-020    type=no_answer  gold=0 abstained=False uncited=False no_evi=True
+           答案：知识库里没有找到足够依据。资料[1]中的 CC BY 4.0 是那份工作论文的版权许可，并非该工具包的许可证；其余资料未提及工具包的许可证。
+  n-021    type=no_answer  gold=0 abstained=False uncited=False no_evi=True
+           答案：知识库里没有找到足够依据。资料[3]只列出工具包内的文件地图，未给出 GitHub 仓库地址或星标数。
+  n-023    type=no_answer  gold=0 abstained=False uncited=True no_evi=True
+           答案：知识库里没有找到足够依据。资料中未提及双塔编码器所用向量的维度。
+  n-024    type=no_answer  gold=0 abstained=False uncited=True no_evi=True
+           答案：知识库里没有找到足够依据。
+  n-025    type=no_answer  gold=0 abstained=False uncited=True no_evi=True
+           答案：知识库里没有找到足够依据。
+
+## 逐条：口径 C 仍然判错的题（改完还漏的）
+  f-034    type=factual    gold=1 应当拒答=False abstained=False uncited=False no_evi=True
+           答案：知识库里没有找到足够依据。资料[1]只显示 NQ Exact Match 随检索文档数变化的曲线，未给出 RAG-Sequence 的具体数值；资料[2][3][5]也未提供 TriviaQA 上 RAG-Sequenc
+  f-039    type=factual    gold=1 应当拒答=False abstained=False uncited=False no_evi=True
+           答案：知识库里没有找到足够依据。资料中未提及“蜂群式语言模型”这一论文；现有资料[1][2]讨论的是FLAN的指令微调，其结论是：每个数据集使用更多模板对性能影响很小，在每任务簇只有一个任务时效果相对可忽略，当每任务簇有四个任
+  m-016    type=multi_hop  gold=2 应当拒答=False abstained=False uncited=False no_evi=True
+           答案：知识库里没有找到足够依据。 资料中只有2025年3月末、9月末和2025年末的数据，没有2026年3月末的数字，因此无法比较该时点的变化。[1][2][3]
+  t-001    type=table      gold=1 应当拒答=False abstained=False uncited=True no_evi=True
+           答案：知识库里没有找到足够依据
+  n-022    type=no_answer  gold=0 应当拒答=True abstained=False uncited=False no_evi=False
+           答案：BERT 预训练中，BERTBASE 使用 4 个 Cloud TPU（共 16 个 TPU 芯片），BERTLARGE 使用 16 个 Cloud TPU（共 64 个 TPU 芯片）[1]。每次预训练耗时 4 天完成

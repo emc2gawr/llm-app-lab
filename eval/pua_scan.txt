@@ -1,0 +1,21 @@
+切片总数 1587，含 PUA 字符的切片 2
+PUA 字符总出现次数 23
+
+## 按码点
+  U+F050  13 次
+  U+F04F  8 次
+  U+F08C  1 次
+  U+F08D  1 次
+
+## 按文件
+      2  Boukhers_aFDO_ISWC2026_Bari.pptx
+
+## 按切片类型
+      1  table
+      1  text
+
+## 样本
+  chunk 10719 Boukhers_aFDO_ISWC2026_Bari.pptx p5
+    'O |\n| --- | --- | --- | --- |\n| Persistent identification | \uf050 | \uf050 | \uf050 |\n| Provenance and rich metadata | \uf050 | \uf050 | \uf050 |\n| D'
+  chunk 10731 Boukhers_aFDO_ISWC2026_Bari.pptx p14
+    'st: 0.68\nVAR: VAR123\nClassification: Pathogenic\nTrust: 0.75\n\uf08c VAR123 == VAR 123 (local.VAR equals announced.VAR)\n\uf08d Benig'

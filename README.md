@@ -2,7 +2,7 @@
 
 一个仓库走完 W1–W4：`llm-cli`（命令行）→ FastAPI 服务（HTTP）→ `llm-gateway`（统一网关：重试 / 熔断 / 并发闸门 / 成本账本 / Prometheus 指标 / SSE 加固）→ RAG 数据侧（解析 → 清洗 → 切片 → 向量化 → 入库 → 检索）。
 
-**状态（W5 收口 = P1-③）**：564 个测试全绿 · 覆盖率 93.98% · CI 三个 job 绿（`.github/workflows/ci.yml`：check / docker / alembic+pgvector roundtrip） · `docker compose up -d --build` 一键起 app + postgres(pgvector) + redis · 镜像 485.1 MiB（W5 没有新增运行时依赖，体积不动） · 21 份真实文档（PDF 11 / Word 5 / PPT 5，633 页）→ 1587 个切片、0 空向量 · 检索：`vector / bm25 / hybrid` 三模式 + RRF(k=60) + `qwen3-rerank` 精排 · 问答：`POST /v1/ask` 强制引用 + 低置信拒答 + 多轮指代改写 · `/` 是五 tab 调试页（对话 / 抽取 / 运行状态 / M1 对照 / **检索与问答**）
+**状态（W6 收口 = P1 v1.0）**：735 个测试全绿 · 覆盖率 94.10% · CI 三个 job 绿（`.github/workflows/ci.yml`：check / docker / alembic+pgvector roundtrip） · `docker compose up -d --build` 一键起 app + postgres(pgvector) + redis · 镜像 485.1 MiB（W5 没有新增运行时依赖，体积不动） · 21 份真实文档（PDF 11 / Word 5 / PPT 5，633 页）→ 1587 个切片、0 空向量 · 检索：`vector / bm25 / hybrid` 三模式 + RRF(k=60) + `qwen3-rerank` 精排 · 问答：`POST /v1/ask` 强制引用 + 低置信拒答 + 多轮指代改写 · `/` 是五 tab 调试页（对话 / 抽取 / 运行状态 / M1 对照 / **检索与问答**）
 
 ## 快速开始
 
@@ -399,18 +399,45 @@ curl -s -X POST http://127.0.0.1:8000/v1/ask \
 **35,836 tokens**（≈¥0.018）/ 重排前后 top-5 重合率 **50%**；`/v1/ask` 一次可答问题约 **1.1–1.3k tokens**、
 端到端 **2.2 s**，拒答路径 **0 token**。数字与取舍都写在 [`docs/decisions-w5.md`](docs/decisions-w5.md) 的 D2–D5。
 
+## 评测（W6）
+
+120 条人工标注的评测集（事实 40 / 多跳 30 / 表格 25 / 无答案 25），三层分开测：检索、生成、配置实验。
+**完整报告见 [`docs/rag-eval-report.md`](docs/rag-eval-report.md)**（含「哪里不行」那一节）。
+
+| 指标 | 值 | 口径 |
+|---|---|---|
+| Retrieval Recall@5 | **0.9421** | 120 条题、95 条可答、gold 为人工标注的真实 chunk_id |
+| MRR | **0.8794** | 第一名命中 gold 的平均倒数排名 |
+| Faithfulness | **0.9890** | 90/91，含 20 条人工校准修正 |
+| Abstain accuracy | **0.9583** | 115/120；口径 = 后端拒答 **或** 无引用 **或** 正文自陈无依据 |
+| 精排代价 | **+15.3pp 换 21 倍延迟** | Recall@5 0.7895 → 0.9421，14 ms → 296 ms |
+
+```bash
+uv run python scripts/eval_retrieval.py   # 四模式检索基线 → eval/report_baseline.md
+uv run python scripts/eval_generation.py  # 生成四指标 → eval/report_generation.md（约 580s / ¥0.014）
+uv run python scripts/run_d4.py           # chunk_size × rerank × mode 12 组 → eval/report_experiments.md
+```
+
+三个必须一起讲的口径细节：
+
+- **判官是自己写的 LLM-judge**：`temperature=0` + 双评（不一致记 `conflict`，不进分子分母）+ 资料顺序随机化。
+  抽 20 条人工校准，一致 18 条；**偏差方向是过严不是过松**，所以真实值不低于表里这个数。
+- **换了 chunk_size 就必须换尺子**。`chunk_id` 会重排，按 id 算的指标会**精确等于 0.000**而不是变差一点。
+  `eval/README.md` 里有一节讲重映射。
+- **这套数字不能当成线上流量的召回**：表格题做了 20 倍过采样（全库 1.5% 的表格切片占评测集 20.8%）。
+
 ## 测试与质量门禁
 
 ```bash
-uv run pytest                    # 564 个测试（unit 429 / api 115 / integration 20）
+uv run pytest                    # 735 个测试（unit 587 / api 128 / integration 20）
 uv run pytest --cov -q           # 带覆盖率；低于 60% 直接失败
 bash scripts/check.sh            # ruff check + ruff format --check + mypy + pytest --cov（= CI 的 check job）
 bash scripts/smoke_w3.sh         # 真实调用 DeepSeek 的全链路冒烟（不打桩）
 ```
 
-- 覆盖率当前 **93.98%**（`src/lab` 3721 语句 / 224 未覆盖），门禁 `fail_under=60`。60 是防倒退的棘轮，不是质量刻度：定 90% 会逼出大量只调一行 getter 的假测试。
+- 覆盖率当前 **94.10%**（`src/lab` 4471 语句 / 264 未覆盖），门禁 `fail_under=60`。60 是防倒退的棘轮，不是质量刻度：定 90% 会逼出大量只调一行 getter 的假测试。
 - 测试按层分目录：`tests/unit`（不碰 HTTP）、`tests/api`（TestClient）、`tests/integration`（真实 httpx 传输层 + respx）。
-- 单层调试用 `uv run pytest tests/unit --no-cov`，否则 307 个测试会按整仓门槛判定而误红。
+- 单层调试用 `uv run pytest tests/unit --no-cov`，否则 587 个测试会按整仓门槛判定而误红。
 - HTTP 语义（超时映射、429/5xx 重试次数、SSE `[DONE]`、坏 JSON 修复）由 `tests/integration/test_http_semantics.py` 用 respx 覆盖，断言的是**真正发出去的请求体**，不是 mock 收到了什么。
 
 ### CI 流水线（W3-D5 / W4-D6）
@@ -447,14 +474,15 @@ bash scripts/smoke_w3.sh         # 真实调用 DeepSeek 的全链路冒烟（�
 | [`docs/progress.md`](docs/progress.md) | 逐日进度、每天的关键数字、取舍与「有意未做」清单、每周复盘 |
 | [`docs/litellm-对照.md`](docs/litellm-对照.md) | 与 LiteLLM 的 13 条设计对照，每条都带 `文件:行号`（有脚本核验过） |
 | [`docs/decisions-w4.md`](docs/decisions-w4.md) | W4 的 D1–D18 决策冻结：每条都写清取舍与代价，附翻案记录 |
+| [`docs/rag-eval-report.md`](docs/rag-eval-report.md) | W6 评测总报告：五个数字、哪里行哪里不行、badcase 逐条定性、8 条已知局限 |
 | [`docs/decisions-w5.md`](docs/decisions-w5.md) | W5 的 D1–D6：分词与 BM25、RRF、rerank、引用与拒答、多轮，各带实测数字 |
 
-博客（复盘长文）：W1《从 hello.py 到 llm-cli》、W2《从 CLI 到 HTTP：如何用 FastAPI 包住一个 LLM 内核》、W3《LLM 服务的成本核算与降级设计》、W4《把文档变成可检索的向量：一次 21 份真实文档的 RAG 数据链路》、W5《混合检索 + Rerank 到底提升了多少：一次 6 条查询的诚实记录》。
+博客（复盘长文）：W1《从 hello.py 到 llm-cli》、W2《从 CLI 到 HTTP：如何用 FastAPI 包住一个 LLM 内核》、W3《LLM 服务的成本核算与降级设计》、W4《把文档变成可检索的向量：一次 21 份真实文档的 RAG 数据链路》、W5《混合检索 + Rerank 到底提升了多少：一次 6 条查询的诚实记录》、W6《120 条评测集告诉我：这套 RAG 哪里行，哪里不行》。
 
 ## 常用命令
 
 ```bash
-uv run pytest             # 392 个测试
+uv run pytest             # 735 个测试
 uv run pytest --cov       # 带覆盖率（门禁 60%）
 bash scripts/check.sh     # ruff + format + mypy + pytest --cov 一条命令
 bash scripts/db_smoke.sh  # 迁移 + 表结构 + HNSW + 余弦 + 级联
@@ -477,3 +505,4 @@ uv run mypy src tests     # 类型检查
 | W3 | 重试熔断降级 + token 成本 + Docker + CI | 完成（D1–D6）→ M1 达成 |
 | W4 | RAG 数据侧：pgvector / 解析 / 清洗 / 切片 / embedding / 检索接口 / 调试页 | **完成（D1–D6）→ P1-② 达成** |
 | W5 | 检索侧：BM25 + RRF 混合检索 / qwen3-rerank 精排 / 引用与拒答 / 多轮改写 | **完成（D1–D6）→ P1-③ 达成** |
+| W6 | 评测周：120 条评测集 / 检索与生成指标 / 12 组配置实验 / 修 2 个真实痛点 | **完成（D1–D6）→ P1 v1.0 达成** |
