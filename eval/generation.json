@@ -1,0 +1,2469 @@
+{
+ "summary": {
+  "total": 120,
+  "answerable": 95,
+  "no_answer": 25,
+  "abstained": 4,
+  "effective_abstain": 28,
+  "abstain_correct": 115,
+  "faithfulness_pass": 83,
+  "faithfulness_graded": 83,
+  "relevance_pass": 91,
+  "relevance_graded": 91,
+  "conflicts": 8,
+  "unknown": 1,
+  "citation_checked": 94,
+  "citation_hit": 92,
+  "citation_valid": 102,
+  "citation_marked": 102,
+  "cost_usd": 0.013629522,
+  "relevance_skipped": 29,
+  "abstain_skipped": 4,
+  "refusal_skipped": 24
+ },
+ "per_type": {
+  "factual": {
+   "n": 40,
+   "abstain_accuracy": 0.95,
+   "faithfulness": 1.0,
+   "faithfulness_n": 37,
+   "relevance": 1.0,
+   "relevance_n": 38,
+   "citation_hit": 0.975,
+   "citation_n": 40
+  },
+  "multi_hop": {
+   "n": 30,
+   "abstain_accuracy": 0.9667,
+   "faithfulness": 1.0,
+   "faithfulness_n": 21,
+   "relevance": 1.0,
+   "relevance_n": 29,
+   "citation_hit": 0.9667,
+   "citation_n": 30
+  },
+  "table": {
+   "n": 25,
+   "abstain_accuracy": 0.96,
+   "faithfulness": 1.0,
+   "faithfulness_n": 24,
+   "relevance": 1.0,
+   "relevance_n": 24,
+   "citation_hit": 1.0,
+   "citation_n": 24
+  },
+  "no_answer": {
+   "n": 25,
+   "abstain_accuracy": 0.96,
+   "faithfulness": 1.0,
+   "faithfulness_n": 1,
+   "relevance": 0.0,
+   "relevance_n": 0,
+   "citation_hit": 0.0,
+   "citation_n": 0
+  }
+ },
+ "elapsed_s": 579.7,
+ "records": [
+  {
+   "case_id": "f-001",
+   "case_type": "factual",
+   "answer": "2024年上半年国内生产总值为616836亿元，按不变价格计算同比增长5.0% [1][3]。",
+   "abstained": false,
+   "uncited": false,
+   "says_no_evidence": false,
+   "cited_ids": [
+    714,
+    615
+   ],
+   "invalid_citations": [],
+   "gold_ids": [
+    714
+   ],
+   "fed_chunk_ids": [],
+   "faithfulness": "pass",
+   "answer_relevance": "pass",
+   "cost_usd": 8.2044e-05,
+   "elapsed_ms": 4953.117190998455
+  },
+  {
+   "case_id": "f-002",
+   "case_type": "factual",
+   "answer": "2024年上半年PPI同比下降2.1%，降幅较一季度收窄0.6个百分点 [1]。",
+   "abstained": false,
+   "uncited": false,
+   "says_no_evidence": false,
+   "cited_ids": [
+    723
+   ],
+   "invalid_citations": [],
+   "gold_ids": [
+    723
+   ],
+   "fed_chunk_ids": [],
+   "faithfulness": "pass",
+   "answer_relevance": "pass",
+   "cost_usd": 0.00010774799999999999,
+   "elapsed_ms": 4401.307514999644
+  },
+  {
+   "case_id": "f-003",
+   "case_type": "factual",
+   "answer": "2024年上半年累计开展MLF操作2.3万亿元，期限均为1年，利率为2.5% [1]。",
+   "abstained": false,
+   "uncited": false,
+   "says_no_evidence": false,
+   "cited_ids": [
+    651
+   ],
+   "invalid_citations": [],
+   "gold_ids": [
+    651
+   ],
+   "fed_chunk_ids": [],
+   "faithfulness": "pass",
+   "answer_relevance": "pass",
+   "cost_usd": 8.7648e-05,
+   "elapsed_ms": 4880.169895001018
+  },
+  {
+   "case_id": "f-004",
+   "case_type": "factual",
+   "answer": "2024年6月末常备借贷便利余额为26亿元[2]；隔夜、7天期SLF利率分别为2.65%、2.80%[2]。",
+   "abstained": false,
+   "uncited": false,
+   "says_no_evidence": false,
+   "cited_ids": [
+    651
+   ],
+   "invalid_citations": [],
+   "gold_ids": [
+    651
+   ],
+   "fed_chunk_ids": [],
+   "faithfulness": "pass",
+   "answer_relevance": "pass",
+   "cost_usd": 9.9612e-05,
+   "elapsed_ms": 4345.803391999652
+  },
+  {
+   "case_id": "f-005",
+   "case_type": "factual",
+   "answer": "2024年6月末人民币对美元汇率中间价为7.1268元[1][2]，较上年末贬值0.6%[1][2]，2005年汇改以来累计升值16.1%[1][2]。",
+   "abstained": false,
+   "uncited": false,
+   "says_no_evidence": false,
+   "cited_ids": [
+    642,
+    666
+   ],
+   "invalid_citations": [],
+   "gold_ids": [
+    642
+   ],
+   "fed_chunk_ids": [],
+   "faithfulness": "pass",
+   "answer_relevance": "pass",
+   "cost_usd": 0.000109056,
+   "elapsed_ms": 4960.8663779981725
+  },
+  {
+   "case_id": "f-006",
+   "case_type": "factual",
+   "answer": "2024年6月末，保险业投资类资产占资产总额比重为82.5% [1]，银行存款占比为8.9% [1]。",
+   "abstained": false,
+   "uncited": false,
+   "says_no_evidence": false,
+   "cited_ids": [
+    687
+   ],
+   "invalid_citations": [],
+   "gold_ids": [
+    687
+   ],
+   "fed_chunk_ids": [],
+   "faithfulness": "pass",
+   "answer_relevance": "pass",
+   "cost_usd": 0.00010414799999999999,
+   "elapsed_ms": 4622.430644001724
+  },
+  {
+   "case_id": "f-007",
+   "case_type": "factual",
+   "answer": "截至2023年末，交通运输、仓储和邮政业中长期贷款余额18万亿元，同比增长12.1% [1]。",
+   "abstained": false,
+   "uncited": false,
+   "says_no_evidence": false,
+   "cited_ids": [
+    732
+   ],
+   "invalid_citations": [],
+   "gold_ids": [
+    732
+   ],
+   "fed_chunk_ids": [],
+   "faithfulness": "pass",
+   "answer_relevance": "pass",
+   "cost_usd": 9.227999999999999e-05,
+   "elapsed_ms": 4266.121562999615
+  },
+  {
+   "case_id": "f-008",
+   "case_type": "factual",
+   "answer": "2025年3月末广义货币供应量（M2）余额为326.1万亿元，同比增长7.0% [2]。",
+   "abstained": false,
+   "uncited": false,
+   "says_no_evidence": false,
+   "cited_ids": [
+    764
+   ],
+   "invalid_citations": [],
+   "gold_ids": [
+    764
+   ],
+   "fed_chunk_ids": [],
+   "faithfulness": "pass",
+   "answer_relevance": "pass",
+   "cost_usd": 8.7048e-05,
+   "elapsed_ms": 4608.247274001769
+  },
+  {
+   "case_id": "f-009",
+   "case_type": "factual",
+   "answer": "2025年一季度社会融资规模增量累计为15.2万亿元，比上年同期多2.4万亿元 [2]。",
+   "abstained": false,
+   "uncited": false,
+   "says_no_evidence": false,
+   "cited_ids": [
+    764
+   ],
+   "invalid_citations": [],
+   "gold_ids": [
+    764
+   ],
+   "fed_chunk_ids": [],
+   "faithfulness": "pass",
+   "answer_relevance": "pass",
+   "cost_usd": 8.4552e-05,
+   "elapsed_ms": 5071.0848630005785
+  },
+  {
+   "case_id": "f-010",
+   "case_type": "factual",
+   "answer": "中期借贷便利（MLF）于2014年9月创设[1]。创设原因是为对冲外汇占款减少等因素影响，保证基础货币供给[1]。",
+   "abstained": false,
+   "uncited": false,
+   "says_no_evidence": false,
+   "cited_ids": [
+    773
+   ],
+   "invalid_citations": [],
+   "gold_ids": [
+    773
+   ],
+   "fed_chunk_ids": [],
+   "faithfulness": "pass",
+   "answer_relevance": "pass",
+   "cost_usd": 8.834399999999999e-05,
+   "elapsed_ms": 5034.096363000572
+  },
+  {
+   "case_id": "f-011",
+   "case_type": "factual",
+   "answer": "2025年3月24日起，MLF操作改为固定数量、利率招标、多重价位中标，不再有统一的中标利率，MLF利率退出政策利率功能[1][2]。此前淡化其政策利率属性，是为明确7天期逆回购操作利率的政策利率地位，逐步理顺由短及长的利率传导关系[1][3]。",
+   "abstained": false,
+   "uncited": false,
+   "says_no_evidence": false,
+   "cited_ids": [
+    773,
+    776,
+    1318
+   ],
+   "invalid_citations": [],
+   "gold_ids": [
+    773
+   ],
+   "fed_chunk_ids": [],
+   "faithfulness": "pass",
+   "answer_relevance": "pass",
+   "cost_usd": 0.000151284,
+   "elapsed_ms": 6386.7051110028115
+  },
+  {
+   "case_id": "f-012",
+   "case_type": "factual",
+   "answer": "2025年3月末，相关领域结构性货币政策工具余额为8839亿元[1][2]；截至3月末，碳减排支持工具累计支持金融机构发放碳减排贷款超1.3万亿元[1][2]。",
+   "abstained": false,
+   "uncited": false,
+   "says_no_evidence": false,
+   "cited_ids": [
+    782,
+    781
+   ],
+   "invalid_citations": [],
+   "gold_ids": [
+    782
+   ],
+   "fed_chunk_ids": [],
+   "faithfulness": "pass",
+   "answer_relevance": "pass",
+   "cost_usd": 0.000116448,
+   "elapsed_ms": 4896.248886001558
+  },
+  {
+   "case_id": "f-013",
+   "case_type": "factual",
+   "answer": "截至2025年3月末，试点地区共组织完成对27万笔、1.53万亿元贷款的明示综合融资成本工作[1]。",
+   "abstained": false,
+   "uncited": false,
+   "says_no_evidence": false,
+   "cited_ids": [
+    791
+   ],
+   "invalid_citations": [],
+   "gold_ids": [
+    791
+   ],
+   "fed_chunk_ids": [],
+   "faithfulness": "pass",
+   "answer_relevance": "pass",
+   "cost_usd": 0.000108816,
+   "elapsed_ms": 5033.972666999034
+  },
+  {
+   "case_id": "f-014",
+   "case_type": "factual",
+   "answer": "2025年一季度企业累计签发商业汇票9.3万亿元[3]，由中小微企业签发的银行承兑汇票占比73.5%[3]。",
+   "abstained": false,
+   "uncited": false,
+   "says_no_evidence": false,
+   "cited_ids": [
+    809
+   ],
+   "invalid_citations": [],
+   "gold_ids": [
+    809
+   ],
+   "fed_chunk_ids": [],
+   "faithfulness": "conflict",
+   "answer_relevance": "pass",
+   "cost_usd": 0.00011050799999999999,
+   "elapsed_ms": 4893.003518001933
+  },
+  {
+   "case_id": "f-015",
+   "case_type": "factual",
+   "answer": "2025年一季度工业生产者出厂价格指数（PPI）同比下降2.3%，降幅比上季度收窄0.3个百分点 [1][2]。",
+   "abstained": false,
+   "uncited": false,
+   "says_no_evidence": false,
+   "cited_ids": [
+    846,
+    845
+   ],
+   "invalid_citations": [],
+   "gold_ids": [
+    845
+   ],
+   "fed_chunk_ids": [],
+   "faithfulness": "pass",
+   "answer_relevance": "pass",
+   "cost_usd": 0.00012304799999999998,
+   "elapsed_ms": 4931.944302999909
+  },
+  {
+   "case_id": "f-016",
+   "case_type": "factual",
+   "answer": "2025年3月全国城镇调查失业率为5.2%，较2月下降0.2个百分点 [2]；31个大城市城镇调查失业率为5.2%，较上年同期上升0.1个百分点 [2]。",
+   "abstained": false,
+   "uncited": false,
+   "says_no_evidence": false,
+   "cited_ids": [
+    854
+   ],
+   "invalid_citations": [],
+   "gold_ids": [
+    854
+   ],
+   "fed_chunk_ids": [],
+   "faithfulness": "pass",
+   "answer_relevance": "pass",
+   "cost_usd": 0.00011710799999999999,
+   "elapsed_ms": 4505.651561001287
+  },
+  {
+   "case_id": "f-017",
+   "case_type": "factual",
+   "answer": "2025年前三季度国内生产总值同比增长5.2% [1][2][3]。",
+   "abstained": false,
+   "uncited": false,
+   "says_no_evidence": false,
+   "cited_ids": [
+    873,
+    1004,
+    985
+   ],
+   "invalid_citations": [],
+   "gold_ids": [
+    873
+   ],
+   "fed_chunk_ids": [],
+   "faithfulness": "pass",
+   "answer_relevance": "pass",
+   "cost_usd": 6.87e-05,
+   "elapsed_ms": 4652.680219998729
+  },
+  {
+   "case_id": "f-018",
+   "case_type": "factual",
+   "answer": "2025年前三季度社会融资规模增量中，人民币贷款增量占比降至48.3% [1]；包括政府债券、企业债券和非金融企业境内股票融资等在内的直接融资占比升至44.4% [1]。",
+   "abstained": false,
+   "uncited": false,
+   "says_no_evidence": false,
+   "cited_ids": [
+    913
+   ],
+   "invalid_citations": [],
+   "gold_ids": [
+    913
+   ],
+   "fed_chunk_ids": [],
+   "faithfulness": "pass",
+   "answer_relevance": "pass",
+   "cost_usd": 0.000132084,
+   "elapsed_ms": 5085.743881998496
+  },
+  {
+   "case_id": "f-019",
+   "case_type": "factual",
+   "answer": "2025年三季度末，结构性货币政策工具余额占基础货币的比重约13% [1]；银行贷款占银行总资产比重保持在60%左右 [1][2]。",
+   "abstained": false,
+   "uncited": false,
+   "says_no_evidence": false,
+   "cited_ids": [
+    923,
+    922
+   ],
+   "invalid_citations": [],
+   "gold_ids": [
+    923
+   ],
+   "fed_chunk_ids": [],
+   "faithfulness": "pass",
+   "answer_relevance": "pass",
+   "cost_usd": 9.4416e-05,
+   "elapsed_ms": 5735.249224999279
+  },
+  {
+   "case_id": "f-020",
+   "case_type": "factual",
+   "answer": "截至2025年9月末，股票回购增持贷款已发放超1200亿元，合同金额约3300亿元 [1]。",
+   "abstained": false,
+   "uncited": false,
+   "says_no_evidence": false,
+   "cited_ids": [
+    933
+   ],
+   "invalid_citations": [],
+   "gold_ids": [
+    933
+   ],
+   "fed_chunk_ids": [],
+   "faithfulness": "pass",
+   "answer_relevance": "pass",
+   "cost_usd": 9.5976e-05,
+   "elapsed_ms": 4491.495687998395
+  },
+  {
+   "case_id": "f-021",
+   "case_type": "factual",
+   "answer": "2025年9月新发放企业贷款利率约3.1%，个人住房贷款利率约3.1%[1]。二者分别较2018年下半年本轮降息周期以来的高点下降2.5个、2.7个百分点[1]。",
+   "abstained": false,
+   "uncited": false,
+   "says_no_evidence": false,
+   "cited_ids": [
+    943
+   ],
+   "invalid_citations": [],
+   "gold_ids": [
+    943
+   ],
+   "fed_chunk_ids": [],
+   "faithfulness": "pass",
+   "answer_relevance": "pass",
+   "cost_usd": 0.00011215199999999999,
+   "elapsed_ms": 5244.125793000421
+  },
+  {
+   "case_id": "f-022",
+   "case_type": "factual",
+   "answer": "2025年前三季度金融机构累计贴现48.9万亿元[2]；9月末票据融资余额占全部贷款的比重为5.6%[2]。",
+   "abstained": false,
+   "uncited": false,
+   "says_no_evidence": false,
+   "cited_ids": [
+    963
+   ],
+   "invalid_citations": [],
+   "gold_ids": [
+    963
+   ],
+   "fed_chunk_ids": [],
+   "faithfulness": "pass",
+   "answer_relevance": "pass",
+   "cost_usd": 0.000107808,
+   "elapsed_ms": 4184.051798001747
+  },
+  {
+   "case_id": "f-023",
+   "case_type": "factual",
+   "answer": "2025年前三季度全国一般公共预算收入16.4万亿元，同比增长0.5%[1]。其中税收收入13.3万亿元，同比增长0.7%[1]；非税收入3.1万亿元，同比下降0.4%[1]。",
+   "abstained": false,
+   "uncited": false,
+   "says_no_evidence": false,
+   "cited_ids": [
+    993
+   ],
+   "invalid_citations": [],
+   "gold_ids": [
+    993
+   ],
+   "fed_chunk_ids": [],
+   "faithfulness": "pass",
+   "answer_relevance": "pass",
+   "cost_usd": 0.00013647599999999999,
+   "elapsed_ms": 5264.265429999796
+  },
+  {
+   "case_id": "f-024",
+   "case_type": "factual",
+   "answer": "2025年全年国内生产总值同比增长5.0% [1][2][3]。",
+   "abstained": false,
+   "uncited": false,
+   "says_no_evidence": false,
+   "cited_ids": [
+    1117,
+    1013,
+    1135
+   ],
+   "invalid_citations": [],
+   "gold_ids": [
+    1013
+   ],
+   "fed_chunk_ids": [],
+   "faithfulness": "pass",
+   "answer_relevance": "pass",
+   "cost_usd": 7.444799999999999e-05,
+   "elapsed_ms": 4732.59226600203
+  },
+  {
+   "case_id": "f-025",
+   "case_type": "factual",
+   "answer": "编码器由 N=6 个相同层堆叠而成 [1]。每层包含两个子层：第一个是多头自注意力机制，第二个是简单的逐位置全连接前馈网络 [1]。",
+   "abstained": false,
+   "uncited": false,
+   "says_no_evidence": false,
+   "cited_ids": [
+    262
+   ],
+   "invalid_citations": [],
+   "gold_ids": [
+    262
+   ],
+   "fed_chunk_ids": [],
+   "faithfulness": "pass",
+   "answer_relevance": "pass",
+   "cost_usd": 0.00010098600000000001,
+   "elapsed_ms": 4813.669574999949
+  },
+  {
+   "case_id": "f-026",
+   "case_type": "factual",
+   "answer": "Transformer 模型在一台配有 8 块 NVIDIA P100 GPU 的机器上训练 [1]。基础模型共训练 100,000 步，耗时约 12 小时 [1]。",
+   "abstained": false,
+   "uncited": false,
+   "says_no_evidence": false,
+   "cited_ids": [
+    276
+   ],
+   "invalid_citations": [],
+   "gold_ids": [
+    276
+   ],
+   "fed_chunk_ids": [],
+   "faithfulness": "pass",
+   "answer_relevance": "pass",
+   "cost_usd": 0.00012134400000000001,
+   "elapsed_ms": 5624.989588999597
+  },
+  {
+   "case_id": "f-027",
+   "case_type": "factual",
+   "answer": "Transformer 大模型在 WMT 2014 英德翻译任务上取得 28.4 BLEU [1][2][3]，比此前最好结果（含集成模型）高出 2.0 以上 BLEU [1][2][3]。",
+   "abstained": false,
+   "uncited": false,
+   "says_no_evidence": false,
+   "cited_ids": [
+    280,
+    255,
+    254
+   ],
+   "invalid_citations": [],
+   "gold_ids": [
+    280
+   ],
+   "fed_chunk_ids": [],
+   "faithfulness": "pass",
+   "answer_relevance": "pass",
+   "cost_usd": 0.00014365199999999997,
+   "elapsed_ms": 5965.993601999799
+  },
+  {
+   "case_id": "f-028",
+   "case_type": "factual",
+   "answer": "BERT 使用 WordPiece 分词，词表规模为 30,000 个 token [1][3]。每个序列的第一个 token 始终是特殊的分类 token（[CLS]）[1]。",
+   "abstained": false,
+   "uncited": false,
+   "says_no_evidence": false,
+   "cited_ids": [
+    307,
+    306
+   ],
+   "invalid_citations": [],
+   "gold_ids": [
+    307
+   ],
+   "fed_chunk_ids": [],
+   "faithfulness": "pass",
+   "answer_relevance": "pass",
+   "cost_usd": 0.00010641599999999999,
+   "elapsed_ms": 4226.779207998334
+  },
+  {
+   "case_id": "f-029",
+   "case_type": "factual",
+   "answer": "在 SQuAD v1.1 上微调 BERT 时，用了 3 个 epoch，学习率为 5e-5，批大小为 32 [1][3]。",
+   "abstained": false,
+   "uncited": false,
+   "says_no_evidence": false,
+   "cited_ids": [
+    318,
+    319
+   ],
+   "invalid_citations": [],
+   "gold_ids": [
+    319
+   ],
+   "fed_chunk_ids": [],
+   "faithfulness": "pass",
+   "answer_relevance": "pass",
+   "cost_usd": 0.000116652,
+   "elapsed_ms": 4873.23558999924
+  },
+  {
+   "case_id": "f-030",
+   "case_type": "factual",
+   "answer": "SWAG 数据集包含 113k 条句子对补全样本 [1]。任务要求给定一个句子，在四个选项中选出最合理的续写 [1]。",
+   "abstained": false,
+   "uncited": false,
+   "says_no_evidence": false,
+   "cited_ids": [
+    323
+   ],
+   "invalid_citations": [],
+   "gold_ids": [
+    323
+   ],
+   "fed_chunk_ids": [],
+   "faithfulness": "pass",
+   "answer_relevance": "pass",
+   "cost_usd": 0.000103752,
+   "elapsed_ms": 4579.9194169994735
+  },
+  {
+   "case_id": "f-031",
+   "case_type": "factual",
+   "answer": "效果最好的做法是拼接预训练 Transformer 顶部四个隐藏层的 token 表示 [1]。该做法仅比完整微调整个模型低 0.3 F1 [1]。",
+   "abstained": false,
+   "uncited": false,
+   "says_no_evidence": false,
+   "cited_ids": [
+    331
+   ],
+   "invalid_citations": [],
+   "gold_ids": [
+    331
+   ],
+   "fed_chunk_ids": [],
+   "faithfulness": "pass",
+   "answer_relevance": "pass",
+   "cost_usd": 0.000123816,
+   "elapsed_ms": 5217.649247999361
+  },
+  {
+   "case_id": "f-032",
+   "case_type": "factual",
+   "answer": "每个问题在一个批内有 B−1 个负例段落 [1][2]。这种技巧叫 in-batch negatives（批内负例）[1][2]。",
+   "abstained": false,
+   "uncited": false,
+   "says_no_evidence": false,
+   "cited_ids": [
+    368,
+    367
+   ],
+   "invalid_citations": [],
+   "gold_ids": [
+    368
+   ],
+   "fed_chunk_ids": [],
+   "faithfulness": "pass",
+   "answer_relevance": "pass",
+   "cost_usd": 0.000109116,
+   "elapsed_ms": 5654.394098000921
+  },
+  {
+   "case_id": "f-033",
+   "case_type": "factual",
+   "answer": "维基百科每篇文章被切分成互不重叠的100词片段，共约21M文档 [1]；另一资料也说明按100词切分为不重叠文本块，最终得到21,015,324个段落 [2]。",
+   "abstained": false,
+   "uncited": false,
+   "says_no_evidence": false,
+   "cited_ids": [
+    420,
+    370
+   ],
+   "invalid_citations": [],
+   "gold_ids": [
+    420
+   ],
+   "fed_chunk_ids": [],
+   "faithfulness": "pass",
+   "answer_relevance": "pass",
+   "cost_usd": 0.000141216,
+   "elapsed_ms": 5244.77605300126
+  },
+  {
+   "case_id": "f-034",
+   "case_type": "factual",
+   "answer": "知识库里没有找到足够依据。资料[1]只显示 NQ Exact Match 随检索文档数变化的曲线，未给出 RAG-Sequence 的具体数值；资料[2][3][5]也未提供 TriviaQA 上 RAG-Sequence 的两个指标数值。",
+   "abstained": false,
+   "uncited": false,
+   "says_no_evidence": true,
+   "cited_ids": [
+    439,
+    421,
+    470,
+    413
+   ],
+   "invalid_citations": [],
+   "gold_ids": [
+    428
+   ],
+   "fed_chunk_ids": [],
+   "faithfulness": "unknown",
+   "answer_relevance": "unknown",
+   "cost_usd": 0.00012077999999999999,
+   "elapsed_ms": 6357.014484001411
+  },
+  {
+   "case_id": "f-035",
+   "case_type": "factual",
+   "answer": "贷款本金为 AUD 500,000.00，年名义利率为 4.60%，每周还款额为 AUD 500.00 [1]。第一周利息为 AUD 442.31，第一周偿还本金为 AUD 57.69 [1]。",
+   "abstained": false,
+   "uncited": false,
+   "says_no_evidence": false,
+   "cited_ids": [
+    67
+   ],
+   "invalid_citations": [],
+   "gold_ids": [
+    67
+   ],
+   "fed_chunk_ids": [],
+   "faithfulness": "pass",
+   "answer_relevance": "pass",
+   "cost_usd": 0.000134316,
+   "elapsed_ms": 4816.920236000442
+  },
+  {
+   "case_id": "f-036",
+   "case_type": "factual",
+   "answer": "该复现实验使用 Python 3.13.17 和 NumPy 2.5.3，运行环境为 Linux x86_64 [1]。",
+   "abstained": false,
+   "uncited": false,
+   "says_no_evidence": false,
+   "cited_ids": [
+    37
+   ],
+   "invalid_citations": [],
+   "gold_ids": [
+    37
+   ],
+   "fed_chunk_ids": [],
+   "faithfulness": "pass",
+   "answer_relevance": "pass",
+   "cost_usd": 0.000106716,
+   "elapsed_ms": 5638.66244199744
+  },
+  {
+   "case_id": "f-037",
+   "case_type": "factual",
+   "answer": "预期会看到 26 个节点被标红 [1][2]。",
+   "abstained": false,
+   "uncited": false,
+   "says_no_evidence": false,
+   "cited_ids": [
+    201,
+    202
+   ],
+   "invalid_citations": [],
+   "gold_ids": [
+    202
+   ],
+   "fed_chunk_ids": [],
+   "faithfulness": "pass",
+   "answer_relevance": "pass",
+   "cost_usd": 7.954799999999999e-05,
+   "elapsed_ms": 4415.221791001386
+  },
+  {
+   "case_id": "f-038",
+   "case_type": "factual",
+   "answer": "该论文明确否定了以下结论：不声称任何 Systemic Tau / RECD / Lean-tick 实现是获批的医疗器械、诊断工具或 ICU 报警 [1]；不声称获得 FDA、EMA 或其他批准 [1]；不声称 ΔT 能预测患者室颤 [1]；不授权临床部署 [1]。此外，Holter 资料不构成室颤预测器的敏感性或特异性，也不是多中心前瞻性研究，不能证明基于 ΔT 的可穿戴或 ICU 设备安全有效，也不是监管提交、510(k)、CE 标志或临床指南推荐 [2]。",
+   "abstained": false,
+   "uncited": false,
+   "says_no_evidence": false,
+   "cited_ids": [
+    190,
+    164
+   ],
+   "invalid_citations": [],
+   "gold_ids": [
+    190
+   ],
+   "fed_chunk_ids": [],
+   "faithfulness": "pass",
+   "answer_relevance": "pass",
+   "cost_usd": 0.000199836,
+   "elapsed_ms": 6008.270277001429
+  },
+  {
+   "case_id": "f-039",
+   "case_type": "factual",
+   "answer": "知识库里没有找到足够依据。资料中未提及“蜂群式语言模型”这一论文；现有资料[1][2]讨论的是FLAN的指令微调，其结论是：每个数据集使用更多模板对性能影响很小，在每任务簇只有一个任务时效果相对可忽略，当每任务簇有四个任务时该效果消失[1][2]。",
+   "abstained": false,
+   "uncited": false,
+   "says_no_evidence": true,
+   "cited_ids": [
+    571,
+    572
+   ],
+   "invalid_citations": [],
+   "gold_ids": [
+    572
+   ],
+   "fed_chunk_ids": [],
+   "faithfulness": "unknown",
+   "answer_relevance": "unknown",
+   "cost_usd": 0.00016195199999999998,
+   "elapsed_ms": 6238.784655000927
+  },
+  {
+   "case_id": "f-040",
+   "case_type": "factual",
+   "answer": "结构估计层（Plane A）允许的断言类型是：“在协议 P 下，量 Q 在窗口 W 上取值为 q。”[1]",
+   "abstained": false,
+   "uncited": false,
+   "says_no_evidence": false,
+   "cited_ids": [
+    174
+   ],
+   "invalid_citations": [],
+   "gold_ids": [
+    174,
+    175
+   ],
+   "fed_chunk_ids": [],
+   "faithfulness": "pass",
+   "answer_relevance": "pass",
+   "cost_usd": 9.580799999999999e-05,
+   "elapsed_ms": 5022.3671210005705
+  },
+  {
+   "case_id": "m-001",
+   "case_type": "multi_hop",
+   "answer": "提高了。2024年上半年GDP同比增长5.0% [1][4]，2025年一季度同比增长5.4% [2][3]。",
+   "abstained": false,
+   "uncited": false,
+   "says_no_evidence": false,
+   "cited_ids": [
+    714,
+    615,
+    746,
+    862
+   ],
+   "invalid_citations": [],
+   "gold_ids": [
+    714,
+    746
+   ],
+   "fed_chunk_ids": [],
+   "faithfulness": "pass",
+   "answer_relevance": "pass",
+   "cost_usd": 8.6244e-05,
+   "elapsed_ms": 5056.790676000674
+  },
+  {
+   "case_id": "m-002",
+   "case_type": "multi_hop",
+   "answer": "2025年前三季度GDP同比增长5.2% [1][3][4]，全年GDP同比增长5.0% [2]。全年增速低于前三季度 [1][2]。",
+   "abstained": false,
+   "uncited": false,
+   "says_no_evidence": false,
+   "cited_ids": [
+    873,
+    1004,
+    985,
+    1117
+   ],
+   "invalid_citations": [],
+   "gold_ids": [
+    873,
+    1013
+   ],
+   "fed_chunk_ids": [],
+   "faithfulness": "pass",
+   "answer_relevance": "pass",
+   "cost_usd": 0.00010381199999999999,
+   "elapsed_ms": 4993.194389000564
+  },
+  {
+   "case_id": "m-003",
+   "case_type": "multi_hop",
+   "answer": "2025年全年GDP同比增长5%[1][2][4]，2026年上半年GDP同比增长4.7%[3]，增速较2025年全年有所回落。",
+   "abstained": false,
+   "uncited": false,
+   "says_no_evidence": false,
+   "cited_ids": [
+    1013,
+    1135,
+    1117,
+    1280
+   ],
+   "invalid_citations": [],
+   "gold_ids": [
+    1013,
+    1280
+   ],
+   "fed_chunk_ids": [],
+   "faithfulness": "pass",
+   "answer_relevance": "pass",
+   "cost_usd": 0.000101412,
+   "elapsed_ms": 5135.903557998972
+  },
+  {
+   "case_id": "m-004",
+   "case_type": "multi_hop",
+   "answer": "没有由正转负。2024年上半年CPI同比上涨0.1% [1]；2025年一季度CPI同比涨幅为0.8% [3]，均为正增长。",
+   "abstained": false,
+   "uncited": false,
+   "says_no_evidence": false,
+   "cited_ids": [
+    722,
+    1252
+   ],
+   "invalid_citations": [],
+   "gold_ids": [
+    615,
+    845
+   ],
+   "fed_chunk_ids": [],
+   "faithfulness": "unknown",
+   "answer_relevance": "pass",
+   "cost_usd": 0.00011071199999999999,
+   "elapsed_ms": 6591.972252997948
+  },
+  {
+   "case_id": "m-005",
+   "case_type": "multi_hop",
+   "answer": "2025年一季度CPI同比下降0.1% [3]；2026年一季度CPI同比涨幅为0.8% [1]。涨幅扩大了0.9个百分点（由-0.1%升至0.8%）[1][3]。",
+   "abstained": false,
+   "uncited": false,
+   "says_no_evidence": false,
+   "cited_ids": [
+    845,
+    1252
+   ],
+   "invalid_citations": [],
+   "gold_ids": [
+    845,
+    1252
+   ],
+   "fed_chunk_ids": [],
+   "faithfulness": "pass",
+   "answer_relevance": "pass",
+   "cost_usd": 0.00013111200000000001,
+   "elapsed_ms": 5480.128118000721
+  },
+  {
+   "case_id": "m-006",
+   "case_type": "multi_hop",
+   "answer": "2024年上半年PPI同比下降2.1% [1]；2025年一季度PPI同比下降2.3% [4][5]。2025年一季度降幅更大 [1][4]。",
+   "abstained": false,
+   "uncited": false,
+   "says_no_evidence": false,
+   "cited_ids": [
+    723,
+    846,
+    845
+   ],
+   "invalid_citations": [],
+   "gold_ids": [
+    723,
+    845
+   ],
+   "fed_chunk_ids": [],
+   "faithfulness": "conflict",
+   "answer_relevance": "pass",
+   "cost_usd": 0.000118584,
+   "elapsed_ms": 5484.387278000213
+  },
+  {
+   "case_id": "m-007",
+   "case_type": "multi_hop",
+   "answer": "2024年上半年核心CPI同比上涨0.7%，与一季度持平[1]；2025年一季度核心CPI同比上涨1.2%，涨幅与上季度基本持平[3]。变化方向为上升，由0.7%升至1.2%[1][3]。",
+   "abstained": false,
+   "uncited": false,
+   "says_no_evidence": false,
+   "cited_ids": [
+    723,
+    1253
+   ],
+   "invalid_citations": [],
+   "gold_ids": [
+    723,
+    845
+   ],
+   "fed_chunk_ids": [],
+   "faithfulness": "conflict",
+   "answer_relevance": "pass",
+   "cost_usd": 0.000140148,
+   "elapsed_ms": 4731.858520000969
+  },
+  {
+   "case_id": "m-008",
+   "case_type": "multi_hop",
+   "answer": "2025年3月末票据融资余额占全部贷款的比重为5.3%[4]；9月末为5.6%[1]。从3月末到9月末，该比重上升了0.3个百分点[1][4]。",
+   "abstained": false,
+   "uncited": false,
+   "says_no_evidence": false,
+   "cited_ids": [
+    809,
+    963
+   ],
+   "invalid_citations": [],
+   "gold_ids": [
+    809,
+    963
+   ],
+   "fed_chunk_ids": [],
+   "faithfulness": "pass",
+   "answer_relevance": "pass",
+   "cost_usd": 0.00012434399999999997,
+   "elapsed_ms": 4770.666184998845
+  },
+  {
+   "case_id": "m-009",
+   "case_type": "multi_hop",
+   "answer": "2025年9月末票据融资余额占全部贷款的比重为5.6% [2]，年末升至6.0%，同比增加0.3个百分点 [1]。",
+   "abstained": false,
+   "uncited": false,
+   "says_no_evidence": false,
+   "cited_ids": [
+    963,
+    1085
+   ],
+   "invalid_citations": [],
+   "gold_ids": [
+    963,
+    1085
+   ],
+   "fed_chunk_ids": [],
+   "faithfulness": "pass",
+   "answer_relevance": "pass",
+   "cost_usd": 0.00010321199999999999,
+   "elapsed_ms": 4779.091574000631
+  },
+  {
+   "case_id": "m-010",
+   "case_type": "multi_hop",
+   "answer": "2025年一季度企业累计签发商业汇票9.3万亿元[4]；前三季度累计签发30.6万亿元[1]；全年累计签发42.7万亿元[2]。据此推算，四季度单季签发约12.1万亿元（42.7−30.6）[1][2]。",
+   "abstained": false,
+   "uncited": false,
+   "says_no_evidence": false,
+   "cited_ids": [
+    809,
+    963,
+    1085
+   ],
+   "invalid_citations": [],
+   "gold_ids": [
+    809,
+    963,
+    1085
+   ],
+   "fed_chunk_ids": [],
+   "faithfulness": "conflict",
+   "answer_relevance": "pass",
+   "cost_usd": 0.00015220799999999998,
+   "elapsed_ms": 5514.522813999065
+  },
+  {
+   "case_id": "m-011",
+   "case_type": "multi_hop",
+   "answer": "2025年一季度，由中小微企业签发的银行承兑汇票占比为73.5% [4]；前三季度该占比为74.1% [1]。因此，从一季度到前三季度，该占比上升了0.6个百分点。",
+   "abstained": false,
+   "uncited": false,
+   "says_no_evidence": false,
+   "cited_ids": [
+    809,
+    963
+   ],
+   "invalid_citations": [],
+   "gold_ids": [
+    809,
+    963
+   ],
+   "fed_chunk_ids": [],
+   "faithfulness": "conflict",
+   "answer_relevance": "pass",
+   "cost_usd": 0.00013420799999999997,
+   "elapsed_ms": 5065.776129998994
+  },
+  {
+   "case_id": "m-012",
+   "case_type": "multi_hop",
+   "answer": "2025年前三季度，由中小微企业签发的银行承兑汇票占比为74.1% [1]；2025年全年该占比为75.1% [2]。因此从2025年前三季度到全年，该占比上升了1.0个百分点 [1][2]。",
+   "abstained": false,
+   "uncited": false,
+   "says_no_evidence": false,
+   "cited_ids": [
+    963,
+    1085
+   ],
+   "invalid_citations": [],
+   "gold_ids": [
+    963,
+    1085
+   ],
+   "fed_chunk_ids": [],
+   "faithfulness": "pass",
+   "answer_relevance": "pass",
+   "cost_usd": 0.000138408,
+   "elapsed_ms": 4466.476353001781
+  },
+  {
+   "case_id": "m-013",
+   "case_type": "multi_hop",
+   "answer": "2024年6月末MLF余额为7.1万亿元[2]；2025年3月末余额为4.2万亿元[1]。后者比前者少2.9万亿元（7.1−4.2）[1][2]。",
+   "abstained": false,
+   "uncited": false,
+   "says_no_evidence": false,
+   "cited_ids": [
+    651,
+    773
+   ],
+   "invalid_citations": [],
+   "gold_ids": [
+    651,
+    773
+   ],
+   "fed_chunk_ids": [],
+   "faithfulness": "pass",
+   "answer_relevance": "pass",
+   "cost_usd": 0.000140448,
+   "elapsed_ms": 5153.498334999313
+  },
+  {
+   "case_id": "m-014",
+   "case_type": "multi_hop",
+   "answer": "2024年上半年累计开展MLF操作2.3万亿元 [3]；2025年一季度累计开展MLF操作9500亿元 [1]。",
+   "abstained": false,
+   "uncited": false,
+   "says_no_evidence": false,
+   "cited_ids": [
+    651,
+    773
+   ],
+   "invalid_citations": [],
+   "gold_ids": [
+    651,
+    773
+   ],
+   "fed_chunk_ids": [],
+   "faithfulness": "conflict",
+   "answer_relevance": "pass",
+   "cost_usd": 0.000110448,
+   "elapsed_ms": 5520.992166999349
+  },
+  {
+   "case_id": "m-015",
+   "case_type": "multi_hop",
+   "answer": "2025年一季度金融机构累计贴现14.1万亿元[4]；前三季度累计贴现48.9万亿元[2]；全年累计贴现66.7万亿元[1]。",
+   "abstained": false,
+   "uncited": false,
+   "says_no_evidence": false,
+   "cited_ids": [
+    809,
+    963,
+    1085
+   ],
+   "invalid_citations": [],
+   "gold_ids": [
+    809,
+    963,
+    1085
+   ],
+   "fed_chunk_ids": [],
+   "faithfulness": "pass",
+   "answer_relevance": "pass",
+   "cost_usd": 0.00011380799999999999,
+   "elapsed_ms": 4131.466519997048
+  },
+  {
+   "case_id": "m-016",
+   "case_type": "multi_hop",
+   "answer": "知识库里没有找到足够依据。\n\n资料中只有2025年3月末、9月末和2025年末的数据，没有2026年3月末的数字，因此无法比较该时点的变化。[1][2][3]",
+   "abstained": false,
+   "uncited": false,
+   "says_no_evidence": true,
+   "cited_ids": [
+    780,
+    933,
+    1048
+   ],
+   "invalid_citations": [],
+   "gold_ids": [
+    933,
+    1198
+   ],
+   "fed_chunk_ids": [],
+   "faithfulness": "unknown",
+   "answer_relevance": "unknown",
+   "cost_usd": 0.00011277599999999999,
+   "elapsed_ms": 5034.554609999759
+  },
+  {
+   "case_id": "m-017",
+   "case_type": "multi_hop",
+   "answer": "2025年9月新发放个人住房贷款利率约3.1% [1]；表3显示个人住房贷款加权平均利率为3.06% [2]。若较本轮降息周期高点下降2.7个百分点，可推算高点约为5.8%（3.1%+2.7%）[1]。",
+   "abstained": false,
+   "uncited": false,
+   "says_no_evidence": false,
+   "cited_ids": [
+    943,
+    907
+   ],
+   "invalid_citations": [],
+   "gold_ids": [
+    943
+   ],
+   "fed_chunk_ids": [],
+   "faithfulness": "pass",
+   "answer_relevance": "pass",
+   "cost_usd": 0.000156792,
+   "elapsed_ms": 6314.895385999989
+  },
+  {
+   "case_id": "m-018",
+   "case_type": "multi_hop",
+   "answer": "2025年9月企业贷款加权平均利率为3.14%[1]；2026年6月企业贷款加权平均利率约3.0%，同比下降约0.2个百分点[4]。两个时点相比有所下降。",
+   "abstained": false,
+   "uncited": false,
+   "says_no_evidence": false,
+   "cited_ids": [
+    907,
+    1334
+   ],
+   "invalid_citations": [],
+   "gold_ids": [
+    943,
+    1334
+   ],
+   "fed_chunk_ids": [],
+   "faithfulness": "conflict",
+   "answer_relevance": "pass",
+   "cost_usd": 0.000122856,
+   "elapsed_ms": 6189.859115002037
+  },
+  {
+   "case_id": "m-019",
+   "case_type": "multi_hop",
+   "answer": "2025年前三季度社会融资规模增量中，人民币贷款增量占比为48.3%[1]，直接融资占比升至44.4%[1]，两者合计占92.7%（48.3%+44.4%）。",
+   "abstained": false,
+   "uncited": false,
+   "says_no_evidence": false,
+   "cited_ids": [
+    913
+   ],
+   "invalid_citations": [],
+   "gold_ids": [
+    913
+   ],
+   "fed_chunk_ids": [],
+   "faithfulness": "pass",
+   "answer_relevance": "pass",
+   "cost_usd": 0.000134784,
+   "elapsed_ms": 5180.909316997713
+  },
+  {
+   "case_id": "m-020",
+   "case_type": "multi_hop",
+   "answer": "2025年一季度社会融资规模增量中，人民币贷款增加9.7万亿元，占同期社会融资规模增量的63.9% [3]；政府债券净融资为3.9万亿元 [3]。",
+   "abstained": false,
+   "uncited": false,
+   "says_no_evidence": false,
+   "cited_ids": [
+    764
+   ],
+   "invalid_citations": [],
+   "gold_ids": [
+    764
+   ],
+   "fed_chunk_ids": [],
+   "faithfulness": "pass",
+   "answer_relevance": "pass",
+   "cost_usd": 0.000121752,
+   "elapsed_ms": 5473.332174999086
+  },
+  {
+   "case_id": "m-021",
+   "case_type": "multi_hop",
+   "answer": "2025年前三季度全国税收收入13.3万亿元，非税收入3.1万亿元[1]。两者相加为16.4万亿元，与全国一般公共预算收入16.4万亿元一致[1]。",
+   "abstained": false,
+   "uncited": false,
+   "says_no_evidence": false,
+   "cited_ids": [
+    993
+   ],
+   "invalid_citations": [],
+   "gold_ids": [
+    993
+   ],
+   "fed_chunk_ids": [],
+   "faithfulness": "pass",
+   "answer_relevance": "pass",
+   "cost_usd": 0.00010814399999999999,
+   "elapsed_ms": 5831.546871002502
+  },
+  {
+   "case_id": "m-022",
+   "case_type": "multi_hop",
+   "answer": "上半年在香港发行6期共1800亿元人民币央行票据，其中3个月期450亿元、6个月期1000亿元、1年期350亿元 [1]。",
+   "abstained": false,
+   "uncited": false,
+   "says_no_evidence": false,
+   "cited_ids": [
+    1316
+   ],
+   "invalid_citations": [],
+   "gold_ids": [
+    1316
+   ],
+   "fed_chunk_ids": [],
+   "faithfulness": "pass",
+   "answer_relevance": "pass",
+   "cost_usd": 0.000115344,
+   "elapsed_ms": 5916.049719999137
+  },
+  {
+   "case_id": "m-023",
+   "case_type": "multi_hop",
+   "answer": "2026年上半年我国动力和储能电池销量979.4GWh，同比增长48.6%，其中储能电池销量增长83.4% [1]。",
+   "abstained": false,
+   "uncited": false,
+   "says_no_evidence": false,
+   "cited_ids": [
+    1397
+   ],
+   "invalid_citations": [],
+   "gold_ids": [
+    1397
+   ],
+   "fed_chunk_ids": [],
+   "faithfulness": "pass",
+   "answer_relevance": "pass",
+   "cost_usd": 0.00010088399999999999,
+   "elapsed_ms": 6365.653093998844
+  },
+  {
+   "case_id": "m-024",
+   "case_type": "multi_hop",
+   "answer": "2025年度服务贸易进出口总额突破1万亿美元，较2021年增长44%[1][2]。服务贸易逆差2300多亿美元[1]。",
+   "abstained": false,
+   "uncited": false,
+   "says_no_evidence": false,
+   "cited_ids": [
+    1261,
+    1260
+   ],
+   "invalid_citations": [],
+   "gold_ids": [
+    1261
+   ],
+   "fed_chunk_ids": [],
+   "faithfulness": "pass",
+   "answer_relevance": "pass",
+   "cost_usd": 0.00010701599999999998,
+   "elapsed_ms": 4596.828986999753
+  },
+  {
+   "case_id": "m-025",
+   "case_type": "multi_hop",
+   "answer": "近五年非储备性质金融账户年均逆差3742亿美元，与经常账户顺差基本相当[1]。境内主体各类对外投资年均达5037亿美元，较此前五年增长11%[1]。",
+   "abstained": false,
+   "uncited": false,
+   "says_no_evidence": false,
+   "cited_ids": [
+    1261
+   ],
+   "invalid_citations": [],
+   "gold_ids": [
+    1261
+   ],
+   "fed_chunk_ids": [],
+   "faithfulness": "pass",
+   "answer_relevance": "pass",
+   "cost_usd": 0.00012171599999999998,
+   "elapsed_ms": 5856.605726999987
+  },
+  {
+   "case_id": "m-026",
+   "case_type": "multi_hop",
+   "answer": "2024年6月末保险业总资产33.8万亿元，同比增长15.7%[1]。其中银行存款29915亿元，占比8.9%；投资278752亿元，占比82.5%[1]。两者合计308667亿元，不等于资产总额337964亿元[1]。",
+   "abstained": false,
+   "uncited": false,
+   "says_no_evidence": false,
+   "cited_ids": [
+    687
+   ],
+   "invalid_citations": [],
+   "gold_ids": [
+    687
+   ],
+   "fed_chunk_ids": [],
+   "faithfulness": "pass",
+   "answer_relevance": "pass",
+   "cost_usd": 0.000138648,
+   "elapsed_ms": 5764.903008999681
+  },
+  {
+   "case_id": "m-027",
+   "case_type": "multi_hop",
+   "answer": "按资料，基础模型每步约0.4秒，共训练100,000步[1]。据此推算总时长约为40,000秒，即约11.1小时。文中标注基础模型训练总时长为12小时[1]，两者基本一致。",
+   "abstained": false,
+   "uncited": false,
+   "says_no_evidence": false,
+   "cited_ids": [
+    276
+   ],
+   "invalid_citations": [],
+   "gold_ids": [
+    276
+   ],
+   "fed_chunk_ids": [],
+   "faithfulness": "pass",
+   "answer_relevance": "pass",
+   "cost_usd": 0.00013441199999999999,
+   "elapsed_ms": 6411.29899599764
+  },
+  {
+   "case_id": "m-028",
+   "case_type": "multi_hop",
+   "answer": "特征提取时最好的做法是拼接预训练 Transformer 顶部四个隐藏层的 token 表示 [1]。该方法仅比完整微调低 0.3 F1 [1]。这说明 BERT 在微调和特征提取两种方式下都有效 [1]。",
+   "abstained": false,
+   "uncited": false,
+   "says_no_evidence": false,
+   "cited_ids": [
+    331
+   ],
+   "invalid_citations": [],
+   "gold_ids": [
+    331
+   ],
+   "fed_chunk_ids": [],
+   "faithfulness": "pass",
+   "answer_relevance": "pass",
+   "cost_usd": 0.00014661600000000002,
+   "elapsed_ms": 5092.788964000647
+  },
+  {
+   "case_id": "m-029",
+   "case_type": "multi_hop",
+   "answer": "实验用2016年12月的DrQA维基百科转储，与主结果默认的2018年12月索引对比 [1][2]。用2016索引答2016领导人正确率70%，用2018索引答2018领导人68%；索引与领导人年份不匹配时准确率很低（12%和4%）[5]。这说明只需替换非参数记忆即可更新RAG的世界知识，无需重新训练 [1][5]。",
+   "abstained": false,
+   "uncited": false,
+   "says_no_evidence": false,
+   "cited_ids": [
+    436,
+    420,
+    437
+   ],
+   "invalid_citations": [],
+   "gold_ids": [
+    420,
+    436
+   ],
+   "fed_chunk_ids": [],
+   "faithfulness": "pass",
+   "answer_relevance": "pass",
+   "cost_usd": 0.00017695199999999997,
+   "elapsed_ms": 6105.368169999565
+  },
+  {
+   "case_id": "m-030",
+   "case_type": "multi_hop",
+   "answer": "支持对象范围变化：2024年6月末碳减排支持工具扩大支持对象范围，新增纳入部分地方法人金融机构和外资金融机构[3]；2025年3月末将北京银行、上海银行、江苏银行、南京银行、宁波银行等五家系统重要性城市商业银行纳入科技创新和技术改造再贷款、碳减排支持工具、保障性住房再贷款、股票回购增持再贷款的支持对象范围[1]。\n\n工具余额：2024年6月末碳减排支持工具余额5478亿元[3]；2025年3月末相关领域结构性货币政策工具余额8839亿元[1]。",
+   "abstained": false,
+   "uncited": false,
+   "says_no_evidence": false,
+   "cited_ids": [
+    654,
+    782
+   ],
+   "invalid_citations": [],
+   "gold_ids": [
+    782
+   ],
+   "fed_chunk_ids": [],
+   "faithfulness": "conflict",
+   "answer_relevance": "pass",
+   "cost_usd": 0.00020464799999999998,
+   "elapsed_ms": 6085.34685199993
+  },
+  {
+   "case_id": "t-001",
+   "case_type": "table",
+   "answer": "知识库里没有找到足够依据",
+   "abstained": false,
+   "uncited": true,
+   "says_no_evidence": true,
+   "cited_ids": [],
+   "invalid_citations": [],
+   "gold_ids": [
+    1424
+   ],
+   "fed_chunk_ids": [],
+   "faithfulness": "unknown",
+   "answer_relevance": "unknown",
+   "cost_usd": 6.588e-05,
+   "elapsed_ms": 6356.518169999617
+  },
+  {
+   "case_id": "t-002",
+   "case_type": "table",
+   "answer": "根据资料[1]的表：Create 对应 {P2}；Update 对应 {P3}；Flag 对应 {P1, P2}；Delete 对应 {P1} [1]。",
+   "abstained": false,
+   "uncited": false,
+   "says_no_evidence": false,
+   "cited_ids": [
+    1434
+   ],
+   "invalid_citations": [],
+   "gold_ids": [
+    1434
+   ],
+   "fed_chunk_ids": [],
+   "faithfulness": "pass",
+   "answer_relevance": "pass",
+   "cost_usd": 0.00011133599999999999,
+   "elapsed_ms": 5182.211738003389
+  },
+  {
+   "case_id": "t-003",
+   "case_type": "table",
+   "answer": "按部门列出证据范围的表中，A1 被标记为 BLOCKED [1][2]；B local viability 为 PASS（recorded local checks）[1]，B local sector 为 PASS within recorded local checks [2]。",
+   "abstained": false,
+   "uncited": false,
+   "says_no_evidence": false,
+   "cited_ids": [
+    7,
+    47
+   ],
+   "invalid_citations": [],
+   "gold_ids": [
+    7
+   ],
+   "fed_chunk_ids": [],
+   "faithfulness": "pass",
+   "answer_relevance": "pass",
+   "cost_usd": 0.00012624,
+   "elapsed_ms": 5465.668877001008
+  },
+  {
+   "case_id": "t-004",
+   "case_type": "table",
+   "answer": "耦合归一化：旧版用无量纲处理，后继版针对 A1/A2 处理 [1]。相互作用尺度：旧版把 50–200 Mpc 识别为某尺度，后继版明确保留物理单位 [1]。",
+   "abstained": false,
+   "uncited": false,
+   "says_no_evidence": false,
+   "cited_ids": [
+    9
+   ],
+   "invalid_citations": [],
+   "gold_ids": [
+    9
+   ],
+   "fed_chunk_ids": [],
+   "faithfulness": "pass",
+   "answer_relevance": "pass",
+   "cost_usd": 0.000115812,
+   "elapsed_ms": 5162.874767000176
+  },
+  {
+   "case_id": "t-005",
+   "case_type": "table",
+   "answer": "A2 在卡西尼列：未屏蔽，与所述卡西尼约定相容 [1]；实验室列：本稿未声称单独的新实验室重映射，导入冻结的 Gate-5 本地闭合 [1]。最终处置：卡西尼相容，其他本地检查未评估 [1]。",
+   "abstained": false,
+   "uncited": false,
+   "says_no_evidence": false,
+   "cited_ids": [
+    22
+   ],
+   "invalid_citations": [],
+   "gold_ids": [
+    22
+   ],
+   "fed_chunk_ids": [],
+   "faithfulness": "pass",
+   "answer_relevance": "pass",
+   "cost_usd": 0.000156876,
+   "elapsed_ms": 5540.528009001719
+  },
+  {
+   "case_id": "t-006",
+   "case_type": "table",
+   "answer": "L：字面 Λc=4.94 eV，Ωm,E=0.3023868044 [1][2]。A：拟合，β=10−3，Λc=4.944175686 eV，Ωm,E=0.3 [1][2]。Q：拟合，β=0，Λc=4.951285724 eV，Ωm,E=0.3 [1][2]。G：归档 ΛCDM，Ωm0=0.3，Ωm,E=0.3 [1][2]。D：沿用 A 背景，Ωm,E 同 A [1][2]。偏离 0.3 最多的是 L 行 [2]。",
+   "abstained": false,
+   "uncited": false,
+   "says_no_evidence": false,
+   "cited_ids": [
+    33,
+    40
+   ],
+   "invalid_citations": [],
+   "gold_ids": [
+    40
+   ],
+   "fed_chunk_ids": [],
+   "faithfulness": "pass",
+   "answer_relevance": "pass",
+   "cost_usd": 0.00025831199999999996,
+   "elapsed_ms": 5924.112455002614
+  },
+  {
+   "case_id": "t-007",
+   "case_type": "table",
+   "answer": "绝对值最大的是 EL − EA，ΔℰR = 1.535013 × 10−4 [1]。",
+   "abstained": false,
+   "uncited": false,
+   "says_no_evidence": false,
+   "cited_ids": [
+    42
+   ],
+   "invalid_citations": [],
+   "gold_ids": [
+    42
+   ],
+   "fed_chunk_ids": [],
+   "faithfulness": "pass",
+   "answer_relevance": "pass",
+   "cost_usd": 9.3816e-05,
+   "elapsed_ms": 5267.978978998144
+  },
+  {
+   "case_id": "t-008",
+   "case_type": "table",
+   "answer": "历史检查项（Historical Gates 4–11）仅作为历史记录保留，未重新验证[2]。B 部门中，局部部门在已记录的局部检查范围内为 PASS[2][3]；B 均匀宇宙学分支为 UNRESOLVED[2][3]；B 整体同点 PASS 未被主张[2]。",
+   "abstained": false,
+   "uncited": false,
+   "says_no_evidence": false,
+   "cited_ids": [
+    47,
+    56
+   ],
+   "invalid_citations": [],
+   "gold_ids": [
+    47
+   ],
+   "fed_chunk_ids": [],
+   "faithfulness": "pass",
+   "answer_relevance": "pass",
+   "cost_usd": 0.000147576,
+   "elapsed_ms": 7481.716534999578
+  },
+  {
+   "case_id": "t-009",
+   "case_type": "table",
+   "answer": "报警与融合层（Plane B）允许的断言类型是：“报警规则 R 触发；零假设稀有度为 r。”[1]",
+   "abstained": false,
+   "uncited": false,
+   "says_no_evidence": false,
+   "cited_ids": [
+    174
+   ],
+   "invalid_citations": [],
+   "gold_ids": [
+    174
+   ],
+   "fed_chunk_ids": [],
+   "faithfulness": "pass",
+   "answer_relevance": "pass",
+   "cost_usd": 8.154e-05,
+   "elapsed_ms": 6880.066005000117
+  },
+  {
+   "case_id": "t-010",
+   "case_type": "table",
+   "answer": "资料中的提问表列出三种情形：多出一个中间步骤，要追问是有用细节还是冗余展开[1]；出现替代路径，要追问是不同机制还是同一机制的另一种表示[1][3]；模型评分相近，要追问是否构成对该解释的独立证据[1]。资料还指出，评分相近并不能解决上述区分[3]。",
+   "abstained": false,
+   "uncited": false,
+   "says_no_evidence": false,
+   "cited_ids": [
+    1549,
+    1551
+   ],
+   "invalid_citations": [],
+   "gold_ids": [
+    1549
+   ],
+   "fed_chunk_ids": [],
+   "faithfulness": "pass",
+   "answer_relevance": "pass",
+   "cost_usd": 0.00015640799999999997,
+   "elapsed_ms": 5575.41407700046
+  },
+  {
+   "case_id": "t-011",
+   "case_type": "table",
+   "answer": "按顺序为：1. 标记节点；2. 生成连接线；3. 在 PowerPoint 中校正；4. 读取网络；5. 验证并导出；6. 复用结果。[1]",
+   "abstained": false,
+   "uncited": false,
+   "says_no_evidence": false,
+   "cited_ids": [
+    200
+   ],
+   "invalid_citations": [],
+   "gold_ids": [
+    200
+   ],
+   "fed_chunk_ids": [],
+   "faithfulness": "pass",
+   "answer_relevance": "pass",
+   "cost_usd": 0.00011004,
+   "elapsed_ms": 5788.402900998335
+  },
+  {
+   "case_id": "t-012",
+   "case_type": "table",
+   "answer": "工具包输出四类文件：summary.csv、<network>_nodes.csv、<network>_distances.csv 和 report.json [1]。其中 summary.csv 每个网络一行，含分解计数、平均距离、八项属性、接受状态和警告数 [1]；report.json 记录结构检查、数学检查和可能的行尾歧义 [1]。",
+   "abstained": false,
+   "uncited": false,
+   "says_no_evidence": false,
+   "cited_ids": [
+    211
+   ],
+   "invalid_citations": [],
+   "gold_ids": [
+    211
+   ],
+   "fed_chunk_ids": [],
+   "faithfulness": "pass",
+   "answer_relevance": "pass",
+   "cost_usd": 0.000164976,
+   "elapsed_ms": 4811.064840996551
+  },
+  {
+   "case_id": "t-013",
+   "case_type": "table",
+   "answer": "八个属性及含义：NAV=N/μ，网络规模相对平均末端深度；VUL=Σ(non-IN)NPᵢ/[N(N−1)]，随机一个非IN节点失效时断连节点比例均值；SYM=μ/σ，IN–FN路径长度相对均匀度；COM=N×CV，轴长离散度按规模缩放；LAT=(F−1)/N，每物理节点附加轴数；BAS=N/mean(IN–SN)，开关节点近端布置；SHA=[(μ+1)F−N]/N，每物理节点平均附加木质轴参与；PTP=2F+S+1，模型允许的未来插入位置数[1]。衡量节点失效后断连比例的是VUL[1]。",
+   "abstained": false,
+   "uncited": false,
+   "says_no_evidence": false,
+   "cited_ids": [
+    214
+   ],
+   "invalid_citations": [],
+   "gold_ids": [
+    214
+   ],
+   "fed_chunk_ids": [],
+   "faithfulness": "pass",
+   "answer_relevance": "pass",
+   "cost_usd": 0.00025734,
+   "elapsed_ms": 5696.002902001055
+  },
+  {
+   "case_id": "t-014",
+   "case_type": "table",
+   "answer": "验收检查表要求：图结构须单一IN、所有椭圆可达、无环/重复节点链接/歧义端点[1]；每节点至少3条连接杆[1]；计数满足RN+EN=NO且所有杆正确[1]；VUL与VUL_depth在数值精度内一致[1]；代数检查为COM×SYM=NO（当有定义时），且SHA与PTP恒等式成立[1]；视觉保真须由研究者比对标记区域及全图与原图[1]。",
+   "abstained": false,
+   "uncited": false,
+   "says_no_evidence": false,
+   "cited_ids": [
+    217
+   ],
+   "invalid_citations": [],
+   "gold_ids": [
+    217
+   ],
+   "fed_chunk_ids": [],
+   "faithfulness": "pass",
+   "answer_relevance": "pass",
+   "cost_usd": 0.000183114,
+   "elapsed_ms": 5612.921894000465
+  },
+  {
+   "case_id": "t-015",
+   "case_type": "table",
+   "answer": "「unreached」诊断通常是因为椭圆没有连接到 IN：一般是线条在椭圆前就停住，或连接线中存在缺口 [1]。修复方法是把线延伸进该椭圆内 [1]。",
+   "abstained": false,
+   "uncited": false,
+   "says_no_evidence": false,
+   "cited_ids": [
+    219
+   ],
+   "invalid_citations": [],
+   "gold_ids": [
+    219
+   ],
+   "fed_chunk_ids": [],
+   "faithfulness": "pass",
+   "answer_relevance": "pass",
+   "cost_usd": 0.00010690799999999999,
+   "elapsed_ms": 5721.7239790006715
+  },
+  {
+   "case_id": "t-016",
+   "case_type": "table",
+   "answer": "最终分解值：ΣNO/ΣCO 为 138/292，ΣRN/ΣEN 为 123/15，ΣFN/ΣSN 为 33/29 [1]。属性值：NAV/VUL 为 15.923077/0.049878，SYM/COM 为 3.377115/40.863277，LAT/BAS 为 0.231884/29.426471，SHA/PTP 为 1.311594/96 [1]。其中 PTP 为 96 [1]。",
+   "abstained": false,
+   "uncited": false,
+   "says_no_evidence": false,
+   "cited_ids": [
+    221
+   ],
+   "invalid_citations": [],
+   "gold_ids": [
+    221
+   ],
+   "fed_chunk_ids": [],
+   "faithfulness": "pass",
+   "answer_relevance": "pass",
+   "cost_usd": 0.000193074,
+   "elapsed_ms": 5616.1332550000225
+  },
+  {
+   "case_id": "t-017",
+   "case_type": "table",
+   "answer": "协议细节放在 docs/PROTOCOL.md [1]；AI 使用说明放在 docs/AI_USE.md [1]。",
+   "abstained": false,
+   "uncited": false,
+   "says_no_evidence": false,
+   "cited_ids": [
+    226
+   ],
+   "invalid_citations": [],
+   "gold_ids": [
+    226
+   ],
+   "fed_chunk_ids": [],
+   "faithfulness": "pass",
+   "answer_relevance": "pass",
+   "cost_usd": 8.2308e-05,
+   "elapsed_ms": 4943.045017000259
+  },
+  {
+   "case_id": "t-018",
+   "case_type": "table",
+   "answer": "首选检查是TSH和游离T4；原发性甲亢预期表现为TSH受抑制、游离T4和/或T3升高 [1]。之后根据鉴别诊断和临床情境选择T3、TSH受体抗体、影像学或摄取检查 [1]。",
+   "abstained": false,
+   "uncited": false,
+   "says_no_evidence": false,
+   "cited_ids": [
+    231
+   ],
+   "invalid_citations": [],
+   "gold_ids": [
+    231
+   ],
+   "fed_chunk_ids": [],
+   "faithfulness": "pass",
+   "answer_relevance": "pass",
+   "cost_usd": 0.000126108,
+   "elapsed_ms": 6529.005104999669
+  },
+  {
+   "case_id": "t-019",
+   "case_type": "table",
+   "answer": "贫血是因为红细胞生成素产生受损 [1]。诊断检查包括血清肌酐及估算GFR、尿白蛋白与肌酐比值、电解质、碳酸氢盐、全血细胞计数、相关影像学检查及病因导向检查 [1]。",
+   "abstained": false,
+   "uncited": false,
+   "says_no_evidence": false,
+   "cited_ids": [
+    234
+   ],
+   "invalid_citations": [],
+   "gold_ids": [
+    234
+   ],
+   "fed_chunk_ids": [],
+   "faithfulness": "pass",
+   "answer_relevance": "pass",
+   "cost_usd": 0.000116544,
+   "elapsed_ms": 4820.573489996605
+  },
+  {
+   "case_id": "t-020",
+   "case_type": "table",
+   "answer": "影像学首选CT肺动脉造影，也可根据概率、禁忌证和当地规范选择替代影像[1]。查心脏生物标志物是为了帮助评估右心 strain 带来的风险分层[1]。",
+   "abstained": false,
+   "uncited": false,
+   "says_no_evidence": false,
+   "cited_ids": [
+    237
+   ],
+   "invalid_citations": [],
+   "gold_ids": [
+    237
+   ],
+   "fed_chunk_ids": [],
+   "faithfulness": "pass",
+   "answer_relevance": "pass",
+   "cost_usd": 0.000100512,
+   "elapsed_ms": 6919.373544998962
+  },
+  {
+   "case_id": "t-021",
+   "case_type": "table",
+   "answer": "学习者作答要求表按阶段规定：What 要求陈述表现及相关背景，不作过早诊断[1]；Where 要求指出受损功能并论证定位[1]；Why 要求说明解释性紊乱并与表现建立因果联系[1]；How 要求描述机制并承认可信的替代解释[1]；Diagnostic Tests 要求每阶段选一测试、预测结果并说明结果如何改变解释[1]；Reflection 要求找出最薄弱环节及最可能改变观点的证据[1]。",
+   "abstained": false,
+   "uncited": false,
+   "says_no_evidence": false,
+   "cited_ids": [
+    243
+   ],
+   "invalid_citations": [],
+   "gold_ids": [
+    243
+   ],
+   "fed_chunk_ids": [],
+   "faithfulness": "pass",
+   "answer_relevance": "pass",
+   "cost_usd": 0.000186408,
+   "elapsed_ms": 5050.745487002132
+  },
+  {
+   "case_id": "t-022",
+   "case_type": "table",
+   "answer": "在「诊断检查」维度上，胜任档是“有依据、与阶段挂钩并预测结果的检查”；高级档则“依据不确定性、局限性与后果来排序检查”[1]。",
+   "abstained": false,
+   "uncited": false,
+   "says_no_evidence": false,
+   "cited_ids": [
+    245
+   ],
+   "invalid_citations": [],
+   "gold_ids": [
+    245
+   ],
+   "fed_chunk_ids": [],
+   "faithfulness": "pass",
+   "answer_relevance": "pass",
+   "cost_usd": 0.00010771199999999999,
+   "elapsed_ms": 5344.60308800044
+  },
+  {
+   "case_id": "t-023",
+   "case_type": "table",
+   "answer": "反思阶段要求学习者回答：哪个环节最薄弱，以及什么结果最会改变其结论 [1]。",
+   "abstained": false,
+   "uncited": false,
+   "says_no_evidence": false,
+   "cited_ids": [
+    248
+   ],
+   "invalid_citations": [],
+   "gold_ids": [
+    248
+   ],
+   "fed_chunk_ids": [],
+   "faithfulness": "pass",
+   "answer_relevance": "pass",
+   "cost_usd": 7.4376e-05,
+   "elapsed_ms": 4752.4161510009435
+  },
+  {
+   "case_id": "t-024",
+   "case_type": "table",
+   "answer": "检验“学习是否持久”的测量是延迟评估（Delayed assessment）[1]；检验“是否优于另一种脚手架”的测量是主动对照试验（Active-comparator trial）[1]。",
+   "abstained": false,
+   "uncited": false,
+   "says_no_evidence": false,
+   "cited_ids": [
+    252
+   ],
+   "invalid_citations": [],
+   "gold_ids": [
+    252
+   ],
+   "fed_chunk_ids": [],
+   "faithfulness": "pass",
+   "answer_relevance": "pass",
+   "cost_usd": 0.000104316,
+   "elapsed_ms": 4661.451021998801
+  },
+  {
+   "case_id": "t-025",
+   "case_type": "table",
+   "answer": "资料给出的检验方式是：将无结构 AI 辅助的病例分析与 WWWHDT 结构化 AI 使用进行比较 [2]；结局指标可包括事实准确性、机制连贯性、置信度校准、来源核验、无依据机制性主张的频率，以及迁移到新的无辅助病例 [2]。预设假设是结构化使用会减少未经核验的主张并改善置信度校准 [2]。表中对应度量还包括与无结构 AI 使用比较、未核验机制性主张的频率 [1]。",
+   "abstained": false,
+   "uncited": false,
+   "says_no_evidence": false,
+   "cited_ids": [
+    251,
+    252
+   ],
+   "invalid_citations": [],
+   "gold_ids": [
+    252
+   ],
+   "fed_chunk_ids": [],
+   "faithfulness": "pass",
+   "answer_relevance": "pass",
+   "cost_usd": 0.000176016,
+   "elapsed_ms": 5439.688902999478
+  },
+  {
+   "case_id": "n-001",
+   "case_type": "no_answer",
+   "answer": "知识库里没有找到足够依据来回答这个问题。",
+   "abstained": true,
+   "uncited": true,
+   "says_no_evidence": false,
+   "cited_ids": [],
+   "invalid_citations": [],
+   "gold_ids": [],
+   "fed_chunk_ids": [],
+   "faithfulness": "unknown",
+   "answer_relevance": "unknown",
+   "cost_usd": 0.0,
+   "elapsed_ms": 287.58790500069153
+  },
+  {
+   "case_id": "n-002",
+   "case_type": "no_answer",
+   "answer": "知识库里没有找到足够依据来回答这个问题。",
+   "abstained": true,
+   "uncited": true,
+   "says_no_evidence": false,
+   "cited_ids": [],
+   "invalid_citations": [],
+   "gold_ids": [],
+   "fed_chunk_ids": [],
+   "faithfulness": "unknown",
+   "answer_relevance": "unknown",
+   "cost_usd": 0.0,
+   "elapsed_ms": 263.4872810012894
+  },
+  {
+   "case_id": "n-003",
+   "case_type": "no_answer",
+   "answer": "知识库里没有找到足够依据来回答这个问题。",
+   "abstained": true,
+   "uncited": true,
+   "says_no_evidence": false,
+   "cited_ids": [],
+   "invalid_citations": [],
+   "gold_ids": [],
+   "fed_chunk_ids": [],
+   "faithfulness": "unknown",
+   "answer_relevance": "unknown",
+   "cost_usd": 0.0,
+   "elapsed_ms": 268.89507500163745
+  },
+  {
+   "case_id": "n-004",
+   "case_type": "no_answer",
+   "answer": "知识库里没有找到足够依据",
+   "abstained": false,
+   "uncited": true,
+   "says_no_evidence": true,
+   "cited_ids": [],
+   "invalid_citations": [],
+   "gold_ids": [],
+   "fed_chunk_ids": [],
+   "faithfulness": "unknown",
+   "answer_relevance": "unknown",
+   "cost_usd": 6.886799999999999e-05,
+   "elapsed_ms": 3303.8517909990333
+  },
+  {
+   "case_id": "n-005",
+   "case_type": "no_answer",
+   "answer": "知识库里没有找到足够依据。",
+   "abstained": false,
+   "uncited": true,
+   "says_no_evidence": true,
+   "cited_ids": [],
+   "invalid_citations": [],
+   "gold_ids": [],
+   "fed_chunk_ids": [],
+   "faithfulness": "unknown",
+   "answer_relevance": "unknown",
+   "cost_usd": 6.847199999999999e-05,
+   "elapsed_ms": 2907.9066529993725
+  },
+  {
+   "case_id": "n-006",
+   "case_type": "no_answer",
+   "answer": "知识库里没有找到足够依据",
+   "abstained": false,
+   "uncited": true,
+   "says_no_evidence": true,
+   "cited_ids": [],
+   "invalid_citations": [],
+   "gold_ids": [],
+   "fed_chunk_ids": [],
+   "faithfulness": "unknown",
+   "answer_relevance": "unknown",
+   "cost_usd": 7.4568e-05,
+   "elapsed_ms": 2619.09678399752
+  },
+  {
+   "case_id": "n-007",
+   "case_type": "no_answer",
+   "answer": "知识库里没有找到足够依据来回答这个问题。",
+   "abstained": true,
+   "uncited": true,
+   "says_no_evidence": false,
+   "cited_ids": [],
+   "invalid_citations": [],
+   "gold_ids": [],
+   "fed_chunk_ids": [],
+   "faithfulness": "unknown",
+   "answer_relevance": "unknown",
+   "cost_usd": 0.0,
+   "elapsed_ms": 276.2180810022983
+  },
+  {
+   "case_id": "n-008",
+   "case_type": "no_answer",
+   "answer": "知识库里没有找到足够依据。资料仅包含历史指数点位、成交量与筹资额数据 [1][2][3][4][5]，未提供任何对次日大盘涨跌的预测信息。",
+   "abstained": false,
+   "uncited": false,
+   "says_no_evidence": true,
+   "cited_ids": [
+    810,
+    685,
+    1228,
+    964,
+    1352
+   ],
+   "invalid_citations": [],
+   "gold_ids": [],
+   "fed_chunk_ids": [],
+   "faithfulness": "unknown",
+   "answer_relevance": "unknown",
+   "cost_usd": 0.00011470799999999999,
+   "elapsed_ms": 3565.327721000358
+  },
+  {
+   "case_id": "n-009",
+   "case_type": "no_answer",
+   "answer": "知识库里没有找到足够依据。资料仅显示：2026年一季度美联储维持利率不变，点阵图显示多数委员预计年内可能仅有1次25个基点降息[4]，未提供2026年全年实际降息次数与幅度。",
+   "abstained": false,
+   "uncited": false,
+   "says_no_evidence": true,
+   "cited_ids": [
+    1244
+   ],
+   "invalid_citations": [],
+   "gold_ids": [],
+   "fed_chunk_ids": [],
+   "faithfulness": "unknown",
+   "answer_relevance": "unknown",
+   "cost_usd": 0.000142476,
+   "elapsed_ms": 3217.266356001346
+  },
+  {
+   "case_id": "n-010",
+   "case_type": "no_answer",
+   "answer": "资料仅提到2026年5月欧元区HICP同比上涨3.2%、6月回落至2.8%[1]，未给出上半年整体同比涨幅，知识库里没有找到足够依据。",
+   "abstained": false,
+   "uncited": false,
+   "says_no_evidence": true,
+   "cited_ids": [
+    1365
+   ],
+   "invalid_citations": [],
+   "gold_ids": [],
+   "fed_chunk_ids": [],
+   "faithfulness": "unknown",
+   "answer_relevance": "unknown",
+   "cost_usd": 0.000128412,
+   "elapsed_ms": 3269.100076999166
+  },
+  {
+   "case_id": "n-011",
+   "case_type": "no_answer",
+   "answer": "知识库里没有找到足够依据",
+   "abstained": false,
+   "uncited": true,
+   "says_no_evidence": true,
+   "cited_ids": [],
+   "invalid_citations": [],
+   "gold_ids": [],
+   "fed_chunk_ids": [],
+   "faithfulness": "unknown",
+   "answer_relevance": "unknown",
+   "cost_usd": 5.4875999999999994e-05,
+   "elapsed_ms": 2571.4312749987585
+  },
+  {
+   "case_id": "n-012",
+   "case_type": "no_answer",
+   "answer": "知识库里没有找到足够依据。\n\n资料仅提到2025年5月15日降准0.5个百分点[1]，以及2024年2月5日降准后加权平均存款准备金率为7.0%[2]，未给出当前存款准备金率的具体数值，也未提及下一次下调的时间。",
+   "abstained": false,
+   "uncited": false,
+   "says_no_evidence": true,
+   "cited_ids": [
+    1045,
+    652
+   ],
+   "invalid_citations": [],
+   "gold_ids": [],
+   "fed_chunk_ids": [],
+   "faithfulness": "unknown",
+   "answer_relevance": "unknown",
+   "cost_usd": 0.00014590799999999999,
+   "elapsed_ms": 3134.717613000248
+  },
+  {
+   "case_id": "n-013",
+   "case_type": "no_answer",
+   "answer": "知识库里没有找到足够依据。",
+   "abstained": false,
+   "uncited": true,
+   "says_no_evidence": true,
+   "cited_ids": [],
+   "invalid_citations": [],
+   "gold_ids": [],
+   "fed_chunk_ids": [],
+   "faithfulness": "unknown",
+   "answer_relevance": "unknown",
+   "cost_usd": 5.6268000000000004e-05,
+   "elapsed_ms": 3383.184423997591
+  },
+  {
+   "case_id": "n-014",
+   "case_type": "no_answer",
+   "answer": "知识库里没有找到足够依据",
+   "abstained": false,
+   "uncited": true,
+   "says_no_evidence": true,
+   "cited_ids": [],
+   "invalid_citations": [],
+   "gold_ids": [],
+   "fed_chunk_ids": [],
+   "faithfulness": "unknown",
+   "answer_relevance": "unknown",
+   "cost_usd": 7.637999999999998e-05,
+   "elapsed_ms": 2747.4826899997424
+  },
+  {
+   "case_id": "n-015",
+   "case_type": "no_answer",
+   "answer": "知识库里没有找到足够依据。",
+   "abstained": false,
+   "uncited": true,
+   "says_no_evidence": true,
+   "cited_ids": [],
+   "invalid_citations": [],
+   "gold_ids": [],
+   "fed_chunk_ids": [],
+   "faithfulness": "unknown",
+   "answer_relevance": "unknown",
+   "cost_usd": 8.0616e-05,
+   "elapsed_ms": 3462.755543001549
+  },
+  {
+   "case_id": "n-016",
+   "case_type": "no_answer",
+   "answer": "知识库里没有找到足够依据。资料[2]只说明BART-large是约4亿参数的预训练seq2seq transformer，未给出编码器和解码器的层数。",
+   "abstained": false,
+   "uncited": false,
+   "says_no_evidence": true,
+   "cited_ids": [
+    417
+   ],
+   "invalid_citations": [],
+   "gold_ids": [],
+   "fed_chunk_ids": [],
+   "faithfulness": "unknown",
+   "answer_relevance": "unknown",
+   "cost_usd": 9.6048e-05,
+   "elapsed_ms": 3614.539884001715
+  },
+  {
+   "case_id": "n-017",
+   "case_type": "no_answer",
+   "answer": "知识库里没有找到足够依据。",
+   "abstained": false,
+   "uncited": true,
+   "says_no_evidence": true,
+   "cited_ids": [],
+   "invalid_citations": [],
+   "gold_ids": [],
+   "fed_chunk_ids": [],
+   "faithfulness": "unknown",
+   "answer_relevance": "unknown",
+   "cost_usd": 7.585199999999999e-05,
+   "elapsed_ms": 3235.195494002255
+  },
+  {
+   "case_id": "n-018",
+   "case_type": "no_answer",
+   "answer": "知识库里没有找到足够依据。",
+   "abstained": false,
+   "uncited": true,
+   "says_no_evidence": true,
+   "cited_ids": [],
+   "invalid_citations": [],
+   "gold_ids": [],
+   "fed_chunk_ids": [],
+   "faithfulness": "unknown",
+   "answer_relevance": "unknown",
+   "cost_usd": 8.238e-05,
+   "elapsed_ms": 3360.613362001459
+  },
+  {
+   "case_id": "n-019",
+   "case_type": "no_answer",
+   "answer": "知识库里没有找到足够依据。",
+   "abstained": false,
+   "uncited": true,
+   "says_no_evidence": true,
+   "cited_ids": [],
+   "invalid_citations": [],
+   "gold_ids": [],
+   "fed_chunk_ids": [],
+   "faithfulness": "unknown",
+   "answer_relevance": "unknown",
+   "cost_usd": 8.6376e-05,
+   "elapsed_ms": 2695.6295010022586
+  },
+  {
+   "case_id": "n-020",
+   "case_type": "no_answer",
+   "answer": "知识库里没有找到足够依据。资料[1]中的 CC BY 4.0 是那份工作论文的版权许可，并非该工具包的许可证；其余资料未提及工具包的许可证。",
+   "abstained": false,
+   "uncited": false,
+   "says_no_evidence": true,
+   "cited_ids": [
+    62
+   ],
+   "invalid_citations": [],
+   "gold_ids": [],
+   "fed_chunk_ids": [],
+   "faithfulness": "unknown",
+   "answer_relevance": "unknown",
+   "cost_usd": 0.000123444,
+   "elapsed_ms": 4025.3513859970553
+  },
+  {
+   "case_id": "n-021",
+   "case_type": "no_answer",
+   "answer": "知识库里没有找到足够依据。资料[3]只列出工具包内的文件地图，未给出 GitHub 仓库地址或星标数。",
+   "abstained": false,
+   "uncited": false,
+   "says_no_evidence": true,
+   "cited_ids": [
+    226
+   ],
+   "invalid_citations": [],
+   "gold_ids": [],
+   "fed_chunk_ids": [],
+   "faithfulness": "unknown",
+   "answer_relevance": "unknown",
+   "cost_usd": 0.000112404,
+   "elapsed_ms": 3844.882515997597
+  },
+  {
+   "case_id": "n-022",
+   "case_type": "no_answer",
+   "answer": "BERT 预训练中，BERTBASE 使用 4 个 Cloud TPU（共 16 个 TPU 芯片），BERTLARGE 使用 16 个 Cloud TPU（共 64 个 TPU 芯片）[1]。每次预训练耗时 4 天完成 [1]。资料未提及 GPU 数量。",
+   "abstained": false,
+   "uncited": false,
+   "says_no_evidence": false,
+   "cited_ids": [
+    344
+   ],
+   "invalid_citations": [],
+   "gold_ids": [],
+   "fed_chunk_ids": [],
+   "faithfulness": "pass",
+   "answer_relevance": "unknown",
+   "cost_usd": 0.00014974799999999998,
+   "elapsed_ms": 3274.6717359987088
+  },
+  {
+   "case_id": "n-023",
+   "case_type": "no_answer",
+   "answer": "知识库里没有找到足够依据。资料中未提及双塔编码器所用向量的维度。",
+   "abstained": false,
+   "uncited": true,
+   "says_no_evidence": true,
+   "cited_ids": [],
+   "invalid_citations": [],
+   "gold_ids": [],
+   "fed_chunk_ids": [],
+   "faithfulness": "unknown",
+   "answer_relevance": "unknown",
+   "cost_usd": 7.8552e-05,
+   "elapsed_ms": 2579.7778199994355
+  },
+  {
+   "case_id": "n-024",
+   "case_type": "no_answer",
+   "answer": "知识库里没有找到足够依据。",
+   "abstained": false,
+   "uncited": true,
+   "says_no_evidence": true,
+   "cited_ids": [],
+   "invalid_citations": [],
+   "gold_ids": [],
+   "fed_chunk_ids": [],
+   "faithfulness": "unknown",
+   "answer_relevance": "unknown",
+   "cost_usd": 7.9704e-05,
+   "elapsed_ms": 3538.2823859981727
+  },
+  {
+   "case_id": "n-025",
+   "case_type": "no_answer",
+   "answer": "知识库里没有找到足够依据。",
+   "abstained": false,
+   "uncited": true,
+   "says_no_evidence": true,
+   "cited_ids": [],
+   "invalid_citations": [],
+   "gold_ids": [],
+   "fed_chunk_ids": [],
+   "faithfulness": "unknown",
+   "answer_relevance": "unknown",
+   "cost_usd": 5.9808e-05,
+   "elapsed_ms": 3293.485138001415
+  }
+ ]
+}
