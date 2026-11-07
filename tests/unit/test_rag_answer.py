@@ -18,6 +18,7 @@ from lab.rag.answer import (
     answer_from_hits,
     build_messages,
     format_context,
+    looks_abstained,
     parse_citations,
 )
 
@@ -217,3 +218,20 @@ def test_answer_from_hits_strips_whitespace() -> None:
 
 def test_abstain_answer_text_is_stable() -> None:
     assert ABSTAIN_ANSWER.endswith("这个问题。")
+
+
+def test_looks_abstained_recognises_the_fixed_phrase() -> None:
+    """只认提示词里规定的固定话术 —— 这是它能当信号的前提。"""
+    assert looks_abstained(ABSTAIN_ANSWER)
+    assert looks_abstained("知识库里没有找到足够依据。资料仅显示美联储维持利率不变 [4]。")
+
+
+def test_looks_abstained_ignores_normal_answers() -> None:
+    assert not looks_abstained("2024年上半年GDP同比增长5.0% [1]。")
+    assert not looks_abstained("")
+
+
+def test_looks_abstained_is_not_fuzzy_matching() -> None:
+    """宽松匹配会把正常作答误判成拒答 —— 这条就是防止有人把它改宽。"""
+    assert not looks_abstained("资料未提及下一季度数据，但上半年同比增长 5.0% [1]。")
+    assert not looks_abstained("无法确定具体日期，仅能给出区间 [2]。")

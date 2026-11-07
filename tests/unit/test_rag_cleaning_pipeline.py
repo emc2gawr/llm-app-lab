@@ -128,6 +128,7 @@ def test_stats_as_dict_has_stable_keys() -> None:
         "merged_lines",
         "tables_converted",
         "headings_inferred",
+        "symbols_normalized",
     }
     assert result.stats.chars_removed == 0
 

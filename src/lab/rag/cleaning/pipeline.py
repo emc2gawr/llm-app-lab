@@ -20,6 +20,7 @@ from dataclasses import replace
 from lab.rag.cleaning.headings import infer_heading_level
 from lab.rag.cleaning.layout import strip_headers
 from lab.rag.cleaning.report import CleanResult, CleanStats, DroppedBlock
+from lab.rag.cleaning.symbols import count_private_use, normalize_symbols
 from lab.rag.cleaning.tables import tsv_to_markdown
 from lab.rag.cleaning.text import clean_paragraph, normalize_spaces, strip_control_chars
 from lab.rag.errors import EmptyTextLayerError
@@ -32,15 +33,21 @@ def _clean_block(
     merge_lines: bool,
     convert_tables: bool,
     infer_headings: bool,
-) -> tuple[TextBlock | None, str, int, int]:
+) -> tuple[TextBlock | None, str, int, int, int]:
     """清洗一个块。
 
-    返回（新块或 None 表示应删掉, 发生了哪类处理, 合并行数, 是否推断了标题）。
+    返回（新块或 None 表示应删掉, 发生了哪类处理, 合并行数, 是否推断了标题,
+    归一了多少个私用区码点）。
     返回"处理类型"字符串是为了让 stats 的统计口径和实际分支一一对应，不靠猜。
     """
     # 先剥控制字符：NUL 会让 PostgreSQL 的 text 列拒收整行（D5 真机踩到过），
     # 而它肉眼不可见，等 INSERT 报错再回头查会绕很大一圈。
     text = strip_control_chars(block.text)
+    # 符号字体（Wingdings 2）把 ✓/✗ 存成私用区码点 U+F050/U+F04F，
+    # 对人和模型都是不可解字符，等价于"丢了"。在这里归一成可读符号：
+    # 位置选在剥控制字符之后、分支之前，表格块和正文块都能吃到。
+    symbols = count_private_use(text)
+    text = normalize_symbols(text)
     heading_level = block.heading_level
     action = "kept"
     merged = 0
@@ -65,7 +72,7 @@ def _clean_block(
         text = normalize_spaces(text)
 
     if not text.strip():
-        return None, "empty", merged, inferred
+        return None, "empty", merged, inferred, symbols
 
     if infer_headings and heading_level == 0 and block.block_kind == "text":
         guessed = infer_heading_level(text)
@@ -73,7 +80,13 @@ def _clean_block(
             heading_level = guessed
             inferred = 1
 
-    return replace(block, text=text, heading_level=heading_level), action, merged, inferred
+    return (
+        replace(block, text=text, heading_level=heading_level),
+        action,
+        merged,
+        inferred,
+        symbols,
+    )
 
 
 def clean_document(
@@ -100,12 +113,13 @@ def clean_document(
     merged_lines = 0
     tables_converted = 0
     headings_inferred = 0
+    symbols_normalized = 0
     cleaned_pages: list[ParsedPage] = []
 
     for page in pages:
         blocks: list[TextBlock] = []
         for block in page.blocks:
-            cleaned, action, merged, inferred = _clean_block(
+            cleaned, action, merged, inferred, symbols = _clean_block(
                 block,
                 merge_lines=merge_lines,
                 convert_tables=convert_tables,
@@ -113,6 +127,7 @@ def clean_document(
             )
             merged_lines += merged
             headings_inferred += inferred
+            symbols_normalized += symbols
             if action == "table":
                 tables_converted += 1
             if cleaned is None:
@@ -142,5 +157,6 @@ def clean_document(
         merged_lines=merged_lines,
         tables_converted=tables_converted,
         headings_inferred=headings_inferred,
+        symbols_normalized=symbols_normalized,
     )
     return CleanResult(document=cleaned_document, stats=stats, dropped=tuple(dropped_list))

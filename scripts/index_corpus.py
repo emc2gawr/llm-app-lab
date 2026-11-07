@@ -217,9 +217,12 @@ def main() -> int:
     parser.add_argument("--limit", type=int, default=None, help="只处理前 N 份")
     parser.add_argument(
         "--embedder",
-        choices=("api", "hash"),
-        default="api",
-        help="api=通义 text-embedding-v3（要 key）；hash=离线确定性向量（验证链路用）",
+        choices=("api", "local", "hash"),
+        default=None,
+        help=(
+            "api=通义 text-embedding-v3（要 key）；local=LM Studio 本地服务；"
+            "hash=离线确定性向量（验证链路用）。不传则跟随 .env 的 EMBEDDING_PROVIDER"
+        ),
     )
     parser.add_argument(
         "--dry-run",

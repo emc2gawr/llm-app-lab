@@ -260,8 +260,23 @@ def test_make_embedder_api_kind_is_dashscope() -> None:
 
 
 def test_make_embedder_rejects_unknown_kind() -> None:
+    """真正不存在的类型要报错。
+
+    注意：W6-D5 之前这里是拿 `kind="local"` 当代表的 —— 那时 local 还没实现。
+    现在它实现了，所以换成 `bogus`。保留这条用例的意义是：**拼错类型名
+    不要静默回退到 api**，否则 `EMBEDDING_PROVIDER=loacl` 会悄悄花掉云端额度。
+    """
     with pytest.raises(ValueError, match="未知的 embedder"):
-        make_embedder(_settings(), kind="local")
+        make_embedder(_settings(), kind="bogus")
+
+
+def test_make_embedder_supports_local() -> None:
+    """`EMBEDDING_PROVIDER=local` 必须真的造出本地实现，而不是回退到云端。"""
+    from lab.rag.embedding.local import LocalEmbedder
+
+    embedder = make_embedder(_settings(), kind="local")
+    assert isinstance(embedder, LocalEmbedder)
+    assert embedder.dim == 1024
 
 
 def json_of(request: httpx.Request) -> dict[str, object]:

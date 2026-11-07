@@ -1,0 +1,17 @@
+问题：在那张三种能力维度对比表里，哪一行只有最后一种方案是打勾的？
+
+表格数据格两种形态：
+  原始（私用区码点）：'Persistent identification\t\uf050\t\uf050\t\uf050'
+  修复后（✓/✗）：     'Persistent identification\t✓\t✓\t✓'
+
+与问题的 cosine 相似度（越高越可能被召回）：
+  修复后 ✓/✗  : 0.368440
+  原始 PUA     : 0.329183
+  提升         : +0.039258
+
+干扰项（同 PPT 其他页正文）：
+  0.294486  In this work we present the aFDO concept, an ext…
+  0.349664  The FAIR principles require findable, accessible…
+  0.317578  Nanopublications package assertions with provena…
+
+embedding 调用次数：2

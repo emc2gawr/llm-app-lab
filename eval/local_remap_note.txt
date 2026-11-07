@@ -1,0 +1,7 @@
+数据集 120 条，快照 72 个旧切片
+快照参数 chunk_size=400 overlap=60
+新库 1587 个切片，映射键 1587 个
+重灌后 gold 指向错误内容的引用数：116
+重映射成功 116 个引用，失败 0 个
+
+已写回 /home/dev/code/llm-app-lab/eval/dataset.jsonl

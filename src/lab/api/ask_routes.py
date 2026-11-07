@@ -47,7 +47,12 @@ from lab.api.rag_schemas import RerankMeta
 from lab.api.schemas import UsageOut
 from lab.core.config import get_settings
 from lab.core.usage import UsageRecord
-from lab.rag.answer import ABSTAIN_ANSWER, abstain_reason, answer_from_hits
+from lab.rag.answer import (
+    ABSTAIN_ANSWER,
+    abstain_reason,
+    answer_from_hits,
+    looks_abstained,
+)
 from lab.rag.conversation import citations_to_snapshot, format_history
 from lab.rag.rewrite import INTENT_CHAT, classify_intent
 
@@ -202,6 +207,7 @@ def register_ask_routes(app: FastAPI) -> None:
                 citations=[],
                 invalid_citations=[],
                 uncited=False,
+                no_evidence=False,
                 usage=_usage_out(0, 0, 0, 0.0),
                 model=settings.llm_model,
                 provider="none",
@@ -276,6 +282,9 @@ def register_ask_routes(app: FastAPI) -> None:
             ],
             invalid_citations=generated.invalid_citations,
             uncited=generated.uncited,
+            # 第二拒答信号：模型自己说「没依据」。这一轮仍算作答（模型真被调了、
+            # 引用也可能是真的），但下游统计拒答率时不能把它当成功作答。
+            no_evidence=looks_abstained(generated.answer),
             usage=_usage_out(
                 generated.prompt_tokens,
                 generated.completion_tokens,

@@ -77,6 +77,10 @@ class AskResponse(BaseModel):
         default_factory=list, description="答案里出现但越界的编号（模型乱指的信号）"
     )
     uncited: bool = Field(default=False, description="作答了但一个有效引用都没有")
+    no_evidence: bool = Field(
+        default=False,
+        description="答案正文自陈没有依据（第二拒答信号）；答案与引用仍保留",
+    )
     usage: UsageOut
     model: str
     provider: str

@@ -75,6 +75,60 @@ wc -l eval/dataset.jsonl   # 120
 正文只写"一季度"）、中文要点去英文原文里找、以及推导型要点。教训：审校工具
 不可靠时，它给出的"可疑清单"是负资产，比没有更费时间。
 
+## ⚠️ `gold_chunk_ids` 绑定当前索引 —— 换索引必须先重映射
+
+`gold_chunk_ids` 存的是**具体自增主键**（如 `175`、`1424`），不是
+`(文件名, chunk_index)` 这种稳定坐标。这意味着：
+
+**只要动过索引，`dataset.jsonl` 里的 gold 就全指错地方了。**
+
+会触发的情况（W6 里全都遇到过）：
+
+| 动作 | 为什么会重排 |
+|---|---|
+| `scripts/index_corpus.py --reset-index` | 整表 `DELETE` 后重新插入，自增序列从 1 开始 |
+| 换 `--chunk-size` / `--chunk-overlap` | 切片数量变了，每个文档内的 `chunk_index` 全变 |
+| 换 embedding 模型 | 通常要配 `--reset-index` 重新灌向量 |
+
+### 症状：指标精确等于 0，而不是"变差"
+
+这是最误导的地方。W6-D5 换本地 embedding 后跑基线得到：
+
+```
+vector         R@1=0.000 H@1=0.000 R@5=0.000 ... MRR=0.000 归因={'chunk': 95}
+hybrid_rerank  R@1=0.000 H@1=0.000 R@5=0.000 ... MRR=0.000 归因={'chunk': 95}
+```
+
+**全部精确为 0** 说明不是模型不行，而是**答案对不上号**。
+如果显示的是 0.3 或 0.15 这种数，反而更危险 —— 会被误读成"新模型效果一般"。
+
+### 怎么重映射
+
+映射键用 `(filename, chunk_index)`，并用 `content_hash` 二次校验：
+
+```python
+# 伪代码：脚本见 _w6_stage/ops/remap_gold_ids.py（依赖旧索引的 gold_snapshot.json）
+new_id = lookup[(old_chunk.filename, old_chunk.chunk_index)]
+assert new_id.content_hash == old_chunk.content_hash   # 对不上就报错退出
+```
+
+两个关键点：
+
+1. **先有快照**。重灌前必须用 `scripts/snapshot_gold.py` 把 72 个 gold 切片的
+   `filename / chunk_index / content / meta` 存进 `eval/gold_snapshot.json`。
+   快照必须在旧索引还在的时候拍 —— 之后就没机会了。
+2. **哈希对不上就中止**，不做"尽力而为"的猜测。宁可失败也不要把 gold 悄悄改错，
+   因为错 gold 产生的指标**看起来完全正常**，没人能发现。
+
+### 唯一例外：D5 的符号归一让 t-001 哈希合法地变了
+
+`t-001` 的 gold 切片里原本是私用区码点（`\uf050` / `\uf04f`），
+D5 的 `normalize_symbols` 把它们换成了 `✓` / `✗`。所以这条的 `content_hash`
+**必然**与快照不一致 —— 这是修复生效的证据，不是损坏。
+
+处理办法：比较前先对旧内容跑一遍 `normalize_symbols`，比的是
+「按当前清洗口径是否等价」，而不是「字节是否完全相同」。
+
 ## 谁生成的
 
 `E:\learn\_w6_stage\ops\d1_build.py`（构建）+ `d1_audit.py`（审核），

@@ -21,22 +21,15 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 from lab.eval.judge import CONFLICT, FAIL, PASS, UNKNOWN
+from lab.rag.answer import ABSTAIN_MARKER as ABSTAIN_MARKER
+from lab.rag.answer import looks_abstained as looks_abstained
 
 #: 四个指标名，报告和 JSON 都用这套键。
 METRIC_NAMES = ("faithfulness", "answer_relevance", "citation_hit", "abstain_accuracy")
 
-#: 模型自陈"没有依据"时用的固定话术（见 `lab.rag.answer.ABSTAIN_ANSWER`）。
-ABSTAIN_MARKER = "没有找到足够依据"
-
-
-def looks_abstained(answer: str) -> bool:
-    """答案正文里有没有自陈"找不到依据"。
-
-    这是第三种拒答信号。前两种（后端阈值拒答、没有引用）都是结构化的，
-    但模型经常一边说"资料未给出 X"，一边把找到的那部分照常引用上 ——
-    此时 `uncited=False`，只看前两种会把它算成"作答了"，把拒答率算低。
-    """
-    return ABSTAIN_MARKER in answer
+#: 第二拒答信号的实现放在生产代码 `lab.rag.answer` 里（`/v1/ask` 也要用），
+#: 这里 re-export 是为了让评估脚本与线上跑的是**同一份**实现。
+#: 留在 eval 里一份、生产里一份，迟早漂移 —— W6-D5 之前就是这种情况。
 
 
 @dataclass(frozen=True, slots=True)

@@ -15,6 +15,8 @@ M3 就只改链路、不改基础设施。
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+
 import httpx
 
 from lab.core.config import Settings, get_settings
@@ -121,7 +123,7 @@ class RerankClient:
     async def rerank(
         self,
         query: str,
-        documents: list[str] | tuple[str, ...],
+        documents: Sequence[str],
         *,
         top_n: int | None = None,
     ) -> list[tuple[int, float]]:

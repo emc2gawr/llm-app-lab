@@ -183,6 +183,40 @@ def test_ask_returns_answer_with_citations() -> None:
     assert harness.reranker_calls[0]["top_n"] == 5
 
 
+def test_ask_flags_self_declared_no_evidence_without_changing_abstained() -> None:
+    """第二拒答信号：模型真被调了（abstained=False），但正文自陈没有依据。
+
+    这两个字段不能合并 —— `abstained` 的契约是"没调模型"，
+    把这一轮标成 abstained 会让 usage 记成 0，账就错了。
+    """
+    harness = _Harness(answer="知识库里没有找到足够依据。资料只给了 2025 年数据 [1]。")
+
+    body = harness.client.post("/v1/ask", json={"question": "问"}).json()
+
+    assert body["no_evidence"] is True
+    assert body["abstained"] is False
+    assert body["provider"] == "deepseek"
+    assert len(body["citations"]) == 1
+
+
+def test_ask_no_evidence_false_for_normal_answer() -> None:
+    harness = _Harness(answer="央行通过公开市场操作投放流动性[1]。")
+
+    body = harness.client.post("/v1/ask", json={"question": "问"}).json()
+
+    assert body["no_evidence"] is False
+
+
+def test_ask_backend_abstain_never_sets_no_evidence() -> None:
+    """后端阈值拒答时模型根本没调，正文是固定文案，不该再叠一个信号。"""
+    harness = _Harness(hits=[_hit(1, distance=0.87), _hit(2, distance=0.91)])
+
+    body = harness.client.post("/v1/ask", json={"question": "知识库里没有的问题"}).json()
+
+    assert body["abstained"] is True
+    assert body["no_evidence"] is False
+
+
 def test_ask_reports_invalid_citations() -> None:
     harness = _Harness(answer="有依据[1]，也有乱指[99]。")
 

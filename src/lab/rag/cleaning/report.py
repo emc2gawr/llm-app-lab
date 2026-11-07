@@ -49,6 +49,9 @@ class CleanStats:
     headings_inferred: int = 0
     """解析器没给层级、由正则推断出层级的小标题数。"""
 
+    symbols_normalized: int = 0
+    """归一成可读字符的私用区码点数（Wingdings 勾叉等）。"""
+
     @property
     def chars_removed(self) -> int:
         return self.chars_before - self.chars_after
@@ -70,6 +73,7 @@ class CleanStats:
             "merged_lines": self.merged_lines,
             "tables_converted": self.tables_converted,
             "headings_inferred": self.headings_inferred,
+            "symbols_normalized": self.symbols_normalized,
         }
 
 

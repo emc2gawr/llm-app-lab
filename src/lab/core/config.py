@@ -64,6 +64,7 @@ class Settings(BaseSettings):
     # ------------------------------------------------------------------
     #: `hash` 是离线确定性实现（无 key 也能跑通"入库 + 检索"），
     #: 只用于冒烟/联调；它产出的向量没有语义，不能用来评估检索质量。
+    #: `local` 走 LM Studio / 任意 OpenAI 兼容服务（见 `lab.rag.embedding.local`）。
     embedding_provider: Literal["api", "local", "hash"] = Field("api", alias="EMBEDDING_PROVIDER")
     embedding_api_base: str = Field(
         "https://dashscope.aliyuncs.com/compatible-mode/v1",
@@ -78,6 +79,22 @@ class Settings(BaseSettings):
     # 上界 10 不是保守估计：DashScope 的 text-embedding-v3 单批最多 10 条 input，
     # 超了直接报 InvalidParameter。把限制写进类型校验，比写在注释里可靠。
     embedding_batch_size: int = Field(10, ge=1, le=10, alias="EMBEDDING_BATCH_SIZE")
+
+    # --- W6-D5：本地推理服务（LM Studio / vLLM / TEI，OpenAI 兼容） ---
+    # 为什么要有：W6 评测周 DashScope 欠费，重灌索引与跑基线全部阻塞。
+    # 本地服务让评测不依赖付费账号 —— "评测要能反复跑"的前提。
+    # WSL2 mirrored 网络模式下，宿主机的 1234 端口在 WSL 里就是 127.0.0.1:1234。
+    local_base_url: str = Field("http://127.0.0.1:1234/v1", alias="LOCAL_BASE_URL")
+    # 必须是 1024 维才能接上现有的 `vector(1024)` 表结构与 HNSW 索引；
+    # 换维度要新增迁移 + 重灌全部向量（见 lab.rag.embedding.local 的维度校验）。
+    local_embedding_model: str = Field(
+        "text-embedding-qwen3-embedding-0.6b", alias="LOCAL_EMBEDDING_MODEL"
+    )
+    # 本地没有 DashScope 的 10 条硬上限；实测 batch 8/16 吞吐相同（12 ms/条）。
+    local_embedding_batch_size: int = Field(16, ge=1, le=128, alias="LOCAL_EMBEDDING_BATCH_SIZE")
+    # reranker 用 4b：0.6b 在"同一批同源文档、只有年份不同"的细粒度判别上
+    # 只赢 2/4，4b 关掉 reasoning 后赢 4/5（实测见 _w6_stage/data/rerank_4b_probe.txt）。
+    local_rerank_model: str = Field("qwen.qwen3-reranker-4b", alias="LOCAL_RERANK_MODEL")
 
     # ------------------------------------------------------------------
     # W4-D1：切片与检索（决策见 docs/decisions-w4.md §D1）
@@ -110,6 +127,9 @@ class Settings(BaseSettings):
     rerank_api_base: str = Field(
         "https://dashscope.aliyuncs.com/api/v1/services/rerank", alias="RERANK_API_BASE"
     )
+    #: `api` = DashScope `qwen3-rerank`；`local` = LM Studio 的 `qwen3-reranker`
+    #: （走 chat + logprobs 打分，因为本地没有 /v1/rerank 端点）。
+    rerank_provider: Literal["api", "local"] = Field("api", alias="RERANK_PROVIDER")
     # 留空则回退到 EMBEDDING_API_KEY（同一个 DashScope key 两种能力都能用）。
     rerank_api_key: SecretStr | None = Field(None, alias="RERANK_API_KEY")
     # qwen3-rerank 是当前在售模型；gte-rerank 系列 2026-05-30 下线（见 decisions-w5 D3）。

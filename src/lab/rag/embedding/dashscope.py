@@ -235,8 +235,14 @@ def make_embedder(settings: Settings, *, kind: str | None = None) -> Embedder:
     resolved = settings.embedding_provider if kind is None else kind
     if resolved == "api":
         return DashScopeEmbedder.from_settings(settings)
+    if resolved == "local":
+        # 延迟导入：只有真的用本地方案时才加载 httpx 客户端与配置读取，
+        # 也让"本地方案"与"云端方案"在依赖上互不影响。
+        from lab.rag.embedding.local import LocalEmbedder
+
+        return LocalEmbedder.from_settings(settings)
     if resolved == "hash":
         from lab.rag.embedding.hash import HashEmbedder
 
         return HashEmbedder(dim=settings.embedding_dim)
-    raise ValueError(f"未知的 embedder 类型：{resolved!r}（可选 api / hash；local 尚未实现）")
+    raise ValueError(f"未知的 embedder 类型：{resolved!r}（可选 api / local / hash）")

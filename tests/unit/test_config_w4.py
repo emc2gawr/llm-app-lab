@@ -26,7 +26,12 @@ def _settings(**overrides: object) -> Settings:
     - 也因此**不读 .env**：否则同一个测试在开发机和 CI 上跑出两种结果，
       "默认值对不对"就测试不出来了。
     """
-    return Settings.model_validate({"LLM_API_KEY": "sk-test-hermetic", **overrides})
+    # `"_env_file": None` 是关键：`model_validate` 默认仍会读 `.env`，
+    # 于是 `.env` 一改成 EMBEDDING_PROVIDER=local，这里的断言就跟着漂。
+    # 显式关掉 env_file 才让「不读 .env」这句承诺真正成立。
+    return Settings.model_validate(
+        {"LLM_API_KEY": "sk-test-hermetic", "_env_file": None, **overrides}
+    )
 
 
 def test_w4_defaults_match_frozen_decisions() -> None:

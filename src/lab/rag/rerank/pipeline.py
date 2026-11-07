@@ -83,6 +83,18 @@ class RerankOutcome[HitT: RerankableHit]:
     reason: str | None = None
 
 
+def _make_client(settings: Settings) -> RerankCallable:
+    """按 `RERANK_PROVIDER` 造客户端：`api` = DashScope，`local` = LM Studio。
+
+    两者接口一致（`tokens` + `async rerank`），所以下面的流程完全不用分支。
+    """
+    if settings.rerank_provider == "local":
+        from lab.rag.rerank.local import LocalRerankClient
+
+        return LocalRerankClient.from_settings(settings)
+    return RerankClient.from_settings(settings)
+
+
 def _overlap_ratio(before: Sequence[RerankableHit], after: Sequence[RerankableHit]) -> float:
     """重排后仍在原 top_n 里的比例（按集合算，不看顺序）。"""
     if not after:
@@ -126,7 +138,7 @@ async def rerank_hits[HitT: RerankableHit](
         return _skip(f"候选只有 {len(hits)} 条，不足 {MIN_CANDIDATES} 条")
 
     pool = list(hits[:limit])
-    used = client if client is not None else RerankClient.from_settings(resolved)
+    used = client if client is not None else _make_client(resolved)
     tokens_before = used.tokens
     started = time.perf_counter()
     try:
