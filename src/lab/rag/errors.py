@@ -104,3 +104,17 @@ class RerankNotConfiguredError(RerankError):
     """没有配置重排凭据：报错要能指导动作（配 RERANK_API_KEY 或关掉 rerank）。"""
 
     code = "rerank_not_configured"
+
+
+class IndexParamsMismatchError(AppError):
+    """同一份文件已经用另一套切片参数索引过。
+
+    幂等键是文件内容哈希，而它和切片参数无关：换 `chunk_size` 重跑时文件字节没变、
+    哈希没变，如果只按哈希判重就会**静默跳过**，库里仍是旧切片 —— 24 组参数实验
+    会全部读到同一份数据，而输出看起来完全正常。所以这里显式失败，让调用方自己
+    决定是沿用旧参数还是清库重灌（`scripts/index_corpus.py --reset-index`）。
+
+    HTTP 层映射 409：不是"请求格式错"，也不是"服务挂了"，而是与库里状态冲突。
+    """
+
+    code = "index_params_mismatch"

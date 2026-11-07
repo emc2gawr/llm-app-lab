@@ -40,7 +40,7 @@ from typing import Final, Literal
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from lab.rag.lexical import LexicalHit, bm25_search
+from lab.rag.lexical import BM25Params, LexicalHit, bm25_search
 from lab.rag.search import SearchHit, search_chunks
 
 #: 三种检索模式。`Literal` 给 FastAPI 用，`RETRIEVAL_MODES` 给校验和文档用。
@@ -245,11 +245,17 @@ async def hybrid_search(
     top_k: int = 5,
     mode: str = DEFAULT_MODE,
     rrf_k: int = DEFAULT_RRF_K,
+    candidates: int | None = None,
+    params: BM25Params | None = None,
 ) -> list[HybridHit]:
     """三模式统一入口：`vector` / `bm25` / `hybrid`。
 
     向量通道要调用方先把 `query` 向量化好（`vector`），BM25 通道要原始文本
     （`text`）—— 两条路输入不同，所以这里两个都收。
+
+    `top_k` 只决定**返回几条**，`candidates` 决定**融合前每路召回几条**（缺省仍按
+    `candidate_pool(top_k)`）；`params` 透传给 BM25 的 `k1` / `b`。W6 之前这两件事
+    被 `candidate_pool` 绑死，"候选池多大才够"根本不是可调参数。
     """
     resolved = validate_mode(mode)
     if top_k <= 0:
@@ -260,10 +266,12 @@ async def hybrid_search(
         return [_from_search_hit(hit, rank) for rank, hit in enumerate(hits, start=1)]
 
     if resolved == "bm25":
-        lexical_hits = await bm25_search(session, text, top_k=top_k)
+        lexical_hits = await bm25_search(session, text, top_k=top_k, params=params)
         return [_from_lexical_hit(hit, rank) for rank, hit in enumerate(lexical_hits, start=1)]
 
-    pool = candidate_pool(top_k)
+    pool = candidate_pool(top_k) if candidates is None else candidates
+    if pool <= 0:
+        raise ValueError(f"candidates 必须是正数，收到 {pool}")
     vector_hits = await search_chunks(session, vector, top_k=pool)
-    lexical_hits = await bm25_search(session, text, top_k=pool)
+    lexical_hits = await bm25_search(session, text, top_k=pool, params=params)
     return _fuse(vector_hits, lexical_hits, top_k=top_k, rrf_k=rrf_k)

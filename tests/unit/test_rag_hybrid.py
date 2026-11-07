@@ -28,7 +28,7 @@ from lab.rag.hybrid import (
     reciprocal_rank_fusion,
     validate_mode,
 )
-from lab.rag.lexical import LexicalHit
+from lab.rag.lexical import BM25Params, LexicalHit
 from lab.rag.search import SearchHit
 
 _DOC = uuid.UUID("11111111-2222-3333-4444-555555555555")
@@ -168,7 +168,9 @@ async def test_hybrid_search_vector_mode_skips_bm25(monkeypatch: pytest.MonkeyPa
         calls.append(f"vector:{top_k}")
         return [_search_hit(1)]
 
-    async def _fake_bm25(session: object, query: str, *, top_k: int) -> list[LexicalHit]:
+    async def _fake_bm25(
+        session: object, query: str, *, top_k: int, params: BM25Params | None = None
+    ) -> list[LexicalHit]:
         calls.append("bm25")
         return []
 
@@ -191,7 +193,9 @@ async def test_hybrid_search_bm25_mode_skips_vector(monkeypatch: pytest.MonkeyPa
         calls.append("vector")
         return []
 
-    async def _fake_bm25(session: object, query: str, *, top_k: int) -> list[LexicalHit]:
+    async def _fake_bm25(
+        session: object, query: str, *, top_k: int, params: BM25Params | None = None
+    ) -> list[LexicalHit]:
         calls.append(f"bm25:{query}:{top_k}")
         return [_lexical_hit(1, score=7.5)]
 
@@ -216,7 +220,9 @@ async def test_hybrid_search_hybrid_mode_uses_candidate_pool(
         calls.append(f"vector:{top_k}")
         return [_search_hit(1), _search_hit(2)]
 
-    async def _fake_bm25(session: object, query: str, *, top_k: int) -> list[LexicalHit]:
+    async def _fake_bm25(
+        session: object, query: str, *, top_k: int, params: BM25Params | None = None
+    ) -> list[LexicalHit]:
         calls.append(f"bm25:{top_k}")
         return [_lexical_hit(2), _lexical_hit(1)]
 
@@ -240,3 +246,57 @@ async def test_hybrid_search_rejects_bad_mode(monkeypatch: pytest.MonkeyPatch) -
 async def test_hybrid_search_rejects_non_positive_top_k() -> None:
     with pytest.raises(ValueError):
         await hybrid_search(_SESSION, [0.1], "任意", top_k=0, mode="hybrid")
+
+
+async def test_hybrid_search_accepts_explicit_candidates(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[str] = []
+
+    async def _fake_search(
+        session: object, vector: Sequence[float], *, top_k: int
+    ) -> list[SearchHit]:
+        calls.append(f"vector:{top_k}")
+        return [_search_hit(1)]
+
+    async def _fake_bm25(
+        session: object, query: str, *, top_k: int, params: BM25Params | None = None
+    ) -> list[LexicalHit]:
+        calls.append(f"bm25:{top_k}")
+        return [_lexical_hit(1)]
+
+    monkeypatch.setattr(hybrid_mod, "search_chunks", _fake_search)
+    monkeypatch.setattr(hybrid_mod, "bm25_search", _fake_bm25)
+
+    await hybrid_search(_SESSION, [0.5], "任意", top_k=5, mode="hybrid", candidates=8)
+
+    # 显式 candidates 覆盖 max(4*top_k, 20) —— 这是 W6 扫候选池的唯一入口
+    assert calls == ["vector:8", "bm25:8"]
+
+
+async def test_hybrid_search_forwards_bm25_params(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[BM25Params | None] = []
+
+    async def _fake_search(
+        session: object, vector: Sequence[float], *, top_k: int
+    ) -> list[SearchHit]:
+        return [_search_hit(1)]
+
+    async def _fake_bm25(
+        session: object, query: str, *, top_k: int, params: BM25Params | None = None
+    ) -> list[LexicalHit]:
+        seen.append(params)
+        return [_lexical_hit(1)]
+
+    monkeypatch.setattr(hybrid_mod, "search_chunks", _fake_search)
+    monkeypatch.setattr(hybrid_mod, "bm25_search", _fake_bm25)
+    tuned = BM25Params(k1=2.0, b=0.3)
+
+    await hybrid_search(_SESSION, [0.5], "任意", top_k=5, mode="hybrid", params=tuned)
+
+    assert seen == [tuned]
+
+
+async def test_hybrid_search_rejects_non_positive_candidates() -> None:
+    with pytest.raises(ValueError, match="candidates"):
+        await hybrid_search(_SESSION, [0.1], "任意", top_k=5, mode="hybrid", candidates=0)

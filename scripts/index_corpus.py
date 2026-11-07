@@ -19,7 +19,10 @@ import asyncio
 import sys
 from pathlib import Path
 
+from sqlalchemy import delete, func, select
+
 from lab.core.config import get_settings
+from lab.db.models import Document
 from lab.db.session import dispose_engine, get_sessionmaker
 from lab.rag.chunking import chunk_document
 from lab.rag.cleaning import clean_document
@@ -58,6 +61,9 @@ async def _index_all(
     *,
     embedder: Embedder,
     strict: bool,
+    chunk_size: int,
+    chunk_overlap: int,
+    reset: bool,
 ) -> int:
     total_pages = 0
     total_chunks = 0
@@ -75,11 +81,25 @@ async def _index_all(
     print("-" * 100)
 
     async with get_sessionmaker()() as session:
+        if reset:
+            # 清库是显式动作：换 chunk_size 重灌时幂等键（文件哈希）不会变，
+            # 不清掉旧记录就会全部 skipped，实验数据其实一条都没更新。
+            async with session.begin():
+                before = await session.scalar(select(func.count()).select_from(Document))
+                await session.execute(delete(Document))
+            print(f"已清空 documents：{before or 0} 份（切片与词频级联删除）")
         for path in files:
             before_calls = embedder.api_calls
             try:
                 async with session.begin():
-                    stats = await index_document(session, path, embedder=embedder, cache=cache)
+                    stats = await index_document(
+                        session,
+                        path,
+                        embedder=embedder,
+                        cache=cache,
+                        chunk_size=chunk_size,
+                        chunk_overlap=chunk_overlap,
+                    )
             except AppError as exc:
                 failures.append((path, f"[{exc.code}] {exc.message}"))
                 print(f"{path.name[:58]:60s} !! {exc.code}: {exc.message[:40]}")
@@ -141,8 +161,18 @@ async def _run(args: argparse.Namespace) -> int:
         print(f"!! {directory} 下没有可解析的文件", file=sys.stderr)
         return 2
 
+    chunk_size = settings.chunk_size if args.chunk_size is None else args.chunk_size
+    chunk_overlap = settings.chunk_overlap if args.chunk_overlap is None else args.chunk_overlap
+    if chunk_overlap >= chunk_size:
+        print(
+            f"!! chunk_overlap({chunk_overlap}) 必须小于 chunk_size({chunk_size})",
+            file=sys.stderr,
+        )
+        return 2
+
     if args.dry_run:
         print(f"dry-run：{len(files)} 份文件（不连数据库、不算向量）")
+        print(f"切片参数：chunk_size={chunk_size} / chunk_overlap={chunk_overlap}")
         print(f"{'文件':60s} {'页':>4s} {'切片':>5s} {'ms':>7s}")
         print("-" * 84)
         failures = 0
@@ -150,8 +180,8 @@ async def _run(args: argparse.Namespace) -> int:
             try:
                 pages, chunks = _dry_run_one(
                     path,
-                    chunk_size=settings.chunk_size,
-                    chunk_overlap=settings.chunk_overlap,
+                    chunk_size=chunk_size,
+                    chunk_overlap=chunk_overlap,
                 )
             except AppError as exc:
                 failures += 1
@@ -163,7 +193,14 @@ async def _run(args: argparse.Namespace) -> int:
 
     embedder = make_embedder(settings, kind=args.embedder)
     try:
-        return await _index_all(files, embedder=embedder, strict=args.strict)
+        return await _index_all(
+            files,
+            embedder=embedder,
+            strict=args.strict,
+            chunk_size=chunk_size,
+            chunk_overlap=chunk_overlap,
+            reset=args.reset_index,
+        )
     finally:
         await dispose_engine()
 
@@ -193,6 +230,23 @@ def main() -> int:
         "--strict",
         action="store_true",
         help="有失败时退出码 1（批处理默认容忍个别坏文件）",
+    )
+    parser.add_argument(
+        "--chunk-size",
+        type=int,
+        default=None,
+        help="切片目标 token 数（默认取 CHUNK_SIZE，400）；换它必须配 --reset-index",
+    )
+    parser.add_argument(
+        "--chunk-overlap",
+        type=int,
+        default=None,
+        help="切片重叠 token 数（默认取 CHUNK_OVERLAP，60）；必须小于 --chunk-size",
+    )
+    parser.add_argument(
+        "--reset-index",
+        action="store_true",
+        help="先清空 documents（级联删切片与词频）再灌库；换 chunk_size 时必填",
     )
     args = parser.parse_args()
     return asyncio.run(_run(args))

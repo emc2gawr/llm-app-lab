@@ -100,6 +100,9 @@ class _Harness:
             *,
             top_k: int,
             mode: str,
+            rrf_k: int = 60,
+            candidates: int | None = None,
+            params: object = None,
         ) -> list[HybridHit]:
             seen["mode"] = mode
             seen["text"] = text
@@ -141,7 +144,8 @@ def test_vector_mode_uses_vector_searcher() -> None:
     assert body["mode"] == "vector"
     # 纯向量模式不该走到融合那条路
     assert "mode" not in harness.seen
-    assert harness.seen["vector_top_k"] == 5
+    # 坑 1：精排默认开 → 粗排按 rerank_candidates（20）取一池，最后才收敛到 top_k
+    assert harness.seen["vector_top_k"] == 20
     hit = body["hits"][0]
     assert hit["distance"] == pytest.approx(0.25)
     assert hit["score"] == pytest.approx(0.75)

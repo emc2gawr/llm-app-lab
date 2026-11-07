@@ -39,6 +39,7 @@ from lab.rag.errors import (
     EmptyTextLayerError,
 )
 from lab.rag.indexing import IndexStats
+from lab.rag.lexical import BM25Params
 from lab.rag.search import SearchHit
 
 _DIM = 8
@@ -164,10 +165,16 @@ def _client(
         *,
         top_k: int,
         mode: str,
+        rrf_k: int = 60,
+        candidates: int | None = None,
+        params: object = None,
     ) -> list[object]:
         seen["hybrid_mode"] = mode
         seen["hybrid_text"] = text
         seen["hybrid_top_k"] = top_k
+        seen["hybrid_rrf_k"] = rrf_k
+        seen["hybrid_candidates"] = candidates
+        seen["hybrid_params"] = params
         return []
 
     app.dependency_overrides[get_hybrid_searcher] = lambda: _hybrid
@@ -327,7 +334,8 @@ def test_search_returns_hits_with_provenance(
     assert first["score"] == pytest.approx(0.8)
     # 查询文本必须过一次 embedding；检索拿到的是向量不是字符串
     assert embedder.calls == [["向量索引怎么建"]]
-    assert seen["search_top_k"] == 2
+    # 坑 1：精排默认开，粗排先取 rerank_candidates 一池，重排后才收敛到 top_k
+    assert seen["search_top_k"] == 20
     assert seen["search_vector"] == [0.25] * _DIM
 
 
@@ -338,7 +346,7 @@ def test_search_default_top_k_is_five(monkeypatch: pytest.MonkeyPatch, tmp_path:
 
     assert response.status_code == 200
     assert response.json()["top_k"] == 5
-    assert seen["search_top_k"] == 5
+    assert seen["search_top_k"] == 20
 
 
 @pytest.mark.parametrize("params", [{"q": ""}, {"q": "x", "top_k": 0}, {"q": "x", "top_k": 21}])
@@ -381,3 +389,84 @@ def test_rag_routes_are_registered_in_openapi(monkeypatch: pytest.MonkeyPatch) -
 def test_fake_embedder_satisfies_protocol() -> None:
     # 只是让"假实现和协议不会漂移"这件事有个断言：协议加成员时这里会红。
     assert isinstance(_FakeEmbedder(), Embedder)
+
+
+def test_search_coarse_pool_uses_rerank_candidates(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """坑 1：开了精排就必须先粗排一大池，否则重排只能在 top_k 条里洗牌。"""
+    client, _, _, seen = _client(monkeypatch, tmp_path, hits=[])
+
+    response = client.get("/v1/search", params={"q": "表格", "mode": "vector", "top_k": 3})
+
+    assert response.status_code == 200
+    assert response.json()["top_k"] == 3
+    assert seen["search_top_k"] == get_settings().rerank_candidates
+
+
+def test_search_rerank_false_keeps_pool_equal_to_top_k(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    client, _, _, seen = _client(monkeypatch, tmp_path, hits=[])
+
+    response = client.get(
+        "/v1/search", params={"q": "表格", "mode": "vector", "top_k": 3, "rerank": "false"}
+    )
+
+    assert response.status_code == 200
+    assert seen["search_top_k"] == 3
+
+
+def test_search_top_k_falls_back_to_settings(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """坑 4：top_k 不传时必须读 Settings.TOP_K，而不是端点里写死的 5。"""
+    client, _, _, seen = _client(monkeypatch, tmp_path, hits=[])
+    patched = get_settings().model_copy(update={"top_k": 9})
+    monkeypatch.setattr(rag_routes, "get_settings", lambda: patched)
+
+    response = client.get("/v1/search", params={"q": "表格", "mode": "vector", "rerank": "false"})
+
+    assert response.status_code == 200
+    assert response.json()["top_k"] == 9
+    assert seen["search_top_k"] == 9
+
+
+def test_search_forwards_retrieval_tuning_knobs(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """坑 3：rrf_k / candidates / BM25 超参必须能从 HTTP 传进去（24 组实验的入口）。"""
+    client, _, _, seen = _client(monkeypatch, tmp_path, hits=[])
+
+    response = client.get(
+        "/v1/search",
+        params={
+            "q": "货币政策",
+            "rrf_k": 20,
+            "candidates": 15,
+            "bm25_k1": 1.5,
+            "bm25_b": 0.4,
+        },
+    )
+
+    assert response.status_code == 200
+    assert seen["hybrid_rrf_k"] == 20
+    assert seen["hybrid_candidates"] == 15
+    tuned = seen["hybrid_params"]
+    assert isinstance(tuned, BM25Params)
+    assert (tuned.k1, tuned.b) == (1.5, 0.4)
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [{"rrf_k": 0}, {"candidates": 0}, {"candidates": 201}, {"bm25_k1": 0}, {"bm25_b": 1.5}],
+)
+def test_search_validates_retrieval_tuning_knobs(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, extra: dict[str, object]
+) -> None:
+    client, _, _, seen = _client(monkeypatch, tmp_path, hits=[])
+
+    response = client.get("/v1/search", params={"q": "表格", **extra})
+
+    assert response.status_code == 422
+    assert "hybrid_top_k" not in seen

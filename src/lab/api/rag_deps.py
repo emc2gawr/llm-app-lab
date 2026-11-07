@@ -30,8 +30,9 @@ from lab.db.session import get_session
 from lab.rag.conversation import DialogueTurn, load_recent, save_turn
 from lab.rag.embedding import Embedder
 from lab.rag.embedding.dashscope import make_embedder
-from lab.rag.hybrid import HybridHit, hybrid_search
+from lab.rag.hybrid import DEFAULT_RRF_K, HybridHit, hybrid_search
 from lab.rag.indexing import IndexStats, index_document
+from lab.rag.lexical import BM25Params
 from lab.rag.rerank.pipeline import RerankOutcome, rerank_hits
 from lab.rag.rewrite import RewriteOutcome, rewrite_question
 from lab.rag.search import SearchHit, search_chunks
@@ -72,6 +73,9 @@ class HybridSearcher(Protocol):
         *,
         top_k: int,
         mode: str,
+        rrf_k: int = DEFAULT_RRF_K,
+        candidates: int | None = None,
+        params: BM25Params | None = None,
     ) -> list[HybridHit]: ...
 
 
@@ -126,9 +130,21 @@ async def search_hybrid(
     *,
     top_k: int,
     mode: str,
+    rrf_k: int = DEFAULT_RRF_K,
+    candidates: int | None = None,
+    params: BM25Params | None = None,
 ) -> list[HybridHit]:
     """真实混合检索：两路各召回一个候选池，RRF 融合后取前 `top_k`。"""
-    return await hybrid_search(session, vector, text, top_k=top_k, mode=mode)
+    return await hybrid_search(
+        session,
+        vector,
+        text,
+        top_k=top_k,
+        mode=mode,
+        rrf_k=rrf_k,
+        candidates=candidates,
+        params=params,
+    )
 
 
 async def rerank_candidates(

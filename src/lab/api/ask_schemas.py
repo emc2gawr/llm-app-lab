@@ -30,7 +30,12 @@ class AskRequest(BaseModel):
     """一个知识库问答请求。"""
 
     question: str = Field(min_length=1, max_length=500, description="用户问题")
-    top_k: int = Field(default=5, ge=1, le=20, description="送进生成上下文的最多片段数")
+    top_k: int | None = Field(
+        default=None,
+        ge=1,
+        le=20,
+        description="送进生成上下文的最多片段数；不传则用配置里的 TOP_K",
+    )
     mode: Literal["vector", "bm25", "hybrid"] = Field(
         default="hybrid", description="检索模式：向量 / 关键词 / 混合（RRF）"
     )

@@ -75,9 +75,26 @@ class _Harness:
             yield session
 
         async def _hybrid(
-            sess: object, vector: Sequence[float], text: str, *, top_k: int, mode: str
+            sess: object,
+            vector: Sequence[float],
+            text: str,
+            *,
+            top_k: int,
+            mode: str,
+            rrf_k: int = 60,
+            candidates: int | None = None,
+            params: object = None,
         ) -> list[HybridHit]:
-            calls.append({"stage": "search", "mode": mode, "top_k": top_k})
+            calls.append(
+                {
+                    "stage": "search",
+                    "mode": mode,
+                    "top_k": top_k,
+                    "rrf_k": rrf_k,
+                    "candidates": candidates,
+                    "params": params,
+                }
+            )
             return list(base_hits)
 
         async def _vector(sess: object, vector: Sequence[float], *, top_k: int) -> list[SearchHit]:
@@ -196,3 +213,15 @@ def test_vector_mode_passes_search_hits_through_reranker() -> None:
     assert body["mode"] == "vector"
     assert body["rerank"]["applied"] is True
     assert body["hits"][0]["distance"] == pytest.approx(0.4)
+
+
+def test_rerank_pool_is_wider_than_top_k() -> None:
+    """坑 1：喂给重排的池子必须是 rerank_candidates，不能只有 top_k 条。"""
+    harness = _Harness()
+
+    response = harness.client.get("/v1/search", params={"q": "向量索引", "top_k": 2})
+
+    assert response.status_code == 200
+    assert response.json()["top_k"] == 2
+    assert harness.calls[0]["top_k"] == 20
+    assert harness.calls[1]["top_n"] == 2

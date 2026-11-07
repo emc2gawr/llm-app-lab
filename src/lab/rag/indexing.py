@@ -36,7 +36,7 @@ from lab.rag.cleaning import clean_document
 from lab.rag.embedding.base import Embedder
 from lab.rag.embedding.cache import EmbeddingCache, MemoryEmbeddingCache
 from lab.rag.embedding.dashscope import make_embedder
-from lab.rag.errors import EmptyTextLayerError
+from lab.rag.errors import EmptyTextLayerError, IndexParamsMismatchError
 from lab.rag.lexical.index import store_terms
 from lab.rag.parsing import parse_document
 
@@ -122,8 +122,15 @@ async def index_document(
     embedder: Embedder | None = None,
     cache: EmbeddingCache | None = None,
     settings: Settings | None = None,
+    chunk_size: int | None = None,
+    chunk_overlap: int | None = None,
 ) -> IndexStats:
-    """索引一份文件。调用方负责事务（`async with session.begin():`）。"""
+    """索引一份文件。调用方负责事务（`async with session.begin():`）。
+
+    `chunk_size` / `chunk_overlap` 显式传入时覆盖配置，并且**原样**记进
+    `documents.meta`。同一份文件已经用别的参数索引过时抛
+    `IndexParamsMismatchError` 而不是静默 `skipped` —— 见该异常类的说明。
+    """
     started = time.perf_counter()
     settings = settings or get_settings()
     # 启动即校验：配置的维度和表结构不一致时，早在调用 API 之前就失败，
@@ -131,14 +138,26 @@ async def index_document(
     ensure_embedding_dim(settings.embedding_dim)
 
     source = Path(path)
+    size = settings.chunk_size if chunk_size is None else chunk_size
+    gap = settings.chunk_overlap if chunk_overlap is None else chunk_overlap
     document_hash = file_content_hash(source)
-    existing = await session.scalar(
-        select(Document.id).where(Document.content_hash == document_hash)
-    )
+    existing = await session.scalar(select(Document).where(Document.content_hash == document_hash))
     if existing is not None:
+        recorded = (existing.meta or {}).get("chunk") or {}
+        old_size = recorded.get("chunk_size")
+        old_gap = recorded.get("chunk_overlap")
+        if old_size is not None and (old_size, old_gap) != (size, gap):
+            raise IndexParamsMismatchError(
+                "这份文件已经用另一套切片参数索引过，不会覆盖",
+                detail=(
+                    f"文件：{source.name}；库里记录 chunk_size={old_size} / "
+                    f"chunk_overlap={old_gap}，本次是 {size} / {gap}；"
+                    "要重灌请先清库（scripts/index_corpus.py --reset-index）"
+                ),
+            )
         return IndexStats(
             path=str(source),
-            document_id=existing,
+            document_id=existing.id,
             skipped=True,
             page_count=0,
             chunk_count=0,
@@ -150,7 +169,7 @@ async def index_document(
 
     parsed = parse_document(source)
     cleaned = clean_document(parsed)
-    drafts = chunk_document(cleaned.document)
+    drafts = chunk_document(cleaned.document, chunk_size=size, overlap=gap)
     if not drafts:
         raise EmptyTextLayerError(
             "清洗与切片之后没有内容，无法索引",
@@ -188,7 +207,7 @@ async def index_document(
         content_hash=document_hash,
         page_count=parsed.page_count,
         status="indexed",
-        meta=_document_meta(cleaned, drafts, settings),
+        meta=_document_meta(cleaned, drafts, settings, chunk_size=size, chunk_overlap=gap),
     )
     session.add(document)
     # flush 拿到 document.id（PgUUID 的 server_default 在 INSERT 之后才生成）。
@@ -230,7 +249,12 @@ async def index_document(
 
 
 def _document_meta(
-    cleaned: Any, drafts: Sequence[ChunkDraft], settings: Settings
+    cleaned: Any,
+    drafts: Sequence[ChunkDraft],
+    settings: Settings,
+    *,
+    chunk_size: int,
+    chunk_overlap: int,
 ) -> dict[str, Any]:
     """把"这份文档是怎么被处理出来的"记进 `documents.meta`（JSONB）。
 
@@ -242,8 +266,10 @@ def _document_meta(
         "page_mode": cleaned.document.meta.get("page_mode", "unknown"),
         "clean": stats.as_dict(),
         "chunk": {
-            "chunk_size": settings.chunk_size,
-            "chunk_overlap": settings.chunk_overlap,
+            # 记的是"这一次实际用的值"，不是 settings 的值：显式传参时两者不同，
+            # 而 documents.meta 是 W6 判断"这份文档属于哪一组实验"的唯一依据。
+            "chunk_size": chunk_size,
+            "chunk_overlap": chunk_overlap,
             "count": len(drafts),
             "oversized": sum(1 for draft in drafts if draft.oversized),
             "tables": sum(1 for draft in drafts if draft.kind == "table"),

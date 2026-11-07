@@ -54,6 +54,9 @@ from lab.rag.rewrite import INTENT_CHAT, classify_intent
 #: 寒暄的固定短回：不进检索、不调模型。
 CHAT_REPLY = "你好，我是这套知识库的问答助手。可以直接提问文档里的内容。"
 
+#: `/v1/ask` 的 top_k 上限，必须和 `AskRequest.top_k` 的 `le` 保持一致。
+MAX_ASK_TOP_K = 20
+
 
 def _request_id(request: Request) -> str:
     """取中间件生成的 request_id；单测直接构造 Request 时兜底新生成一个。"""
@@ -147,7 +150,11 @@ def register_ask_routes(app: FastAPI) -> None:
         else:
             vectors = []
 
-        pool = settings.rerank_candidates if payload.rerank else payload.top_k
+        # 不传 top_k 就用配置里的 TOP_K（原来这里写死 5，改 .env 完全不生效）。
+        resolved_top_k = (
+            payload.top_k if payload.top_k is not None else min(settings.top_k, MAX_ASK_TOP_K)
+        )
+        pool = settings.rerank_candidates if payload.rerank else resolved_top_k
         raw = list(
             await hybrid_searcher(session, vector, search_question, top_k=pool, mode=payload.mode)
         )
@@ -155,8 +162,8 @@ def register_ask_routes(app: FastAPI) -> None:
         # 5) 精排（可选）：失败会自动降级成融合顺序，这里只看结果不看异常。
         outcome = None
         if payload.rerank:
-            outcome = await reranker(search_question, raw, top_n=payload.top_k)
-        hits = list(outcome.hits) if outcome is not None else raw[: payload.top_k]
+            outcome = await reranker(search_question, raw, top_n=resolved_top_k)
+        hits = list(outcome.hits) if outcome is not None else raw[:resolved_top_k]
 
         rerank_meta = (
             None

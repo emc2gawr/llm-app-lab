@@ -50,6 +50,8 @@ _STATUS_BY_CODE: dict[str, int] = {
     # W5：重排失败 502（上游问题）；没配凭据 503（我们的配置问题）
     "rerank_error": 502,
     "rerank_not_configured": 503,
+    # W6：同一份文件换了切片参数重灌 —— 409 让调用方知道"换参数得先清库"
+    "index_params_mismatch": 409,
     "app_error": 500,
     "internal_error": 500,
 }
