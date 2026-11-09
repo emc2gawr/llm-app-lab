@@ -1,8 +1,8 @@
 # llm-app-lab
 
-一个仓库走完 W1–W4：`llm-cli`（命令行）→ FastAPI 服务（HTTP）→ `llm-gateway`（统一网关：重试 / 熔断 / 并发闸门 / 成本账本 / Prometheus 指标 / SSE 加固）→ RAG 数据侧（解析 → 清洗 → 切片 → 向量化 → 入库 → 检索）。
+一个仓库走完 W1–W6.5：`llm-cli`（命令行）→ FastAPI 服务（HTTP）→ `llm-gateway`（统一网关：重试 / 熔断 / 并发闸门 / 成本账本 / Prometheus 指标 / SSE 加固）→ RAG 数据侧（解析 → 清洗 → 切片 → 向量化 → 入库 → 检索）→ 混合检索与引用式问答 → 评测 → **React Web 控制台**。
 
-**状态（W6 收口 = P1 v1.0）**：735 个测试全绿 · 覆盖率 94.10% · CI 三个 job 绿（`.github/workflows/ci.yml`：check / docker / alembic+pgvector roundtrip） · `docker compose up -d --build` 一键起 app + postgres(pgvector) + redis · 镜像 485.1 MiB（W5 没有新增运行时依赖，体积不动） · 21 份真实文档（PDF 11 / Word 5 / PPT 5，633 页）→ 1587 个切片、0 空向量 · 检索：`vector / bm25 / hybrid` 三模式 + RRF(k=60) + `qwen3-rerank` 精排 · 问答：`POST /v1/ask` 强制引用 + 低置信拒答 + 多轮指代改写 · `/` 是五 tab 调试页（对话 / 抽取 / 运行状态 / M1 对照 / **检索与问答**）
+**状态（W6.5 收口）**：754 个测试全绿 · 覆盖率 94.04% · CI 三个 job 绿（`.github/workflows/ci.yml`：check / docker / alembic+pgvector roundtrip） · `docker compose up -d --build` 一键起 app + postgres(pgvector) + redis · 镜像 485.1 MiB（前端构建在 builder stage，运行时只拷贝 `dist`） · 21 份真实文档（PDF 11 / Word 5 / PPT 5，633 页）→ 1587 个切片、0 空向量 · 检索：`vector / bm25 / hybrid` 三模式 + RRF(k=60) + `qwen3-rerank` 精排 · 问答：`POST /v1/ask` 强制引用 + 低置信拒答 + 多轮指代改写 · **前端两套 UI 并存**：`/` 是旧单页调试台（五 tab），`/app/` 是 React 控制台（对话 / 检索 / 问答 / 运行状态） · 可选鉴权：`API_TOKEN` 留空即不校验
 
 ## 快速开始
 
@@ -18,7 +18,8 @@ uv run llm-cli chat "写个快排" --model deepseek/deepseek-flash --temperature
 
 # HTTP 服务（W2）
 uv run uvicorn lab.api.main:app --host 0.0.0.0 --port 8000 --reload
-# 浏览器打开 http://127.0.0.1:8000/ （D5 打字机页面）
+# 浏览器打开 http://127.0.0.1:8000/      旧单页调试台（五 tab，原生 JS，不用构建）
+#           http://127.0.0.1:8000/app/   React 控制台（需先构建，见「Web UI」一节）
 # Swagger UI：http://127.0.0.1:8000/docs
 ```
 
@@ -66,7 +67,8 @@ src/lab/
 │   ├── mock.py            # 不联网的测试用 provider
 │   └── registry.py        # parse_model("provider/model") + 注册表
 └── api/
-    ├── main.py            # create_app + 路由（/healthz、/v1/*、/admin/*、/）
+    ├── main.py            # create_app + 路由（/healthz、/v1/*、/admin/*、/、/app）
+    ├── auth.py            # W6.5：可选 X-API-Token 鉴权（API_TOKEN 留空 = 不校验）
     ├── rag_routes.py      # POST /v1/documents + GET /v1/search（W4-D6，独立注册避免 main 膨胀）
     ├── rag_schemas.py     # DocumentOut / SearchHitOut / SearchResponse
     ├── rag_deps.py        # SessionDep / EmbedderDep / IndexerDep / SearcherDep（测试可替换）
@@ -77,6 +79,14 @@ src/lab/
     ├── errors.py          # 统一错误体 + 全局异常处理器
     ├── middleware.py      # RequestIdMiddleware + AccessLogMiddleware + MetricsMiddleware
     └── page.py            # 单页调试台：对话 SSE / 抽取 / 运行状态 / M1 验收 / 检索调试（W4）
+
+web/                       # W6.5：React 控制台（构建产物挂到 /app/）
+├── src/
+│   ├── lib/api.ts         # 全部端点 + 手写 SSE 解析 + 错误归一
+│   ├── lib/tabs.ts        # 四个页面的定义（单一事实来源）
+│   ├── components/        # 侧栏 / 顶栏 / 面板 / 三态 / KPI + ui/（shadcn 32 个）
+│   └── features/          # chat / rag / ops 三个 feature 目录
+└── README.md              # 前端说明（构建、选型、目录、局限）
 ```
 
 ## HTTP API（W2）
@@ -126,8 +136,11 @@ curl -sN -X POST http://127.0.0.1:8000/v1/chat/completions \
 data: {"id":"req-...","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":"我"}}]}
 data: {"id":"req-...","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":"是"}}]}
 ...
+data: {"id":"req-...","object":"chat.completion.chunk","choices":[],"usage":{"prompt_tokens":33,"completion_tokens":79,"total_tokens":112,"cost_usd":0.0000338}}
 data: [DONE]
 ```
+
+**收尾那一帧带 `usage`**（`choices` 是空数组），并且这一次调用会记进 `/admin/usage` 的账本——W6.5 之前流式分支完全不记账，因为四层代码都把 usage 丢了。实现：请求体带 `stream_options: {"include_usage": true}`，provider 把最后一帧解析成 `StreamUsage` 通过 `on_usage` 回调回传，API 层在 `[DONE]` 之前补发这一帧并 `ledger.record(...)`。**拿不到就绝不估算**：客户端中途断开或上游没给 usage，这一次就不记账——宁可账本少一行，不要账本里有一行假数据。
 
 服务端对空闲流每 15 秒发一次 `: ping\n\n` 心跳；客户端断开时会关闭上游连接，避免 provider 继续生成。
 
@@ -308,7 +321,9 @@ bash scripts/compose_smoke.sh        # 输出 COMPOSE SMOKE OK
 
 ## 演示
 
-`GET /` 是一个不用构建、不用前端框架的原生单页（`src/lab/api/page.py`，852 行）。前四个 tab 逐个对应 M1 的验收点，第五个是 W4 的检索调试台；页面上每个数字都来自真实请求——不是设计稿，也不是 mock。
+`GET /` 是一个不用构建、不用前端框架的原生单页（`src/lab/api/page.py`，1,012 行）。前四个 tab 逐个对应 M1 的验收点，第五个是 W4 的检索调试台；页面上每个数字都来自真实请求——不是设计稿，也不是 mock。
+
+> W6.5 之后另有一套 React 控制台挂在 `/app/`，见下一节。旧单页保留，因为它的输出被测试逐字节断言（`tests/api/test_api_web.py` 比对 `INDEX_HTML` 的 sha256），删了测试就红。
 
 ### ① 对话（SSE 打字机）
 
@@ -357,7 +372,37 @@ curl -N --noproxy '*' http://127.0.0.1:8000/v1/chat/completions \
 没有 PDF 预览，所以"定位"是定位到同一页的相邻切片，而不是假装能打开原文。
 面板还会显示「无效引用」（模型写了不存在的编号）与「有片段未被引用」，这两个信号都不藏起来。
 
-## 检索与问答 API（W5）
+## Web UI（W6.5）
+
+React 19 + Vite 8 + Tailwind 4 + shadcn/ReUI 的控制台，源码在 [`web/`](web/)，构建产物由后端挂在 `/app/`。详细说明见 [`web/README.md`](web/README.md)。
+
+四个页面：**对话**（流式与非流式对照）、**检索**（上传入库 + 三模式检索）、**问答**（强制引用 + 三种拒答）、**运行状态**（用量账本 / 熔断 / 并发 / Prometheus）。侧栏顶部显示后端连通状态，顶栏切换深浅色。
+
+```bash
+# 开发（vite 5173，代理 /v1 /admin /healthz /metrics 到后端 8000）
+cd web && corepack enable && pnpm install && pnpm dev
+
+# 生产构建（资源前缀必须与挂载点一致）
+cd web && VITE_BASE=/app/ pnpm build
+```
+
+容器里这一步由 `Dockerfile` 的 `web` stage 完成（`node:24-slim` → `pnpm build` → 运行时只 `COPY` 产物），所以 `docker compose up -d --build` 之后 `/app/` 直接可用。
+
+### 鉴权（可选）
+
+`API_TOKEN` 留空时**完全不校验**，`docker compose up` 之后打开就能用。要开启：
+
+```bash
+# .env 里设一个值，重启后端
+API_TOKEN=your-secret-token
+```
+
+开启后只有 `/v1/*` 与 `/admin/*` 需要请求头 `X-API-Token`；`/`、`/app/`、`/healthz`、`/metrics` 永远匿名可达（容器健康检查、Prometheus 抓取、打开页面都依赖这一点）。
+
+在 Web UI 里点顶栏「令牌」填入即可，存在 `localStorage["lab.apiToken"]`，只保存在当前浏览器。
+
+> 为什么用 `Depends` 而不是 ASGI middleware：middleware 在路由匹配前执行，没法按路径区分，只能维护白名单——漏了 `/healthz` 容器会反复重启，漏了 `/metrics` 监控全瞎，漏了 `/` 打开页面先弹 401。「忘记给某个路由加保护」的爆炸半径远小于「白名单写错」。
+
 
 ```bash
 # 三种检索模式：vector（纯向量）/ bm25（纯关键词）/ hybrid（RRF 融合，默认）
@@ -429,16 +474,17 @@ uv run python scripts/run_d4.py           # chunk_size × rerank × mode 12 组 
 ## 测试与质量门禁
 
 ```bash
-uv run pytest                    # 735 个测试（unit 587 / api 128 / integration 20）
+uv run pytest                    # 754 个测试（unit 592 / api 142 / integration 20）
 uv run pytest --cov -q           # 带覆盖率；低于 60% 直接失败
 bash scripts/check.sh            # ruff check + ruff format --check + mypy + pytest --cov（= CI 的 check job）
 bash scripts/smoke_w3.sh         # 真实调用 DeepSeek 的全链路冒烟（不打桩）
 ```
 
-- 覆盖率当前 **94.10%**（`src/lab` 4471 语句 / 264 未覆盖），门禁 `fail_under=60`。60 是防倒退的棘轮，不是质量刻度：定 90% 会逼出大量只调一行 getter 的假测试。
+- 覆盖率当前 **94.04%**（`src/lab` 4550 语句 / 271 未覆盖），门禁 `fail_under=60`。60 是防倒退的棘轮，不是质量刻度：定 90% 会逼出大量只调一行 getter 的假测试。
 - 测试按层分目录：`tests/unit`（不碰 HTTP）、`tests/api`（TestClient）、`tests/integration`（真实 httpx 传输层 + respx）。
-- 单层调试用 `uv run pytest tests/unit --no-cov`，否则 587 个测试会按整仓门槛判定而误红。
+- 单层调试用 `uv run pytest tests/unit --no-cov`，否则 592 个测试会按整仓门槛判定而误红。
 - HTTP 语义（超时映射、429/5xx 重试次数、SSE `[DONE]`、坏 JSON 修复）由 `tests/integration/test_http_semantics.py` 用 respx 覆盖，断言的是**真正发出去的请求体**，不是 mock 收到了什么。
+- **前端不在 pytest 里**：只有一个 `web/` 目录，检查靠 `pnpm exec tsc -b` + `pnpm exec oxlint` + `vite build`，没有单元测试（见 [`web/README.md`](web/README.md) 的「质量与局限」）。
 
 ### CI 流水线（W3-D5 / W4-D6）
 
@@ -471,6 +517,7 @@ bash scripts/smoke_w3.sh         # 真实调用 DeepSeek 的全链路冒烟（�
 
 | 文件 | 内容 |
 |---|---|
+| [`web/README.md`](web/README.md) | 前端：构建与开发、四页面、技术选型与代价、目录结构、质量与局限 |
 | [`docs/progress.md`](docs/progress.md) | 逐日进度、每天的关键数字、取舍与「有意未做」清单、每周复盘 |
 | [`docs/litellm-对照.md`](docs/litellm-对照.md) | 与 LiteLLM 的 13 条设计对照，每条都带 `文件:行号`（有脚本核验过） |
 | [`docs/decisions-w4.md`](docs/decisions-w4.md) | W4 的 D1–D18 决策冻结：每条都写清取舍与代价，附翻案记录 |
@@ -482,7 +529,7 @@ bash scripts/smoke_w3.sh         # 真实调用 DeepSeek 的全链路冒烟（�
 ## 常用命令
 
 ```bash
-uv run pytest             # 735 个测试
+uv run pytest             # 754 个测试
 uv run pytest --cov       # 带覆盖率（门禁 60%）
 bash scripts/check.sh     # ruff + format + mypy + pytest --cov 一条命令
 bash scripts/db_smoke.sh  # 迁移 + 表结构 + HNSW + 余弦 + 级联
@@ -493,6 +540,11 @@ bash scripts/multiturn_smoke.sh # 三轮多轮对话（真模型，需要 key）
 uv run python scripts/rerank_eval.py # 纯向量 / 混合 / 混合+精排 三列对照
 uv run ruff check .       # 代码检查
 uv run mypy src tests     # 类型检查
+
+# 前端
+cd web && pnpm exec tsc -b        # 类型检查（严格模式）
+cd web && pnpm exec oxlint        # 必须恰好 6 warnings（第三方基线）
+cd web && VITE_BASE=/app/ pnpm build
 ```
 
 ## 进度
@@ -506,3 +558,4 @@ uv run mypy src tests     # 类型检查
 | W4 | RAG 数据侧：pgvector / 解析 / 清洗 / 切片 / embedding / 检索接口 / 调试页 | **完成（D1–D6）→ P1-② 达成** |
 | W5 | 检索侧：BM25 + RRF 混合检索 / qwen3-rerank 精排 / 引用与拒答 / 多轮改写 | **完成（D1–D6）→ P1-③ 达成** |
 | W6 | 评测周：120 条评测集 / 检索与生成指标 / 12 组配置实验 / 修 2 个真实痛点 | **完成（D1–D6）→ P1 v1.0 达成** |
+| W6.5 | Web UI：React 控制台重写 / 可选 Token 鉴权 / `/app` 静态挂载 / Docker 前端 stage / **流式对话记账** | **完成（D1–D6），代码尚未提交** |
