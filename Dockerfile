@@ -1,10 +1,11 @@
 # syntax=docker/dockerfile:1.7
 #
-# 多阶段构建：builder 里装依赖、编译字节码，runtime 只搬 .venv。
+# 多阶段构建：builder 里装依赖、编译字节码，web 里构建前端，runtime 只搬产物。
 # 为什么值得分两阶段：
 #   1. runtime 里没有 pip/编译器/uv 缓存，镜像更小，攻击面也更小；
 #   2. 依赖层与源码层分开，只改业务代码时不用重装依赖；
-#   3. 用 uv + lockfile + --frozen：镜像里装的版本和 CI/本地完全一致，不会在构建时悄悄解析出新版本。
+#   3. 用 uv + lockfile + --frozen：镜像里装的版本和 CI/本地完全一致，不会在构建时悄悄解析出新版本；
+#   4. 前端单独一个 stage：node 只在构建镜像时需要，运行镜像里不该出现 node_modules（几百 MB）。
 #
 # 坑（写在最前面）：.env 绝不进镜像 —— 见 .dockerignore 第一段。
 # 需要密钥就运行时注入（docker run -e / compose env_file / 编排平台的 secret）。
@@ -40,6 +41,28 @@ COPY src ./src
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --frozen --no-dev --no-editable
 
+# ---------------- web ----------------
+# 只为了跑 `pnpm build` 而存在。产物是一个纯静态目录，运行期完全不需要 node。
+FROM node:24-slim AS web
+
+WORKDIR /web
+# corepack 自带在 node 镜像里，用它拉起 packageManager 指定的 pnpm 版本，
+# 不用 `npm i -g pnpm`（那个装的版本和本地/CI 可能不一致）。
+RUN corepack enable
+
+# 先只拷锁文件：这一层的缓存只跟 package.json / pnpm-lock.yaml 挂钩。
+# 改一行 src 下的 tsx 不会让 `pnpm install` 重跑，构建时间从分钟级回到秒级。
+COPY web/package.json web/pnpm-lock.yaml ./
+RUN pnpm install --frozen-lockfile
+
+COPY web/ ./
+
+# base 必须是 /app/：产物挂在 /app 下，如果 base 还是默认的 /，
+# index.html 里的 `/assets/index-xxx.js` 会去根路径找，浏览器直接 404 白屏。
+ARG VITE_BASE=/app/
+ENV VITE_BASE=${VITE_BASE}
+RUN pnpm build
+
 # ---------------- runtime ----------------
 FROM python:${PYTHON_VERSION}-slim AS runtime
 
@@ -54,6 +77,14 @@ RUN groupadd --system --gid 10001 app \
 
 WORKDIR /app
 COPY --from=builder --chown=app:app /app/.venv /app/.venv
+
+# 前端静态产物。必须放在 `USER app` 之前：COPY 以 root 执行，
+# --chown 把属主交给 app，之后 app 用户才能读到（放在 USER app 之后就得靠 root 补权限）。
+COPY --from=web --chown=app:app /web/dist /app/web/dist
+
+# 告诉后端去哪里找产物。不能靠 `Path(__file__).parents[3]`：容器里 .venv 装在
+# site-packages 下，那个路径算出来是 /app/.venv/lib/python3.12，不是仓库根。
+ENV WEB_DIST=/app/web/dist
 
 USER app
 EXPOSE 8000

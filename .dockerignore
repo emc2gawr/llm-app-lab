@@ -26,6 +26,10 @@ htmlcov/
 coverage.xml
 
 # --- 与运行无关的目录 ---
+# 前端依赖和产物不进构建上下文：node_modules 有几百 MB，会把每次构建的
+# context 传输拖成分钟级；dist 由 web stage 自己构建，带进去只会增大镜像。
+web/node_modules/
+web/dist/
 tests/
 docs/
 scripts/
