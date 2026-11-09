@@ -1,0 +1,84 @@
+/**
+ * 检索 / 问答 两页共享状态的持有者。
+ *
+ * 挂载位置在 `App.tsx` 的内容区外层，所以切 tab 不会把它卸载 ——
+ * 这正是「切走再切回来结果还在」的原因。四样共享状态见
+ * `rag-workspace-context.ts` 的注释。
+ */
+
+import { useCallback, useMemo, useState } from "react"
+
+import type { SearchMode } from "@/lib/api"
+import { DEFAULT_ASK_QUESTION } from "@/features/rag/ask-samples"
+import {
+  RagWorkspaceContext,
+  type RagWorkspaceValue,
+} from "@/features/rag/rag-workspace-context"
+import { useAsk, useSearch } from "@/features/rag/use-rag"
+import type { RagParams } from "@/features/rag/use-rag"
+
+/** 与后端 `TOP_K` 默认值一致（`src/lab/core/config.py` 里是 5）。 */
+const DEFAULT_PARAMS: RagParams = {
+  topK: 5,
+  mode: "hybrid",
+  rerank: true,
+}
+
+/** 检索页输入框的默认值 —— 一条真能在现有语料里命中的问句。 */
+const DEFAULT_QUERY = "检索增强生成怎么解决长尾知识"
+
+export function RagWorkspaceProvider({
+  children,
+  onOpenSearch,
+}: {
+  children: React.ReactNode
+  /** 切到检索页。问答页的「同页上下文」靠它跨 tab。 */
+  onOpenSearch: () => void
+}) {
+  const [params, setParams] = useState<RagParams>(DEFAULT_PARAMS)
+  const [query, setQuery] = useState(DEFAULT_QUERY)
+  const search = useSearch()
+  const ask = useAsk()
+  const [question, setQuestion] = useState(DEFAULT_ASK_QUESTION)
+
+  const searchSimilar = useCallback(
+    (nextQuery: string, mode: SearchMode) => {
+      const next: RagParams = { ...params, mode }
+      setParams(next)
+      setQuery(nextQuery)
+      void search.run(nextQuery, next)
+      onOpenSearch()
+      // 切 tab 后检索区块还没挂载，只能等这一帧渲染完再滚。
+      // 双层 rAF：第一层等 React 提交，第二层等浏览器完成布局。
+      requestAnimationFrame(() => {
+        requestAnimationFrame(() => {
+          document
+            .getElementById("rag-search-section")
+            ?.scrollIntoView({ behavior: "smooth", block: "start" })
+        })
+      })
+    },
+    [params, search, onOpenSearch]
+  )
+
+  const value = useMemo<RagWorkspaceValue>(
+    () => ({
+      params,
+      setParams,
+      query,
+      setQuery,
+      search,
+      ask,
+      question,
+      setQuestion,
+      searchSimilar,
+    }),
+    [params, query, search, ask, question, searchSimilar]
+  )
+
+  return (
+    <RagWorkspaceContext.Provider value={value}>
+      {children}
+    </RagWorkspaceContext.Provider>
+  )
+}

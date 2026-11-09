@@ -1,0 +1,843 @@
+/**
+ * 后端 API 出口层。
+ *
+ * 三个设计约束（都来自交接文档 §7.2，改动前先看那节）：
+ *
+ * 1. **路径是根相对**。`fetch("/v1/ask")` 而不是 `fetch(`${base}/v1/ask`)`。
+ *    开发期由 vite 的 proxy 转发，生产期由 FastAPI 在根路径挂载；两种形态下
+ *    后端路由都长在根上，所以前端不需要知道 vite 的 base（`/app/`）前缀。
+ *    把 base 拼进来反而会在开发期 404。
+ *
+ * 2. **token 只从 localStorage 读**，绝不写死。没配 token 时不发这个头，
+ *    让后端回 401，由 UI 引导用户去填——而不是发一个空 token 让后端困惑。
+ *
+ * 3. **错误一律归一成 `ApiError`，业务分支看 `code` 不看 HTTP 状态码**。
+ *    原因：同一个 HTTP 500 可能是 config_error 也可能是 internal_error，
+ *    前者该告诉用户"配置有问题"，后者只能显示"服务内部错误"。
+ */
+
+const TOKEN_STORAGE_KEY = "lab.apiToken"
+
+// ---------------------------------------------------------------------------
+// 类型：与后端 Pydantic 模型一一对应，字段名不做任何改名。
+// 改这里的字段名前，先确认后端真的改了——否则是静默 undefined。
+// ---------------------------------------------------------------------------
+
+export type ErrorCode =
+  | "invalid_request"
+  | "unauthorized"
+  | "config_error"
+  | "provider_error"
+  | "provider_server_error"
+  | "provider_connection"
+  | "provider_timeout"
+  | "rate_limit"
+  | "concurrency_limit"
+  | "extraction_error"
+  | "unsupported_format"
+  | "document_too_large"
+  | "parse_error"
+  | "empty_text_layer"
+  | "encrypted_document"
+  | "embedding_error"
+  | "embedding_not_configured"
+  | "ocr_not_configured"
+  | "rerank_error"
+  | "rerank_not_configured"
+  | "index_params_mismatch"
+  | "app_error"
+  | "internal_error"
+
+export type ErrorBody = {
+  code: ErrorCode
+  message: string
+  request_id: string
+  detail?: unknown
+}
+
+export type Usage = {
+  prompt_tokens: number
+  completion_tokens: number
+  cached_tokens?: number
+  total_tokens: number
+  cost_usd: number
+}
+
+export type ChatRole = "system" | "user" | "assistant"
+
+export type ChatMessage = {
+  role: ChatRole
+  content: string
+}
+
+export type ChatCompletionResponse = {
+  id: string
+  object: string
+  created: number
+  model: string
+  provider: string
+  choices: Array<{
+    index: number
+    message: { role: string; content: string }
+    finish_reason: string | null
+  }>
+  usage: Usage
+}
+
+export type ChatCompletionChunk = {
+  id: string
+  object: string
+  created: number
+  model: string
+  choices: Array<{
+    index: number
+    delta: { content?: string | null }
+    finish_reason: string | null
+  }>
+  /** 只有收尾那一帧带（此时 `choices` 是空数组），其余帧为 null。 */
+  usage?: Usage | null
+}
+
+export type ExtractionResponse = {
+  id: string
+  object: string
+  created: number
+  model: string
+  provider: string
+  data: Record<string, unknown>
+  usage: Usage
+}
+
+export type DocumentOut = {
+  document_id: string
+  filename: string
+  doc_type: string
+  page_count: number
+  chunk_count: number
+  status: "indexed" | "skipped"
+  created: boolean
+  embedded_count: number
+  reused_count: number
+  took_ms: number
+}
+
+export type SearchMode = "vector" | "bm25" | "hybrid"
+
+export type SearchHit = {
+  /** `chunks.id`，后端是整型自增主键（`rag_schemas.py` 里 `chunk_id: int`）。 */
+  chunk_id: number
+  document_id: string
+  filename: string
+  doc_type: string
+  page: number
+  distance: number | null
+  score: number | null
+  vector_rank: number | null
+  lexical_rank: number | null
+  matched_by: "vector" | "bm25" | "both"
+  rerank_score: number | null
+  section: string | null
+  kind: "text" | "table" | "notes"
+  content: string
+}
+
+export type RerankInfo = {
+  applied: boolean
+  candidates: number
+  took_ms: number
+  tokens: number
+  overlap: number
+  reason: string | null
+}
+
+export type SearchResponse = {
+  query: string
+  top_k: number
+  model: string
+  provider: string
+  mode: SearchMode
+  dim: number
+  took_ms: number
+  hits: SearchHit[]
+  rerank: RerankInfo | null
+}
+
+export type Citation = {
+  index: number
+  /** `chunks.id`，整型（`ask_schemas.py` 的 `AskCitationOut.chunk_id` 也是 int）。 */
+  chunk_id: number
+  document_id: string
+  filename: string
+  doc_type: string
+  page: number
+  section: string | null
+  quote: string
+  distance: number | null
+}
+
+export type AskResponse = {
+  question: string
+  answer: string
+  abstained: boolean
+  reason: string | null
+  citations: Citation[]
+  invalid_citations: number[]
+  uncited: boolean
+  no_evidence: boolean
+  usage: Usage
+  model: string
+  provider: string
+  mode: SearchMode
+  /**
+   * 精排元信息。
+   *
+   * 注意：这里不是 `boolean`。请求侧的 `rerank` 是开关，响应侧的 `rerank`
+   * 是 `RerankMeta | null` —— 后端用这份元信息回答"这次到底排没排、
+   * 排了几条、花了多少 ms 和 token"，正是"+15.3pp 换 21 倍延迟"的取证材料。
+   */
+  rerank: RerankInfo | null
+  took_ms: number
+  session_id: string
+  turn_index: number
+  intent: "knowledge" | "chat"
+  rewritten_question: string | null
+}
+
+export type ModelUsage = {
+  requests: number
+  prompt_tokens: number
+  completion_tokens: number
+  cached_tokens: number
+  cost_usd: number
+}
+
+export type RecentUsage = {
+  request_id: string
+  route: string
+  model: string
+  provider: string
+  prompt_tokens: number
+  completion_tokens: number
+  cached_tokens: number
+  cost_usd: number
+  latency_ms: number
+  total_tokens: number
+}
+
+export type UsageSnapshot = {
+  requests: number
+  prompt_tokens: number
+  completion_tokens: number
+  cached_tokens: number
+  total_tokens: number
+  cost_usd: number
+  by_model: Record<string, ModelUsage>
+  recent: RecentUsage[]
+}
+
+export type ResilienceSnapshot = {
+  circuit_breakers: Record<string, string>
+  concurrency: {
+    max_concurrency: number
+    in_flight: number
+    queue_timeout_s: number
+  }
+  timeouts: {
+    connect_s: number
+    read_s: number
+  }
+}
+
+export type HealthPayload = {
+  status: string
+  service: string
+  version: string
+}
+
+// ---------------------------------------------------------------------------
+// 错误
+// ---------------------------------------------------------------------------
+
+/**
+ * 所有失败的统一形态。
+ *
+ * `code` 是后端的错误码（网络层失败时用 `network_error` 这种本地码补位）；
+ * `requestId` / `detail` 用于把问题定位到服务端日志的某一行。
+ */
+export class ApiError extends Error {
+  readonly code: ErrorCode | "network_error" | "aborted"
+  readonly status: number
+  readonly requestId: string | null
+  readonly detail: unknown
+
+  constructor(
+    code: ApiError["code"],
+    message: string,
+    options: { status?: number; requestId?: string | null; detail?: unknown } = {}
+  ) {
+    super(message)
+    this.name = "ApiError"
+    this.code = code
+    this.status = options.status ?? 0
+    this.requestId = options.requestId ?? null
+    this.detail = options.detail ?? null
+  }
+
+  /**
+   * 只有这两类错误值得给用户看 request_id：
+   * 其余错误（如 401、invalid_request）原因已经写在 message 里，
+   * 再堆一个 id 只是噪音。
+   */
+  get isOpaqueFailure(): boolean {
+    return this.code === "internal_error" || this.code === "config_error"
+  }
+
+  /** 给用户看的文案。内部错误不透传后端 message，避免泄漏实现细节。 */
+  get displayMessage(): string {
+    if (this.isOpaqueFailure) {
+      return "服务内部错误，已记录"
+    }
+    return this.message || "请求失败"
+  }
+}
+
+function isErrorBody(value: unknown): value is { error: Partial<ErrorBody> } {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "error" in value &&
+    typeof (value as { error: unknown }).error === "object" &&
+    (value as { error: unknown }).error !== null
+  )
+}
+
+/**
+ * 把任意失败响应转成 ApiError。
+ *
+ * 不用 `response.ok` 分流而先尝试解析 JSON body：FastAPI 的错误处理器
+ * 连 422 都是统一错误形状，先读 body 才能拿到 `code` 和 `request_id`。
+ */
+async function toApiError(response: Response): Promise<ApiError> {
+  let parsed: unknown = null
+  try {
+    parsed = await response.json()
+  } catch {
+    // 不是 JSON（例如网关返回 HTML 502 页），走下面的兜底。
+  }
+
+  if (isErrorBody(parsed)) {
+    const body = parsed.error
+    return new ApiError(
+      (body.code as ErrorCode) ?? "internal_error",
+      body.message ?? `HTTP ${response.status}`,
+      {
+        status: response.status,
+        requestId: body.request_id ?? response.headers.get("X-Request-ID"),
+        detail: body.detail,
+      }
+    )
+  }
+
+  // 兜底：响应里没有结构化错误体，说明请求很可能没到后端 ——
+  // Vite 代理 / 反向代理在连不上上游时会直接回一张 HTML 错误页（502/503/504）。
+  //
+  // 这种情况必须按「连不上后端」处理，不能归到 internal_error：后者被
+  // displayMessage 统一遮蔽成「服务内部错误，已记录」，会把真正的原因
+  // （后端没启动 / 端口不通）从界面上抹掉，用户只会以为是服务挂了。
+  // 注意真实的 503 结构化错误（concurrency_limit）已经在上面的分支处理掉了，
+  // 走到这里的一定是非 JSON 的网关页。
+  const requestId = response.headers.get("X-Request-ID")
+  if (
+    response.status === 502 ||
+    response.status === 503 ||
+    response.status === 504
+  ) {
+    return new ApiError("network_error", "无法连接到后端服务", {
+      status: response.status,
+      requestId,
+    })
+  }
+
+  // 其余没有错误体的响应，至少把 HTTP 状态和 request id 留下来。
+  return new ApiError("internal_error", `HTTP ${response.status}`, {
+    status: response.status,
+    requestId,
+  })
+}
+
+// ---------------------------------------------------------------------------
+// token
+// ---------------------------------------------------------------------------
+
+export function getApiToken(): string {
+  try {
+    return window.localStorage.getItem(TOKEN_STORAGE_KEY) ?? ""
+  } catch {
+    // 隐私模式 / 禁用 storage 时不能让整个应用崩掉。
+    return ""
+  }
+}
+
+export function setApiToken(token: string): void {
+  try {
+    const trimmed = token.trim()
+    if (trimmed) {
+      window.localStorage.setItem(TOKEN_STORAGE_KEY, trimmed)
+    } else {
+      window.localStorage.removeItem(TOKEN_STORAGE_KEY)
+    }
+  } catch {
+    // 同上：写不进去就只当本次会话没配 token。
+  }
+}
+
+export function hasApiToken(): boolean {
+  return getApiToken().length > 0
+}
+
+function authHeaders(): Record<string, string> {
+  const token = getApiToken()
+  // 没配就不发这个头：让后端正常回 401，UI 才知道"该去设置"。
+  return token ? { "X-API-Token": token } : {}
+}
+
+// ---------------------------------------------------------------------------
+// 基础请求
+// ---------------------------------------------------------------------------
+
+type RequestOptions = {
+  method?: "GET" | "POST"
+  query?: Record<string, string | number | boolean | null | undefined>
+  body?: unknown
+  signal?: AbortSignal
+}
+
+/**
+ * 拼查询串。`undefined` / `null` 直接跳过，所以调用处可以放心传可选字段，
+ * 不需要自己判断"这个参数该不该出现"。
+ */
+function buildQuery(
+  query: RequestOptions["query"]
+): string {
+  if (!query) {
+    return ""
+  }
+  const search = new URLSearchParams()
+  for (const [key, value] of Object.entries(query)) {
+    if (value === null || value === undefined) {
+      continue
+    }
+    search.set(key, String(value))
+  }
+  const encoded = search.toString()
+  return encoded ? `?${encoded}` : ""
+}
+
+async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
+  const headers: Record<string, string> = { ...authHeaders() }
+  let body: BodyInit | undefined
+
+  if (options.body !== undefined) {
+    headers["Content-Type"] = "application/json"
+    body = JSON.stringify(options.body)
+  }
+
+  let response: Response
+  try {
+    response = await fetch(`${path}${buildQuery(options.query)}`, {
+      method: options.method ?? "GET",
+      headers,
+      body,
+      signal: options.signal,
+    })
+  } catch (error) {
+    // AbortError 是用户主动取消，不是故障，单独一个 code 让调用处可以静默忽略。
+    if (error instanceof DOMException && error.name === "AbortError") {
+      throw new ApiError("aborted", "请求已取消")
+    }
+    throw new ApiError("network_error", "无法连接到后端服务")
+  }
+
+  if (!response.ok) {
+    throw await toApiError(response)
+  }
+
+  // 204 之类没有 body 的响应，调用处通常不关心返回值。
+  if (response.status === 204) {
+    return undefined as T
+  }
+
+  return (await response.json()) as T
+}
+
+// ---------------------------------------------------------------------------
+// 具体接口
+// ---------------------------------------------------------------------------
+
+/** 健康检查。不需要 token——它同时用来判断"后端活没活"和"token 对不对"。 */
+export function fetchHealth(signal?: AbortSignal): Promise<HealthPayload> {
+  return request<HealthPayload>("/healthz", { signal })
+}
+
+/**
+ * Prometheus 文本指标。
+ *
+ * 刻意不走 `request()`：这个端点返回 `text/plain` 而不是 JSON，
+ * 用 `response.json()` 解析会直接炸。前端只负责原样展示。
+ */
+export async function fetchMetrics(signal?: AbortSignal): Promise<string> {
+  let response: Response
+  try {
+    response = await fetch("/metrics", { signal })
+  } catch (error) {
+    if (error instanceof DOMException && error.name === "AbortError") {
+      throw new ApiError("aborted", "请求已取消")
+    }
+    throw new ApiError("network_error", "无法连接到后端服务")
+  }
+  if (!response.ok) {
+    throw await toApiError(response)
+  }
+  return await response.text()
+}
+
+export function fetchUsage(signal?: AbortSignal): Promise<UsageSnapshot> {
+  return request<UsageSnapshot>("/admin/usage", { signal })
+}
+
+export function fetchResilience(
+  signal?: AbortSignal
+): Promise<ResilienceSnapshot> {
+  return request<ResilienceSnapshot>("/admin/resilience", { signal })
+}
+
+type ChatRequest = {
+  messages: ChatMessage[]
+  model?: string | null
+  temperature?: number
+  max_tokens?: number | null
+}
+
+/** 非流式对话。 */
+export function chatCompletion(
+  payload: ChatRequest,
+  signal?: AbortSignal
+): Promise<ChatCompletionResponse> {
+  return request<ChatCompletionResponse>("/v1/chat/completions", {
+    method: "POST",
+    body: { ...payload, stream: false },
+    signal,
+  })
+}
+
+type ExtractRequest = {
+  text: string
+  schema: Record<string, unknown>
+  temperature?: number
+  max_tokens?: number | null
+}
+
+/**
+ * 结构化抽取。
+ *
+ * 请求字段名是 `schema`（后端同时接受 `json_schema`，但 OpenAPI 文档里
+ * 写的是 `schema`），所以这里用 `schema`，不要"顺手"改成 jsonSchema。
+ */
+export function extract(
+  payload: ExtractRequest,
+  signal?: AbortSignal
+): Promise<ExtractionResponse> {
+  return request<ExtractionResponse>("/v1/extract", {
+    method: "POST",
+    body: payload,
+    signal,
+  })
+}
+
+/**
+ * 上传文档（multipart）。
+ *
+ * 不手动设 `Content-Type`：浏览器必须自己补上带 `boundary=` 的那个值，
+ * 手写成 `multipart/form-data` 会丢掉 boundary，后端解析直接失败。
+ */
+export async function uploadDocument(
+  file: File,
+  signal?: AbortSignal
+): Promise<DocumentOut> {
+  const form = new FormData()
+  form.append("file", file)
+
+  let response: Response
+  try {
+    response = await fetch("/v1/documents", {
+      method: "POST",
+      headers: { ...authHeaders() },
+      body: form,
+      signal,
+    })
+  } catch (error) {
+    if (error instanceof DOMException && error.name === "AbortError") {
+      throw new ApiError("aborted", "请求已取消")
+    }
+    throw new ApiError("network_error", "无法连接到后端服务")
+  }
+
+  // 201 = 新建，200 = 已存在（后端用状态码区分，body 里也有 created 布尔值）。
+  if (!response.ok) {
+    throw await toApiError(response)
+  }
+
+  return (await response.json()) as DocumentOut
+}
+
+type SearchRequest = {
+  q: string
+  top_k?: number
+  mode?: SearchMode
+  rerank?: boolean
+  rrf_k?: number
+  candidates?: number
+  bm25_k1?: number
+  bm25_b?: number
+}
+
+export function search(
+  payload: SearchRequest,
+  signal?: AbortSignal
+): Promise<SearchResponse> {
+  return request<SearchResponse>("/v1/search", {
+    query: payload,
+    signal,
+  })
+}
+
+type AskRequest = {
+  question: string
+  top_k?: number | null
+  /** 检索模式。后端默认 hybrid；显式传上来才能在页面上做"同一问题换模式"的对照。 */
+  mode?: SearchMode
+  rerank?: boolean
+  session_id?: string | null
+}
+
+export function ask(
+  payload: AskRequest,
+  signal?: AbortSignal
+): Promise<AskResponse> {
+  return request<AskResponse>("/v1/ask", {
+    method: "POST",
+    body: payload,
+    signal,
+  })
+}
+
+// ---------------------------------------------------------------------------
+// SSE 流式对话
+// ---------------------------------------------------------------------------
+
+type StreamChatOptions = ChatRequest & {
+  signal?: AbortSignal
+  /**
+   * 流刚开始、第一帧之前回调一次，带上后端回传的 `X-Request-ID`。
+   * 流式响应体里没有 `id` 字段（只有 chunk 的 id），要拿请求号只能读响应头；
+   * 这个号是唯一能把界面上的这次调用和日志里那两行记录对上的东西。
+   */
+  onStart?: (requestId: string | null) => void
+  /** 每收到一段增量文本回调一次。 */
+  onDelta: (text: string) => void
+  /**
+   * 实际服务的模型名（后端每个 chunk 的 `model` 字段，已去掉 provider 前缀）。
+   * 只回调一次 —— 同一个流里每个 chunk 的 model 都一样。
+   */
+  onModel?: (model: string) => void
+  /**
+   * 收尾帧带回的真实用量（token 与成本）。后端若拿不到上游用量就不会回调，
+   * 所以这里可能一次都不触发 —— 不要用「有没有回调」判断请求成败。
+   */
+  onUsage?: (usage: Usage) => void
+  /** 流结束时拿到完整文本与耗时信息。 */
+  onDone?: (fullText: string) => void
+}
+
+/**
+ * 流式对话。手写 SSE 解析，不用 `EventSource`——EventSource 只能发 GET，
+ * 而这个接口是 POST + JSON body。
+ *
+ * 协议细节（都是后端 `_sse_stream` 的真实行为，别凭印象写）：
+ * - 每帧 `data: <json>\n\n`，空行是帧结束符；
+ * - 每隔 15s 有 `: ping\n\n` 心跳**注释行**，必须以 `:` 开头跳过，
+ *   否则 `JSON.parse("ping")` 会抛错；
+ * - 正常结束是 `data: [DONE]\n\n`；
+ * - 出错时 HTTP 状态码早就发出去了，改不了，所以错误以
+ *   `data: {"error":{...}}` 的形式出现在流里——这是唯一能报错的方式。
+ */
+export async function streamChat(options: StreamChatOptions): Promise<string> {
+  const { onStart, onDelta, onModel, onUsage, onDone, signal, ...payload } = options
+
+  let response: Response
+  try {
+    response = await fetch("/v1/chat/completions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...authHeaders() },
+      body: JSON.stringify({ ...payload, stream: true }),
+      signal,
+    })
+  } catch (error) {
+    if (error instanceof DOMException && error.name === "AbortError") {
+      throw new ApiError("aborted", "请求已取消")
+    }
+    throw new ApiError("network_error", "无法连接到后端服务")
+  }
+
+  // 鉴权、参数校验这些错误发生在流开始之前，仍然是正常 HTTP 错误。
+  if (!response.ok) {
+    throw await toApiError(response)
+  }
+  if (!response.body) {
+    throw new ApiError("internal_error", "响应没有可读的流")
+  }
+
+  // 请求号在响应头里 —— 流式响应的 body 全是 chunk，没有别的地方能拿到它。
+  onStart?.(response.headers.get("X-Request-ID"))
+
+  const reader = response.body.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ""
+  let fullText = ""
+  let streamError: ApiError | null = null
+  let modelReported = false
+
+  const handleFrame = (rawFrame: string): boolean => {
+    // 一帧可能包含多行，但后端只发一行 `data: ...`；保留多行拼接逻辑更稳。
+    const dataLines: string[] = []
+    for (const line of rawFrame.split("\n")) {
+      // 以 `:` 开头是 SSE 注释（心跳），必须跳过。
+      if (line.startsWith(":")) {
+        continue
+      }
+      if (line.startsWith("data:")) {
+        dataLines.push(line.slice(5).trimStart())
+      }
+    }
+    if (dataLines.length === 0) {
+      return false
+    }
+
+    const data = dataLines.join("\n")
+    if (data === "[DONE]") {
+      return true
+    }
+
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(data)
+    } catch {
+      // 单帧 JSON 坏了不该中断整个流，跳过继续读下一帧。
+      return false
+    }
+
+    if (isErrorBody(parsed)) {
+      const body = parsed.error
+      streamError = new ApiError(
+        (body.code as ErrorCode) ?? "internal_error",
+        body.message ?? "流式响应中断",
+        { requestId: body.request_id ?? null, detail: body.detail }
+      )
+      return true
+    }
+
+    const chunk = parsed as ChatCompletionChunk
+    // 模型名只在第一个 chunk 报一次；后面对比没意义，不必回调多次。
+    if (!modelReported && typeof chunk.model === "string" && chunk.model.length > 0) {
+      modelReported = true
+      onModel?.(chunk.model)
+    }
+    // 收尾帧只带 usage、`choices` 是空数组，先取用量再取文本。
+    if (chunk.usage) {
+      onUsage?.(chunk.usage)
+    }
+    const text = chunk.choices?.[0]?.delta?.content
+    if (typeof text === "string" && text.length > 0) {
+      fullText += text
+      onDelta(text)
+    }
+    return false
+  }
+
+  try {
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) {
+        break
+      }
+      buffer += decoder.decode(value, { stream: true })
+
+      // SSE 用空行分隔帧，这里按空行切，最后一段留到下一轮补数据。
+      let boundary = buffer.indexOf("\n\n")
+      while (boundary !== -1) {
+        const frame = buffer.slice(0, boundary)
+        buffer = buffer.slice(boundary + 2)
+        if (handleFrame(frame)) {
+          onDone?.(fullText)
+          if (streamError) {
+            throw streamError
+          }
+          return fullText
+        }
+        boundary = buffer.indexOf("\n\n")
+      }
+    }
+
+    // 流自然结束但没收到 [DONE]：把残留的最后一帧处理掉。
+    if (buffer.trim().length > 0) {
+      handleFrame(buffer)
+    }
+  } catch (error) {
+    if (error instanceof ApiError) {
+      throw error
+    }
+    if (error instanceof DOMException && error.name === "AbortError") {
+      throw new ApiError("aborted", "请求已取消")
+    }
+    throw new ApiError("network_error", "流式连接中断")
+  } finally {
+    // 用户中途取消时也要释放 reader，否则底层连接会一直挂着。
+    reader.releaseLock()
+  }
+
+  if (streamError) {
+    throw streamError
+  }
+
+  onDone?.(fullText)
+  return fullText
+}
+
+// ---------------------------------------------------------------------------
+// 小工具
+// ---------------------------------------------------------------------------
+
+/** 类型守卫，让页面里能写 `if (error instanceof ApiError)` 之外的分支。 */
+export function isAbortError(error: unknown): boolean {
+  return error instanceof ApiError && error.code === "aborted"
+}
+
+/**
+ * 把 JSON 字符串解析成对象，用于"用户手输 JSON Schema"这类输入框。
+ * 返回 `{value}` 或 `{error}` 而不是抛异常，方便直接绑到表单错误提示上。
+ */
+export function parseJsonObject(
+  text: string
+): { value: Record<string, unknown> } | { error: string } {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(text)
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "无法解析"
+    return { error: `JSON 格式错误：${message}` }
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    return { error: "需要一个 JSON 对象" }
+  }
+  return { value: parsed as Record<string, unknown> }
+}

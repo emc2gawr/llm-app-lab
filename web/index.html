@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>LLM App Lab</title>
+    <!--
+      主题预置：在 CSS 与 React 之前同步执行，避免刷新时先白后黑闪一下（FOUC）。
+
+      为什么不能只靠 `next-themes`：它自己会往 DOM 里插一段同样的脚本，但那是
+      React 客户端渲染时才插入的 `<script>` —— 浏览器**不会执行**它（React 19 还会
+      在控制台警告 "Scripts inside React components are never executed"）。
+      所以真正的守卫必须写在这里，由 HTML 解析器直接执行。
+
+      取值规则与 `ThemeProvider` 保持一致：localStorage["theme"] ∈ light|dark|system，
+      缺省/非法/system → 跟随 prefers-color-scheme。同一步顺带设置
+      `color-scheme`，让滚动条、表单控件这些浏览器原生部件也跟着变深。
+    -->
+    <script>
+      (function () {
+        try {
+          var stored = localStorage.getItem("theme");
+          var dark =
+            stored === "dark" ||
+            ((!stored || stored === "system") &&
+              window.matchMedia("(prefers-color-scheme: dark)").matches);
+          var root = document.documentElement;
+          root.classList.toggle("dark", dark);
+          root.style.colorScheme = dark ? "dark" : "light";
+        } catch (e) {
+          /* 隐私模式下 localStorage 可能抛异常：退化成浅色，不阻断渲染。 */
+        }
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

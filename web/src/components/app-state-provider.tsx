@@ -1,0 +1,125 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+
+import {
+  ApiError,
+  fetchHealth,
+  getApiToken,
+  setApiToken,
+  type HealthPayload,
+} from "@/lib/api"
+import {
+  AppStateContext,
+  type AppStateValue,
+  type HealthState,
+} from "@/lib/app-state"
+
+/**
+ * 全局状态的实际持有者。
+ *
+ * 健康检查放在这一层而不是每个页面各查一次：侧栏页脚要显示它，
+ * 5 个页面也都要判断"后端通不通"，各查各的会打出 6 个随时不同步的请求。
+ */
+export function AppStateProvider({ children }: { children: React.ReactNode }) {
+  // 初值直接就是 loading，所以 effect 里不需要先 setState 一次"进入加载中"。
+  // （oxlint 的 react/set-state-in-effect 会拦同步 setState，且那次渲染本来
+  //   就是多余的 —— 首帧的 UI 与"刚进入 loading"完全一样。）
+  const [health, setHealth] = useState<HealthState>({ phase: "loading" })
+  const [token, setToken] = useState<string>(() => getApiToken())
+  const [tokenSheetOpen, setTokenSheetOpen] = useState(false)
+  // 递增的 nonce 让 refreshHealth 能强制重跑 effect，而不用把 fetch 逻辑
+  // 复制一份到回调里（那份副本迟早会和 effect 里的版本不一致）。
+  const [probeNonce, setProbeNonce] = useState(0)
+
+  // reportHealth 要读"当前 phase"但不想把它放进依赖（理由见该回调内注释），
+  // 所以镜像一份到 ref。用 effect 同步而不是渲染期直接赋值：
+  // 渲染期写 ref 在 React 19 的严格模式下会被 lint 记为副作用。
+  const healthPhaseRef = useRef<HealthState["phase"]>("loading")
+  useEffect(() => {
+    healthPhaseRef.current = health.phase
+  }, [health.phase])
+
+  useEffect(() => {
+    const controller = new AbortController()
+    let cancelled = false
+
+    fetchHealth(controller.signal)
+      .then((payload: HealthPayload) => {
+        if (!cancelled) {
+          setHealth({ phase: "ok", payload })
+        }
+      })
+      .catch((error: unknown) => {
+        if (cancelled) {
+          return
+        }
+        // 主动取消不算故障，保持原状态即可。
+        if (error instanceof ApiError && error.code === "aborted") {
+          return
+        }
+        setHealth({
+          phase: "error",
+          error:
+            error instanceof ApiError
+              ? error
+              : new ApiError("network_error", "无法连接到后端服务"),
+        })
+      })
+
+    return () => {
+      cancelled = true
+      controller.abort()
+    }
+  }, [probeNonce])
+
+  const refreshHealth = useCallback(() => {
+    // 状态切换放在事件回调里（而不是 effect 里），既符合 lint 规则，
+    // 也让"点了刷新 → 立刻显示检测中"是同步发生的，不会有一帧空白。
+    setHealth({ phase: "loading" })
+    setProbeNonce((current) => current + 1)
+  }, [])
+
+  const reportHealth = useCallback(
+    (outcome: { ok: true } | { ok: false; error: ApiError }) => {
+      if (!outcome.ok) {
+        // 观察到硬失败：直接改口，不再发一次 /healthz。
+        // 后端躺着的时候再探测一次只会再失败一次，白等一个 RTT。
+        setHealth({ phase: "error", error: outcome.error })
+        return
+      }
+      // 观察到成功：只有当前显示"未连接"时才值得重探一次去拿
+      // service/version 那两行详情（只看到一个 200 拼不出 payload）。
+      // 用 ref 读当前 phase 而不是把 health 放进依赖：后者会让本回调的身份
+      // 随 health 变化，而它又是 ops 页 effect 的依赖 —— 失败一次就会多打
+      // 一轮请求（改口 → 身份变 → effect 重跑 → 再失败）。
+      if (healthPhaseRef.current === "error") {
+        setHealth({ phase: "loading" })
+        setProbeNonce((current) => current + 1)
+      }
+    },
+    []
+  )
+
+  const saveToken = useCallback((next: string) => {
+    setApiToken(next)
+    setToken(getApiToken())
+  }, [])
+
+  const value = useMemo<AppStateValue>(
+    () => ({
+      health,
+      refreshHealth,
+      reportHealth,
+      token,
+      saveToken,
+      tokenSheetOpen,
+      setTokenSheetOpen,
+    }),
+    [health, refreshHealth, reportHealth, token, saveToken, tokenSheetOpen]
+  )
+
+  return (
+    <AppStateContext.Provider value={value}>
+      {children}
+    </AppStateContext.Provider>
+  )
+}

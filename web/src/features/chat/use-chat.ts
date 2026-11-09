@@ -1,0 +1,277 @@
+/**
+ * ① 对话页的数据层：流式与非流式两条路径，共用一条消息列表。
+ *
+ * 为什么两种模式都要留着（交接文档 §8.1）：这是唯一能当场对照
+ * 「同样的请求，流式和非流式差在哪」的地方 —— 流式逐字到达，
+ * 非流式要等服务端算完再一次性给。两条路径都带 token 与成本：
+ * 流式的用量来自收尾帧（后端通过 `stream_options.include_usage` 拿到后回传）。
+ *
+ * 两条路径写同一条消息列表，靠 `meta.mode` 区分来源，
+ * 界面上能直接看出哪条是流式产物、哪条带了用量。
+ */
+
+import { useCallback, useEffect, useRef, useState } from "react"
+
+import { useAppState } from "@/lib/app-state"
+import {
+  ApiError,
+  chatCompletion,
+  streamChat,
+  type ChatMessage,
+  type Usage,
+} from "@/lib/api"
+
+/** 一条助手消息的调用元信息。两条路径都可能有 usage，流式拿不到时为空。 */
+export type TurnMeta = {
+  mode: "stream" | "once"
+  requestId: string | null
+  latencyMs: number
+  model?: string
+  provider?: string
+  usage?: Usage
+  /** 输出字数：流式路径下唯一实时可得的体积指标，非流式也有。 */
+  chars?: number
+}
+
+export type ChatTurn = {
+  id: string
+  role: "user" | "assistant"
+  content: string
+  meta?: TurnMeta
+}
+
+export type ChatState =
+  | { phase: "idle" }
+  | { phase: "sending"; mode: "stream" | "once" }
+  | { phase: "streaming"; requestId: string | null }
+  | { phase: "error"; error: ApiError }
+
+let counter = 0
+function nextId(): string {
+  counter += 1
+  return `turn-${counter}`
+}
+
+export function useChat() {
+  const { reportHealth } = useAppState()
+  const [state, setState] = useState<ChatState>({ phase: "idle" })
+  const [turns, setTurns] = useState<ChatTurn[]>([])
+  const controllerRef = useRef<AbortController | null>(null)
+
+  useEffect(() => {
+    return () => {
+      controllerRef.current?.abort()
+    }
+  }, [])
+
+  /** 用函数式更新，避免闭包里拿到旧数组。 */
+  const append = useCallback((turn: ChatTurn) => {
+    setTurns((previous) => [...previous, turn])
+  }, [])
+
+  /** 流式过程中不断改写最后一条助手消息的正文。 */
+  const patch = useCallback((id: string, next: Partial<ChatTurn>) => {
+    setTurns((previous) =>
+      previous.map((turn) => (turn.id === id ? { ...turn, ...next } : turn))
+    )
+  }, [])
+
+  /** 移除一条消息。中止时如果连首字都没收到，这个空轮次不该留在列表里。 */
+  const drop = useCallback((id: string) => {
+    setTurns((previous) => previous.filter((turn) => turn.id !== id))
+  }, [])
+
+  const sendStream = useCallback(
+    async (text: string) => {
+      const prompt = text.trim()
+      if (!prompt) {
+        return
+      }
+
+      controllerRef.current?.abort()
+      const controller = new AbortController()
+      controllerRef.current = controller
+
+      append({ id: nextId(), role: "user", content: prompt })
+      const assistantId = nextId()
+      append({ id: assistantId, role: "assistant", content: "" })
+      setState({ phase: "sending", mode: "stream" })
+
+      const started = performance.now()
+      let accumulated = ""
+      let requestId: string | null = null
+      let model: string | undefined
+      let usage: Usage | undefined
+
+      try {
+        await streamChat({
+          messages: [{ role: "user", content: prompt }],
+          signal: controller.signal,
+          onStart: (id) => {
+            requestId = id
+            // 响应头一到就切到 streaming，状态条从「请求中」变「流式接收中」。
+            setState({ phase: "streaming", requestId: id })
+          },
+          onDelta: (delta) => {
+            accumulated += delta
+            patch(assistantId, { content: accumulated })
+          },
+          onModel: (next) => {
+            model = next
+          },
+          onUsage: (next) => {
+            usage = next
+          },
+        })
+
+        patch(assistantId, {
+          meta: {
+            mode: "stream",
+            requestId,
+            latencyMs: Math.round(performance.now() - started),
+            chars: accumulated.length,
+            model,
+            usage,
+          },
+        })
+        setState({ phase: "idle" })
+        reportHealth({ ok: true })
+      } catch (error) {
+        const apiError = asApiError(error, "流式对话失败")
+        if (apiError.code === "aborted") {
+          if (accumulated.length === 0) {
+            // 一个 token 都没收到就中止了：把这条空气泡删掉，
+            // 否则界面上会永远挂着一个「等待首字…」的转圈。
+            drop(assistantId)
+          } else {
+            // 已经收到部分文本：保留下来并标记来源，不当作失败。
+            patch(assistantId, {
+              meta: {
+                mode: "stream",
+                requestId,
+                latencyMs: Math.round(performance.now() - started),
+                chars: accumulated.length,
+                model,
+                usage,
+              },
+            })
+          }
+          setState({ phase: "idle" })
+          return
+        }
+        // 失败路径和「主动停止」一样要收拾掉空气泡：否则页面上会同时出现
+        // 错误框和一个永远转圈的「等待首字…」—— 那正是 §12.3 第 5 条禁止的
+        // 「无限转圈」。已经收到部分文本的话保留下来，用户看得见断在哪。
+        if (accumulated.length === 0) {
+          drop(assistantId)
+        } else {
+          patch(assistantId, {
+            meta: {
+              mode: "stream",
+              requestId,
+              latencyMs: Math.round(performance.now() - started),
+              chars: accumulated.length,
+              model,
+              usage,
+            },
+          })
+        }
+        if (apiError.code === "network_error") {
+          reportHealth({ ok: false, error: apiError })
+        }
+        setState({ phase: "error", error: apiError })
+      }
+    },
+    [append, drop, patch, reportHealth]
+  )
+
+  const sendOnce = useCallback(
+    async (text: string) => {
+      const prompt = text.trim()
+      if (!prompt) {
+        return
+      }
+
+      controllerRef.current?.abort()
+      const controller = new AbortController()
+      controllerRef.current = controller
+
+      append({ id: nextId(), role: "user", content: prompt })
+      setState({ phase: "sending", mode: "once" })
+
+      const started = performance.now()
+      try {
+        const body = await chatCompletion(
+          {
+            messages: [{ role: "user", content: prompt }],
+            stream: false,
+          } as ChatRequestPayload,
+          controller.signal
+        )
+        append({
+          id: nextId(),
+          role: "assistant",
+          content: body.choices[0]?.message.content ?? "",
+          meta: {
+            mode: "once",
+            requestId: body.id ?? null,
+            latencyMs: Math.round(performance.now() - started),
+            model: body.model,
+            provider: body.provider,
+            usage: body.usage,
+          },
+        })
+        setState({ phase: "idle" })
+        reportHealth({ ok: true })
+      } catch (error) {
+        const apiError = asApiError(error, "对话失败")
+        if (apiError.code === "aborted") {
+          setState({ phase: "idle" })
+          return
+        }
+        if (apiError.code === "network_error") {
+          reportHealth({ ok: false, error: apiError })
+        }
+        setState({ phase: "error", error: apiError })
+      }
+    },
+    [append, reportHealth]
+  )
+
+  /** 中途停止：只对流式有意义，非流式请求本身很快就回来了。 */
+  const stop = useCallback(() => {
+    controllerRef.current?.abort()
+  }, [])
+
+  const clear = useCallback(() => {
+    controllerRef.current?.abort()
+    setTurns([])
+    setState({ phase: "idle" })
+  }, [])
+
+  return {
+    state,
+    turns,
+    busy: state.phase === "sending" || state.phase === "streaming",
+    streaming: state.phase === "streaming",
+    sendStream,
+    sendOnce,
+    stop,
+    clear,
+  }
+}
+
+/** `chatCompletion` 的入参类型没导出，这里用结构化写法描述一遍，避免 any。 */
+type ChatRequestPayload = {
+  messages: ChatMessage[]
+  stream?: boolean
+}
+
+/** 把任意异常收敛成 `ApiError`，顺带给出能直接显示的中文兜底文案。 */
+function asApiError(error: unknown, fallback: string): ApiError {
+  if (error instanceof ApiError) {
+    return error
+  }
+  const message = error instanceof Error ? error.message : fallback
+  return new ApiError("internal_error", message)
+}
