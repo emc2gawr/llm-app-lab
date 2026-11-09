@@ -159,7 +159,20 @@ class Settings(BaseSettings):
     # 改写输出很短，120 已足够；给多了模型容易开始"解释为什么这么改"。
     rewrite_max_tokens: int = Field(120, ge=1, alias="REWRITE_MAX_TOKENS")
 
-    @field_validator("embedding_api_key", "ocr_api_key", "rerank_api_key", mode="before")
+    # --- W6.5：Web UI 与可选鉴权 ---
+    # 留空 = 完全不校验（现有行为零变化）；填了就必须带 X-API-Token。
+    # 用 SecretStr 而不是 str：这样它不会出现在 repr / 日志 / 报错信息里。
+    api_token: SecretStr | None = Field(None, alias="API_TOKEN")
+    # 前端构建产物目录。容器里由 Dockerfile 的 ENV WEB_DIST=/app/web/dist 指定；
+    # 本地默认回退到仓库根的 web/dist（见 main.py 的 create_app）。
+    # 为什么必须能由环境变量覆盖：`Path(__file__).parents[3]` 只在 editable 安装下
+    # 指向仓库根。容器里 `uv sync --no-editable` 把包装进 site-packages，
+    # parents[3] 会变成 /app/.venv/lib/python3.12，静态目录就找不到。
+    web_dist: Path | None = Field(None, alias="WEB_DIST")
+
+    @field_validator(
+        "embedding_api_key", "ocr_api_key", "rerank_api_key", "api_token", mode="before"
+    )
     @classmethod
     def _empty_secret_to_none(cls, value: object) -> object:
         """`.env` 里写 `OCR_API_KEY=` 时 pydantic 会给空字符串而不是 None。

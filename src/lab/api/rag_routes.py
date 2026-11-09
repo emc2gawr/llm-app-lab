@@ -27,9 +27,10 @@ import uuid
 from pathlib import Path
 from typing import Annotated, Any
 
-from fastapi import FastAPI, File, Query, Response, UploadFile
+from fastapi import Depends, FastAPI, File, Query, Response, UploadFile
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from lab.api.auth import require_token
 from lab.api.rag_deps import (
     EmbedderDep,
     HybridSearcherDep,
@@ -63,6 +64,7 @@ def register_rag_routes(app: FastAPI) -> None:
         status_code=201,
         tags=["rag"],
         summary="上传文档，解析 + 清洗 + 切片 + 向量化后入库",
+        dependencies=[Depends(require_token)],
     )
     async def upload_document(
         response: Response,
@@ -125,7 +127,12 @@ def register_rag_routes(app: FastAPI) -> None:
             took_ms=int((time.perf_counter() - started) * 1000),
         )
 
-    @app.get("/v1/search", tags=["rag"], summary="检索切片（vector / bm25 / hybrid）")
+    @app.get(
+        "/v1/search",
+        tags=["rag"],
+        summary="检索切片（vector / bm25 / hybrid）",
+        dependencies=[Depends(require_token)],
+    )
     async def search(
         q: Annotated[str, Query(min_length=1, max_length=500, description="查询文本")],
         session: SessionDep,

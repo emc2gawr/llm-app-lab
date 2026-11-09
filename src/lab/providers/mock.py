@@ -7,7 +7,13 @@ from typing import Any
 
 from lab.core.config import Settings
 from lab.core.cost import Usage
-from lab.providers.base import BaseProvider, LLMRequest, LLMResponse
+from lab.providers.base import (
+    BaseProvider,
+    LLMRequest,
+    LLMResponse,
+    StreamUsage,
+    UsageCallback,
+)
 
 
 class MockProvider(BaseProvider):
@@ -36,11 +42,21 @@ class MockProvider(BaseProvider):
             raise self._error
         return super().complete(req)
 
-    def complete_stream(self, req: LLMRequest) -> Iterator[str]:
-        """按字符切块，模拟真实流式输出；同样支持注入异常。"""
+    def complete_stream(
+        self, req: LLMRequest, *, on_usage: UsageCallback | None = None
+    ) -> Iterator[str]:
+        """按字符切块，模拟真实流式输出；同样支持注入异常。
+
+        收尾时回传固定用量，成本固定为 0：mock 的模型名不在价格表里，
+        这里要验的是"链路通不通"，不是"钱算得对不对"。
+        """
         if self._error is not None:
             raise self._error
         yield from self._content
+        if on_usage is not None:
+            on_usage(
+                StreamUsage(usage=self._usage, model=req.model, provider=self.name, cost_usd=0.0)
+            )
 
     def build_request(self, req: LLMRequest) -> tuple[str, dict[str, str], dict[str, Any]]:
         return (

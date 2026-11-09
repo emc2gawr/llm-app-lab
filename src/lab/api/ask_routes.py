@@ -28,10 +28,11 @@ from __future__ import annotations
 import functools
 import time
 
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Request
 from starlette.concurrency import run_in_threadpool
 
 from lab.api.ask_schemas import AskCitationOut, AskRequest, AskResponse
+from lab.api.auth import require_token
 from lab.api.deps import ClientDep, UsageLedgerDep
 from lab.api.middleware import new_request_id
 from lab.api.rag_deps import (
@@ -86,6 +87,7 @@ def register_ask_routes(app: FastAPI) -> None:
         response_model=AskResponse,
         tags=["rag"],
         summary="知识库问答（多轮 + 检索 + 精排 + 引用 + 拒答）",
+        dependencies=[Depends(require_token)],
         responses={
             200: {"description": "作答成功；abstained=true 表示低置信拒答"},
         },

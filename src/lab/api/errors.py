@@ -30,6 +30,9 @@ class ExtractionError(AppError):
 # 502 = 上游（模型服务）出错；504 = 上游超时；429 = 被上游限流；500 = 我们自己配置错
 _STATUS_BY_CODE: dict[str, int] = {
     "invalid_request": 422,
+    # W6.5：客户端没带 / 带错 API_TOKEN。用 401 而不是 422——调用方能靠状态码
+    # 直接区分"该补凭据"和"请求体写错了"，不必解析 code 字段。
+    "unauthorized": 401,
     "config_error": 500,
     "provider_error": 502,
     "provider_server_error": 502,

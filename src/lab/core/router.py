@@ -17,7 +17,7 @@ from dataclasses import dataclass, field, replace
 from lab.core.errors import ProviderError
 from lab.core.resilience import CircuitBreaker, ConcurrencyLimiter
 from lab.core.retry import RetryPolicy, call_with_retry
-from lab.providers.base import BaseProvider, LLMRequest, LLMResponse
+from lab.providers.base import BaseProvider, LLMRequest, LLMResponse, UsageCallback
 
 
 @dataclass
@@ -82,19 +82,23 @@ class FallbackChain:
 
         raise ProviderError("所有 provider 均不可用", detail="; ".join(errors) or "没有可用部署")
 
-    def complete_stream(self, req: LLMRequest) -> Iterator[str]:
+    def complete_stream(
+        self, req: LLMRequest, *, on_usage: UsageCallback | None = None
+    ) -> Iterator[str]:
         """流式入口：名额一直占用到生成器结束/被 close。
 
         如果调用方提前断开，`closing` 会触发 finally，释放名额；
         否则客户端一断，线程池名额就泄漏了。
         """
         if self.limiter is None:
-            yield from self._complete_stream(req)
+            yield from self._complete_stream(req, on_usage=on_usage)
             return
         with self.limiter.slot():
-            yield from self._complete_stream(req)
+            yield from self._complete_stream(req, on_usage=on_usage)
 
-    def _complete_stream(self, req: LLMRequest) -> Iterator[str]:
+    def _complete_stream(
+        self, req: LLMRequest, *, on_usage: UsageCallback | None = None
+    ) -> Iterator[str]:
         """流式 fallback：只能在「第一个 chunk 之前」换 provider。
 
         原因：一旦已经向客户端吐出字节，就不能悄悄换 provider 重来，
@@ -107,7 +111,9 @@ class FallbackChain:
                 errors.append(f"{deployment.key}: 冷却中")
                 continue
 
-            stream = deployment.provider.complete_stream(replace(req, model=deployment.model))
+            stream = deployment.provider.complete_stream(
+                replace(req, model=deployment.model), on_usage=on_usage
+            )
             try:
                 first = next(stream)  # 触发连接；失败会在这里抛错
             except StopIteration:

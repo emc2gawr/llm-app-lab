@@ -5,6 +5,8 @@
 - `parse_response` 只做翻译：厂商 JSON → 统一 `LLMResponse`
 - `complete` 是模板方法：固定「发请求 + 计时 + 异常映射 + 算成本」流程
 - `complete_stream` 是流式模板方法：SSE 逐行解析成文本增量，异常映射与 complete 一致
+- `complete_stream` 收尾时用 `StreamUsage` 回传用量：上游最后一帧带 usage，
+  拿到就交给调用方记账；客户端中途断开时拿不到，就不回传（不猜）
 """
 
 from __future__ import annotations
@@ -12,7 +14,7 @@ from __future__ import annotations
 import json
 import time
 from abc import ABC, abstractmethod
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from typing import Any
 
@@ -54,6 +56,42 @@ class LLMResponse:
     cost_usd: float = 0.0
     latency_ms: int = 0
     raw: dict[str, Any] | None = None
+
+
+@dataclass(frozen=True)
+class StreamUsage:
+    """流式调用收尾时回传给调用方的用量。
+
+    为什么不复用 `LLMResponse`：流式没有"一条完整响应"，文本是逐块吐出去的，
+    只有最后一帧才带 usage。`model` 故意保留 provider 前缀（如
+    `deepseek/deepseek-flash`），因为 `estimate_cost` 用这个键查价格表；
+    对外展示时由调用方自己 `_display_model`。
+    """
+
+    usage: Usage
+    model: str
+    provider: str
+    cost_usd: float = 0.0
+
+
+# 流式用量回调：拿到就调一次；没有 usage 的厂商不会调。
+UsageCallback = Callable[[StreamUsage], None]
+
+
+def _int_or_zero(value: object) -> int:
+    """宽松转 int：上游偶尔给字符串或 None，别让脏字段把整个流打断。"""
+    if isinstance(value, bool):
+        return int(value)
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        return int(value)
+    if isinstance(value, str):
+        try:
+            return int(value)
+        except ValueError:
+            return 0
+    return 0
 
 
 class BaseProvider(ABC):
@@ -125,18 +163,50 @@ class BaseProvider(ABC):
         response.cost_usd = estimate_cost(req.model, response.usage)
         return response
 
-    def complete_stream(self, req: LLMRequest) -> Iterator[str]:
+    def parse_stream_usage(self, data: dict[str, Any], req: LLMRequest) -> Usage | None:
+        """从一块 SSE 数据里取出 usage；不是 usage 帧就返回 None。
+
+        默认按 OpenAI 兼容格式解析：`usage` 与 `choices` 同级，出现在最后一帧
+        （那一帧 `choices` 是空数组）。厂商协议不同时子类覆盖本方法即可。
+        """
+        raw = data.get("usage")
+        if not isinstance(raw, dict):
+            return None
+        prompt_tokens = _int_or_zero(raw.get("prompt_tokens"))
+        completion_tokens = _int_or_zero(raw.get("completion_tokens"))
+        # DeepSeek 用 prompt_cache_hit_tokens；OpenAI 用 prompt_tokens_details.cached_tokens
+        cached_tokens = _int_or_zero(raw.get("prompt_cache_hit_tokens"))
+        if not cached_tokens:
+            details = raw.get("prompt_tokens_details")
+            if isinstance(details, dict):
+                cached_tokens = _int_or_zero(details.get("cached_tokens"))
+        # Usage 构造时会校验 cached <= prompt；先夹一下，别让脏数据把流打断
+        return Usage(
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+            cached_tokens=min(cached_tokens, prompt_tokens),
+        )
+
+    def complete_stream(
+        self, req: LLMRequest, *, on_usage: UsageCallback | None = None
+    ) -> Iterator[str]:
         """流式模板方法：发 SSE 请求，逐块 yield 文本增量。
 
         SSE 协议长这样（每行一个字段，空行分隔事件）：
             data: {"choices":[{"delta":{"content":"你"}}]}
+            data: {"choices":[],"usage":{"prompt_tokens":33,...}}
             data: [DONE]
 
-        说明：异常映射必须放在生成器内部——因为函数体在第一次 next() 时才执行，
-        调用 `complete_stream()` 本身不会发请求。
+        两个说明：
+        1. 异常映射必须放在生成器内部——函数体在第一次 next() 时才执行，
+           调用 `complete_stream()` 本身不会发请求。
+        2. `stream_options.include_usage` 是显式向 OpenAI/vLLM 要 usage 的开关；
+           DeepSeek 即使不传也会在最后一帧给。给了就用 `on_usage` 回传，
+           没给就算了——流式拿不到用量时宁可不说，也不猜。
         """
         url, headers, body = self.build_request(req)
-        stream_body = {**body, "stream": True}
+        stream_body = {**body, "stream": True, "stream_options": {"include_usage": True}}
+        last_usage: Usage | None = None
 
         try:
             with httpx.Client(timeout=self._http_timeout()) as client:
@@ -156,6 +226,10 @@ class BaseProvider(ABC):
                             raise ProviderError(
                                 "上游流式数据不是合法 JSON", detail=data_text[:200]
                             ) from exc
+                        usage = self.parse_stream_usage(data, req)
+                        if usage is not None:
+                            last_usage = usage
+                            continue
                         text = self.parse_stream_chunk(data, req)
                         if text:
                             yield text
@@ -171,3 +245,14 @@ class BaseProvider(ABC):
             raise ProviderError(f"上游返回 {status}", detail=str(exc)) from exc
         except httpx.RequestError as exc:
             raise ProviderConnectionError("上游流式连接失败", detail=str(exc)) from exc
+
+        # 只有流正常走完才回传：中途报错或客户端断开时没有可靠 usage。
+        if last_usage is not None and on_usage is not None:
+            on_usage(
+                StreamUsage(
+                    usage=last_usage,
+                    model=req.model,
+                    provider=self.name,
+                    cost_usd=estimate_cost(req.model, last_usage),
+                )
+            )

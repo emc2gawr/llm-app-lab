@@ -15,7 +15,7 @@ from lab.core.errors import ConcurrencyLimitError, ProviderError
 from lab.core.resilience import CircuitBreaker, CircuitState, ConcurrencyLimiter
 from lab.core.retry import RetryPolicy
 from lab.core.router import Deployment, FallbackChain
-from lab.providers.base import BaseProvider, LLMRequest, LLMResponse
+from lab.providers.base import BaseProvider, LLMRequest, LLMResponse, UsageCallback
 from lab.providers.mock import MockProvider
 
 
@@ -203,7 +203,9 @@ class _StreamingProvider(BaseProvider):
     def parse_response(self, data: dict[str, object], req: LLMRequest) -> LLMResponse:
         raise AssertionError("测试不需要 parse_response")
 
-    def complete_stream(self, req: LLMRequest) -> Iterator[str]:
+    def complete_stream(
+        self, req: LLMRequest, *, on_usage: UsageCallback | None = None
+    ) -> Iterator[str]:
         yield "第一块"
         yield "第二块"
 

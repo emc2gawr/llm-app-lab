@@ -17,7 +17,7 @@ from lab.core.cost import format_cost
 from lab.core.resilience import CircuitBreaker, ConcurrencyLimiter
 from lab.core.retry import RetryPolicy
 from lab.core.router import CooldownRegistry, Deployment, FallbackChain
-from lab.providers.base import LLMRequest, LLMResponse
+from lab.providers.base import LLMRequest, LLMResponse, UsageCallback
 from lab.providers.deepseek import DeepSeekProvider
 
 
@@ -91,11 +91,13 @@ class LLMClient:
         *,
         temperature: float = 0.7,
         max_tokens: int | None = None,
+        on_usage: UsageCallback | None = None,
     ) -> Iterator[str]:
         """流式调一次模型：逐块 yield 文本增量。
 
-        注意：流式接口拿不到可靠的 usage（多数厂商只在最后一个 chunk 里给），
-        所以这里不累计成本；需要成本统计时用非流式 `complete()`。
+        用量通过 `on_usage` 单独回传（不是从文本里猜）：上游在最后一帧给 usage，
+        `BaseProvider.parse_stream_usage` 取出来后在这里透传。传了回调但整条流
+        没有 usage（例如客户端中途断开）时，回调不会被调用。
         """
         messages = [{"role": "user", "content": prompt}] if isinstance(prompt, str) else prompt
         request = LLMRequest(
@@ -105,7 +107,7 @@ class LLMClient:
             max_tokens=max_tokens,
             stream=True,
         )
-        yield from self.chain.complete_stream(request)
+        yield from self.chain.complete_stream(request, on_usage=on_usage)
 
     def summary(self) -> str:
         """CLI 退出时打印：调用次数 + 累计成本。"""

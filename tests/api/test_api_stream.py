@@ -9,12 +9,15 @@ from collections.abc import AsyncIterator, Iterator
 
 from fastapi.testclient import TestClient
 
-from lab.api.deps import get_client
+from lab.api.deps import get_client, get_usage_ledger
 from lab.api.main import _sse_stream, create_app
 from lab.core.client import LLMClient
 from lab.core.config import Settings
+from lab.core.cost import Usage
 from lab.core.errors import ProviderError
 from lab.core.router import Deployment
+from lab.core.usage import UsageLedger
+from lab.providers.base import StreamUsage, UsageCallback
 from lab.providers.mock import MockProvider
 
 
@@ -29,10 +32,12 @@ class _FakeStreamClient:
         chunks: tuple[str, ...] = ("你", "好"),
         error: Exception | None = None,
         error_after: int | None = None,
+        usage: Usage | None = None,
     ) -> None:
         self._chunks = chunks
         self._error = error
         self._error_after = error_after
+        self.usage = usage
         self.last_messages: list[dict[str, str]] | None = None
 
     def stream(
@@ -41,6 +46,7 @@ class _FakeStreamClient:
         *,
         temperature: float = 0.7,
         max_tokens: int | None = None,
+        on_usage: UsageCallback | None = None,
     ) -> Iterator[str]:
         assert isinstance(prompt, list)
         self.last_messages = prompt
@@ -52,11 +58,24 @@ class _FakeStreamClient:
             yield chunk
         if self._error_after is not None and self._error_after >= len(self._chunks):
             raise ProviderError("流到一半上游断了")
+        # 模拟上游收尾帧：只有正常走完才回传用量
+        if on_usage is not None and self.usage is not None:
+            on_usage(
+                StreamUsage(
+                    usage=self.usage,
+                    model="deepseek/deepseek-flash",
+                    provider="deepseek",
+                    cost_usd=0.000123,
+                )
+            )
 
 
-def _client_with(fake: object) -> TestClient:
+def _client_with(fake: object, ledger: UsageLedger | None = None) -> TestClient:
     app = create_app()
     app.dependency_overrides[get_client] = lambda: fake
+    app.dependency_overrides[get_usage_ledger] = lambda: (
+        ledger if ledger is not None else UsageLedger()
+    )
     return TestClient(app)
 
 
@@ -131,7 +150,11 @@ def test_stream_success_returns_sse_chunks() -> None:
 
 
 def test_stream_with_real_client_and_mock_provider() -> None:
-    """用真实 LLMClient + MockProvider 走完整链路，确认 API 没有绕开核心层。"""
+    """用真实 LLMClient + MockProvider 走完整链路，确认 API 没有绕开核心层。
+
+    这一层同时验两件事：文本增量逐块到；收尾多出一帧带 usage 的用量帧
+    （`choices` 为空），证明记账是从 provider 一路透传到 API 的。
+    """
     settings = Settings.model_validate({"LLM_API_KEY": "sk-test"})
     provider = MockProvider(settings=settings, content="你好")
     real_client = LLMClient([Deployment(provider, "mock/mock-chat")], settings=settings)
@@ -139,8 +162,14 @@ def test_stream_with_real_client_and_mock_provider() -> None:
     lines = _sse_lines(_client_with(real_client))
 
     payloads = [json.loads(line.removeprefix("data: ")) for line in lines[:-1]]
-    assert [p["choices"][0]["delta"]["content"] for p in payloads] == ["你", "好"]
-    assert payloads[0]["model"] == "mock-chat"
+    text_payloads = [p for p in payloads if p["choices"]]
+    usage_payloads = [p for p in payloads if not p["choices"]]
+
+    assert [p["choices"][0]["delta"]["content"] for p in text_payloads] == ["你", "好"]
+    assert text_payloads[0]["model"] == "mock-chat"
+    assert len(usage_payloads) == 1
+    assert usage_payloads[0]["usage"]["prompt_tokens"] == 5
+    assert usage_payloads[0]["usage"]["completion_tokens"] == 3
 
 
 def test_stream_error_before_first_chunk_returns_http_error() -> None:
@@ -206,3 +235,75 @@ def test_stream_disconnect_stops_and_closes_upstream() -> None:
     assert len(lines) == 1
     assert "你" in lines[0]
     assert iterator.closed is True
+
+
+# ---------- 流式记账：最后一帧带 usage，并写进 /admin/usage ----------
+
+
+def test_stream_emits_usage_frame_before_done() -> None:
+    """收尾必须发一帧带 usage 的 chunk（choices 空），且顺序在 [DONE] 之前。"""
+    fake = _FakeStreamClient(
+        chunks=("你", "好"), usage=Usage(prompt_tokens=11, completion_tokens=7)
+    )
+    client = _client_with(fake)
+
+    lines = _sse_lines(client)
+
+    assert lines[-1] == "data: [DONE]"
+    usage_payload = json.loads(lines[-2].removeprefix("data: "))
+    assert usage_payload["choices"] == []
+    assert usage_payload["usage"]["prompt_tokens"] == 11
+    assert usage_payload["usage"]["completion_tokens"] == 7
+    assert usage_payload["usage"]["total_tokens"] == 18
+    assert usage_payload["usage"]["cost_usd"] == 0.000123
+
+
+def test_stream_records_usage_to_ledger() -> None:
+    """流式调用也要出现在 /admin/usage 里 —— 这是本次改动的核心诉求。"""
+    fake = _FakeStreamClient(
+        chunks=("你", "好"), usage=Usage(prompt_tokens=11, completion_tokens=7)
+    )
+    ledger = UsageLedger()
+    client = _client_with(fake, ledger)
+
+    lines = _sse_lines(client)
+    usage = client.get("/admin/usage").json()
+
+    request_id = json.loads(lines[0].removeprefix("data: "))["id"]
+    assert usage["requests"] == 1
+    assert usage["prompt_tokens"] == 11
+    assert usage["completion_tokens"] == 7
+    assert usage["total_tokens"] == 18
+    assert usage["cost_usd"] == 0.000123
+    assert usage["by_model"]["deepseek-flash"]["requests"] == 1
+    # 账本里记的模型名不带 provider 前缀，和非流式保持一致
+    assert usage["recent"][0]["request_id"] == request_id
+    assert usage["recent"][0]["route"] == "/v1/chat/completions"
+
+
+def test_stream_without_upstream_usage_records_nothing() -> None:
+    """上游没给 usage 时：不发 usage 帧、也不记一行假账。"""
+    fake = _FakeStreamClient(chunks=("你",), usage=None)
+    ledger = UsageLedger()
+    client = _client_with(fake, ledger)
+
+    lines = _sse_lines(client)
+    usage = client.get("/admin/usage").json()
+
+    payloads = [json.loads(line.removeprefix("data: ")) for line in lines[:-1]]
+    assert all(payload.get("usage") is None for payload in payloads)
+    assert usage["requests"] == 0
+    assert usage["recent"] == []
+
+
+def test_stream_error_midway_records_nothing() -> None:
+    """流到一半失败：已经吐出去的内容照常返回，但不记一行不完整的账。"""
+    fake = _FakeStreamClient(chunks=("你",), error_after=1, usage=Usage(1, 1))
+    ledger = UsageLedger()
+    client = _client_with(fake, ledger)
+
+    lines = _sse_lines(client)
+    usage = client.get("/admin/usage").json()
+
+    assert lines[-1] == "data: [DONE]"
+    assert usage["requests"] == 0

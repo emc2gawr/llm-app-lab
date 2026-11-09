@@ -93,6 +93,9 @@ class ChatCompletionChunk(BaseModel):
     created: int
     model: str
     choices: list[ChunkChoice]
+    # 只有收尾那一帧带：`choices` 是空数组，`usage` 是本轮真实用量。
+    # 这是 OpenAI 的既有约定，客户端不认识这一帧可以直接忽略。
+    usage: UsageOut | None = None
 
 
 class ExtractRequest(BaseModel):

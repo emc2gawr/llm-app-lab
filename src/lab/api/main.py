@@ -30,17 +30,20 @@ import logging
 import time
 import uuid
 from collections.abc import AsyncIterator, Iterator
+from pathlib import Path
 from typing import Any, Protocol
 
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, Response, StreamingResponse
+from fastapi.staticfiles import StaticFiles
 from json_repair import loads as repair_json_loads
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, create_model
 from starlette.concurrency import run_in_threadpool
 from starlette.types import Receive, Scope, Send
 
 from lab.api.ask_routes import register_ask_routes
+from lab.api.auth import require_token
 from lab.api.deps import ClientDep, UsageLedgerDep
 from lab.api.errors import ExtractionError, error_body, register_exception_handlers
 from lab.api.middleware import AccessLogMiddleware, MetricsMiddleware, RequestIdMiddleware
@@ -58,11 +61,12 @@ from lab.api.schemas import (
     ExtractResponse,
     UsageOut,
 )
+from lab.core.config import get_settings
 from lab.core.errors import AppError
 from lab.core.logging import setup_logging
 from lab.core.metrics import MetricsRegistry
 from lab.core.usage import UsageLedger, UsageRecord
-from lab.providers.base import LLMResponse
+from lab.providers.base import LLMResponse, StreamUsage
 
 APP_NAME = "llm-app-lab"
 APP_VERSION = "0.2.0"
@@ -329,6 +333,22 @@ def _chunk_payload(*, request_id: str, created: int, model: str, text: str) -> d
     return chunk.model_dump()
 
 
+def _usage_chunk_payload(*, request_id: str, created: int, model: str, usage: UsageOut) -> dict:
+    """构造带 usage 的收尾帧：`choices` 为空数组，只有 `usage`。
+
+    这是 OpenAI 流式协议里表示"这一轮用量"的既定写法。放在 `[DONE]` 之前发，
+    客户端既可以把它当普通帧忽略，也可以拿它填 token 与成本 —— 两种都合法。
+    """
+    chunk = ChatCompletionChunk(
+        id=request_id,
+        created=created,
+        model=model,
+        choices=[],
+        usage=usage,
+    )
+    return chunk.model_dump()
+
+
 async def _sse_stream(
     request: _DisconnectCheck,
     iterator: Iterator[str],
@@ -338,6 +358,9 @@ async def _sse_stream(
     created: int,
     model: str,
     keepalive_interval: float = KEEPALIVE_INTERVAL_S,
+    usage_sink: list[StreamUsage] | None = None,
+    ledger: UsageLedger | None = None,
+    started_at: float | None = None,
 ) -> AsyncIterator[str]:
     """把同步的 `LLMClient.stream()` 适配成 SSE 异步生成器。
 
@@ -346,8 +369,13 @@ async def _sse_stream(
     2. `request.is_disconnected()` 每块检查一次，客户端走了就停止拉上游，避免白花钱；
     3. 等待下一块时用 `asyncio.wait_for` 加超时，超时就发 `: ping\n\n` 心跳；
        这里用 `asyncio.shield` 保护正在等待的 task，超时只发心跳、不取消上游读取。
+
+    `usage_sink` 是上游流式收尾时写入用量的列表（由 `client.stream(on_usage=...)` 填）。
+    流正常走完时，本函数把用量拼成最后一帧发出去并记账；客户端中途断开、
+    或上游根本没给 usage 时，这一帧就不发 —— 宁可不报，也不估算。
     """
     next_task: asyncio.Task[str | None] | None = None
+    started = started_at if started_at is not None else time.perf_counter()
     try:
         pending = first
         while True:
@@ -380,6 +408,39 @@ async def _sse_stream(
             if pending is None:
                 break
 
+        # 收尾：先发 usage 帧再发 [DONE]，顺序反了客户端就提前收尾不读了。
+        if usage_sink:
+            stream_usage = usage_sink[-1]
+            accounted_model = _display_model(stream_usage.model)
+            yield _sse_data(
+                _usage_chunk_payload(
+                    request_id=request_id,
+                    created=created,
+                    model=model,
+                    usage=UsageOut(
+                        prompt_tokens=stream_usage.usage.prompt_tokens,
+                        completion_tokens=stream_usage.usage.completion_tokens,
+                        total_tokens=stream_usage.usage.total_tokens,
+                        cost_usd=stream_usage.cost_usd,
+                    ),
+                )
+            )
+            if ledger is not None:
+                ledger.record(
+                    UsageRecord(
+                        request_id=request_id,
+                        route="/v1/chat/completions",
+                        model=accounted_model,
+                        provider=stream_usage.provider,
+                        prompt_tokens=stream_usage.usage.prompt_tokens,
+                        completion_tokens=stream_usage.usage.completion_tokens,
+                        cached_tokens=stream_usage.usage.cached_tokens,
+                        cost_usd=stream_usage.cost_usd,
+                        # 流式的"延迟"是首字到收尾的总时长，和非流式的单次调用对齐
+                        latency_ms=int((time.perf_counter() - started) * 1000),
+                    )
+                )
+
         yield "data: [DONE]\n\n"
     except AppError as exc:
         # 响应头已经发出，改不了 HTTP 状态码了；只能发一个 SSE error 事件。
@@ -406,6 +467,7 @@ def create_app(
     log_level: str = "INFO",
     log_json: bool = True,
     metrics: MetricsRegistry | None = None,
+    web_dist: Path | None = None,
 ) -> FastAPI:
     """创建 FastAPI 应用：W2 的路由会逐步注册到这个工厂里。
 
@@ -416,6 +478,11 @@ def create_app(
     本地调试想看图省眼的格式时传 `log_json=False`。
 
     `metrics` 允许测试注入独立注册表，避免多个 app 实例共用全局计数。
+
+    `web_dist` 是前端构建产物目录（W6.5）。传 None 时按 `WEB_DIST` 环境变量 → 仓库根
+    `web/dist` 的顺序回退；目录不存在就静默跳过挂载，这样 CI（没有前端产物）和
+    `pytest` 都不需要为先建 `dist` 而多一步。做成参数而不是在工厂里直接
+    `get_settings()`，是为了测试能用 `tmp_path` 造一个假 dist，不必去改环境变量。
     """
     if not logging.getLogger().handlers:
         # 本地直接跑 / uvicorn 启动时配置统一日志；pytest 已装 handler 时不要重置。
@@ -448,6 +515,26 @@ def create_app(
         """返回单页演示页面；这是 D5 的浏览器验收入口。"""
         return INDEX_HTML
 
+    # ---------------------------------------------------------------- W6.5: Web UI
+    # 挂在 `/app` 而不是替换 `/`：老的打字机页面（`page.py` 的 INDEX_HTML）是
+    # "后端不依赖前端也能用"的物理保证，`tests/api/test_page_rag.py` 还按字节断言它。
+    # 所以两条路由共存，前端只是多了一个入口。
+    #
+    # 用 `StaticFiles` 而不是手写 `@app.get("/app/{path:path}")`：后者要自己做
+    # 路径穿越防护（`../../.env`），`StaticFiles` 已经处理完了。
+    # `html=True` 让 `GET /app/` 直接吐 index.html；`GET /app` 会被 307 到 `/app/`，
+    # 这是 Starlette 的既有行为，前端不需要感知。
+    # 不存在 SPA fallback 路由：这个前端没有 react-router，刷新子路径的唯一入口就是 `/app/`。
+    dist = (
+        web_dist
+        or (get_settings().web_dist)
+        or (Path(__file__).resolve().parents[3] / "web" / "dist")
+    )
+    if dist.is_dir() and (dist / "index.html").is_file():
+        # 两个条件都要：`StaticFiles` 在目录不存在时构造即抛 RuntimeError；
+        # 而目录存在但没有 index.html 说明构建中断，挂上去只会 404，不如当它没构建。
+        app.mount("/app", StaticFiles(directory=dist, html=True), name="web")
+
     @app.get("/healthz", tags=["ops"], summary="健康检查")
     def healthz() -> dict[str, Any]:
         """给负载均衡 / 容器探针用：只证明进程活着，不检查上游模型。
@@ -468,7 +555,12 @@ def create_app(
             media_type="text/plain; version=0.0.4; charset=utf-8",
         )
 
-    @app.get("/admin/usage", tags=["admin"], summary="查看进程内累计用量与成本")
+    @app.get(
+        "/admin/usage",
+        tags=["admin"],
+        summary="查看进程内累计用量与成本",
+        dependencies=[Depends(require_token)],
+    )
     def admin_usage(ledger: UsageLedgerDep) -> dict[str, Any]:
         """返回本进程启动以来的累计 token、成本与最近调用明细。
 
@@ -481,6 +573,7 @@ def create_app(
         "/admin/resilience",
         tags=["admin"],
         summary="查看熔断器、并发闸门与超时配置",
+        dependencies=[Depends(require_token)],
     )
     def admin_resilience(client: ClientDep) -> dict[str, Any]:
         """暴露进程内的韧性状态：熔断器、并发占用、超时配置。
@@ -510,6 +603,7 @@ def create_app(
         response_model=None,
         tags=["chat"],
         summary="对话（非流式 / SSE 流式）",
+        dependencies=[Depends(require_token)],
         responses={
             200: {"description": "非流式返回 JSON；stream=true 时返回 text/event-stream 分块"}
         },
@@ -554,10 +648,17 @@ def create_app(
         # 如果上游在第一个 chunk 之前就失败，这里抛出的 AppError 还能被全局异常
         # 处理器映射成 502/504；一旦 StreamingResponse 开始发送，状态码就固定成
         # 200 了，只能发 SSE error 事件。
+        #
+        # 用量走 `on_usage` 回调单独回传，而不是从文本里数 token：
+        # 上游最后一帧带真实 usage，`_sse_stream` 拿它同时做两件事 ——
+        # 发给客户端一帧（前端能显示 token 与成本），并写进 `/admin/usage`。
+        captured_usage: list[StreamUsage] = []
+        started_at = time.perf_counter()
         iterator = client.stream(
             messages,
             temperature=payload.temperature,
             max_tokens=payload.max_tokens,
+            on_usage=captured_usage.append,
         )
         try:
             first = await run_in_threadpool(_next_or_none, iterator)
@@ -573,6 +674,9 @@ def create_app(
                 request_id=request_id,
                 created=int(time.time()),
                 model=_display_model(payload.model or client.default_model),
+                usage_sink=captured_usage,
+                ledger=ledger,
+                started_at=started_at,
             ),
             upstream=iterator,
             media_type="text/event-stream",
@@ -589,6 +693,7 @@ def create_app(
         response_model=ExtractResponse,
         tags=["extract"],
         summary="按 JSON Schema 抽取结构化数据",
+        dependencies=[Depends(require_token)],
     )
     def extract(
         payload: ExtractRequest,

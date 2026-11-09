@@ -73,9 +73,18 @@ def test_full_stack_stream_chat(client_with: Callable[..., TestClient]) -> None:
 
     assert lines[-1] == "data: [DONE]"
     events = _sse_events(lines)
-    text = "".join(event["choices"][0]["delta"].get("content", "") for event in events)
+    # 收尾多一帧只带 usage 的 chunk（choices 为空），所以文本帧要先滤出来。
+    text_events = [event for event in events if event["choices"]]
+    usage_events = [event for event in events if not event["choices"]]
+
+    text = "".join(event["choices"][0]["delta"].get("content", "") for event in text_events)
     assert text == "流式"
     assert all(event["object"] == "chat.completion.chunk" for event in events)
+
+    # 流式也要把真实 usage 交回客户端，否则前端无从显示 token 与成本。
+    assert len(usage_events) == 1
+    assert usage_events[0]["usage"]["prompt_tokens"] == 5
+    assert usage_events[0]["usage"]["completion_tokens"] == 3
 
 
 def test_full_stack_extract(client_with: Callable[..., TestClient]) -> None:

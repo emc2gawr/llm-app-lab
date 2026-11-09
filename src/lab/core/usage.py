@@ -8,9 +8,10 @@ W2 的响应里已经有 `usage`，但那是“这一条响应”的快照；
 - 内存有界：`recent` 只保留最近 N 条，避免长期运行撑爆内存；
 - 记录即日志：每次成功调用打一行 key=value 结构化日志，带 request_id。
 
-边界（故意不做）：
-- 只记录拿到可靠 usage 的非流式调用；
-- 流式要等 provider 支持 `stream_options={"include_usage": true}` 后再补；
+边界：
+- 非流式与流式都记账。流式靠 provider 的 `stream_options.include_usage`
+  在最后一帧取 usage；客户端中途断开时拿不到，那一次就不记（不估算、不猜）；
+- 一个请求重试多次时有几行就记几行（`request_id` 相同，看上一条说明）；
 - 进程重启归零；W3 后续会把明细落 Postgres，而不是现在假装它是持久化。
 """
 

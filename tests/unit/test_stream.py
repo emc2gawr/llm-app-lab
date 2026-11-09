@@ -20,7 +20,7 @@ from lab.core.client import LLMClient
 from lab.core.config import Settings
 from lab.core.errors import ProviderError, ProviderTimeoutError
 from lab.core.router import Deployment, FallbackChain
-from lab.providers.base import BaseProvider, LLMRequest, LLMResponse
+from lab.providers.base import BaseProvider, LLMRequest, LLMResponse, StreamUsage, UsageCallback
 from lab.providers.mock import MockProvider
 from lab.providers.openai_compat import OpenAICompatProvider
 
@@ -173,9 +173,105 @@ class _FailingProvider(BaseProvider):
     def parse_response(self, data: dict[str, Any], req: LLMRequest) -> LLMResponse:
         raise NotImplementedError
 
-    def complete_stream(self, req: LLMRequest) -> Iterator[str]:
+    def complete_stream(
+        self, req: LLMRequest, *, on_usage: UsageCallback | None = None
+    ) -> Iterator[str]:
         raise ProviderError("主 provider 连接失败")
         yield  # pragma: no cover  # 让函数成为生成器
+
+
+def test_openai_compat_stream_reports_usage_from_final_frame(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """最后一帧的 usage 必须通过 on_usage 回传；DeepSeek 的缓存字段也要认。"""
+    _FakeStreamClient.lines = [
+        'data: {"choices":[{"delta":{"content":"你"}}],"usage":null}',
+        'data: {"choices":[{"delta":{"content":"好"}}],"usage":null}',
+        'data: {"choices":[],"usage":{"prompt_tokens":33,"completion_tokens":96,'
+        '"prompt_cache_hit_tokens":12,"prompt_cache_miss_tokens":21}}',
+        "data: [DONE]",
+    ]
+    _FakeStreamClient.exc = None
+    _FakeStreamClient.iter_exc = None
+    monkeypatch.setattr("lab.providers.base.httpx.Client", _FakeStreamClient)
+
+    provider = OpenAICompatProvider(
+        settings=_settings(), base_url="https://example.com", api_key="sk-test"
+    )
+    captured: list[StreamUsage] = []
+
+    assert list(provider.complete_stream(_req(), on_usage=captured.append)) == ["你", "好"]
+
+    assert len(captured) == 1
+    assert captured[0].usage.prompt_tokens == 33
+    assert captured[0].usage.completion_tokens == 96
+    assert captured[0].usage.cached_tokens == 12
+    assert captured[0].model == "deepseek/deepseek-flash"
+    assert captured[0].provider == "openai"
+
+
+def test_openai_compat_stream_asks_for_usage_in_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    """必须显式带上 stream_options.include_usage，否则严格的厂商根本不给 usage。"""
+    _FakeStreamClient.lines = ["data: [DONE]"]
+    _FakeStreamClient.exc = None
+    _FakeStreamClient.iter_exc = None
+    monkeypatch.setattr("lab.providers.base.httpx.Client", _FakeStreamClient)
+
+    provider = OpenAICompatProvider(
+        settings=_settings(), base_url="https://example.com", api_key="sk-test"
+    )
+    list(provider.complete_stream(_req()))
+
+    assert _FakeStreamClient.last_json["stream_options"] == {"include_usage": True}
+
+
+def test_usage_frame_is_not_yielded_as_text() -> None:
+    """usage 帧的 choices 是空数组，不能被当成正文吐出去（否则界面会多出空行）。"""
+    provider = OpenAICompatProvider(
+        settings=_settings(), base_url="https://example.com", api_key="sk-test"
+    )
+    frame = {
+        "choices": [],
+        "usage": {"prompt_tokens": 1, "completion_tokens": 1},
+    }
+
+    assert provider.parse_stream_chunk(frame, _req()) is None
+    assert provider.parse_stream_usage(frame, _req()) is not None
+
+
+def test_usage_with_cache_hit_larger_than_prompt_is_clamped() -> None:
+    """脏数据不能把 Usage 的校验炸掉：cached > prompt 时夹到 prompt。"""
+    provider = OpenAICompatProvider(
+        settings=_settings(), base_url="https://example.com", api_key="sk-test"
+    )
+    frame = {
+        "choices": [],
+        "usage": {"prompt_tokens": 5, "completion_tokens": 1, "prompt_cache_hit_tokens": 99},
+    }
+
+    usage = provider.parse_stream_usage(frame, _req())
+
+    assert usage is not None
+    assert usage.cached_tokens == 5
+
+
+def test_stream_without_usage_does_not_call_back(monkeypatch: pytest.MonkeyPatch) -> None:
+    """上游没给 usage（或流被中断）时不能凭空编一个，回调就不该被调用。"""
+    _FakeStreamClient.lines = [
+        'data: {"choices":[{"delta":{"content":"你"}}]}',
+        "data: [DONE]",
+    ]
+    _FakeStreamClient.exc = None
+    _FakeStreamClient.iter_exc = None
+    monkeypatch.setattr("lab.providers.base.httpx.Client", _FakeStreamClient)
+
+    provider = OpenAICompatProvider(
+        settings=_settings(), base_url="https://example.com", api_key="sk-test"
+    )
+    captured: list[StreamUsage] = []
+
+    assert list(provider.complete_stream(_req(), on_usage=captured.append)) == ["你"]
+    assert captured == []
 
 
 def test_fallback_switches_provider_before_first_chunk() -> None:
