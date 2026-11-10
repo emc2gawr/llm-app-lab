@@ -2,7 +2,7 @@
 
 一个仓库走完 W1–W6.5：`llm-cli`（命令行）→ FastAPI 服务（HTTP）→ `llm-gateway`（统一网关：重试 / 熔断 / 并发闸门 / 成本账本 / Prometheus 指标 / SSE 加固）→ RAG 数据侧（解析 → 清洗 → 切片 → 向量化 → 入库 → 检索）→ 混合检索与引用式问答 → 评测 → **React Web 控制台**。
 
-**状态（W6.5 收口）**：754 个测试全绿 · 覆盖率 94.04% · CI 三个 job 绿（`.github/workflows/ci.yml`：check / docker / alembic+pgvector roundtrip） · `docker compose up -d --build` 一键起 app + postgres(pgvector) + redis · 镜像 485.1 MiB（前端构建在 builder stage，运行时只拷贝 `dist`） · 21 份真实文档（PDF 11 / Word 5 / PPT 5，633 页）→ 1587 个切片、0 空向量 · 检索：`vector / bm25 / hybrid` 三模式 + RRF(k=60) + `qwen3-rerank` 精排 · 问答：`POST /v1/ask` 强制引用 + 低置信拒答 + 多轮指代改写 · **前端两套 UI 并存**：`/` 是旧单页调试台（五 tab），`/app/` 是 React 控制台（对话 / 检索 / 问答 / 运行状态） · 可选鉴权：`API_TOKEN` 留空即不校验
+**状态（W6.5 收口 + 自定义提供商）**：860 个测试全绿 · 覆盖率 94% · CI 三个 job 绿（`.github/workflows/ci.yml`：check / docker / alembic+pgvector roundtrip） · `docker compose up -d --build` 一键起 app + postgres(pgvector) + redis · 镜像 485.1 MiB（前端构建在 builder stage，运行时只拷贝 `dist`） · 21 份真实文档（PDF 11 / Word 5 / PPT 5，633 页）→ 1587 个切片、0 空向量 · 检索：`vector / bm25 / hybrid` 三模式 + RRF(k=60) + `qwen3-rerank` 精排 · 问答：`POST /v1/ask` 强制引用 + 低置信拒答 + 多轮指代改写 · **前端两套 UI 并存**：`/` 是旧单页调试台（五 tab），`/app/` 是 React 控制台（对话 / 检索 / 问答 / 运行状态） · 可选鉴权：`API_TOKEN` 留空即不校验 · **可插拔模型提供商**：运行期登记第三方 OpenAI 兼容网关，`provider id` 即模型前缀，密钥只写不读
 
 ## 快速开始
 
@@ -65,7 +65,9 @@ src/lab/
 │   ├── openai_compat.py   # OpenAI 兼容协议
 │   ├── deepseek.py        # DeepSeek（继承 OpenAICompatProvider）
 │   ├── mock.py            # 不联网的测试用 provider
-│   └── registry.py        # parse_model("provider/model") + 注册表
+│   ├── registry.py        # parse_model("provider/model") + 内置/运行期自定义注册表
+│   ├── store.py           # 自定义提供商的读写与校验（data/providers.json，0600，密钥只写不读）
+│   └── custom.py          # CustomProvider：运行期登记的第三方 OpenAI 兼容上游
 └── api/
     ├── main.py            # create_app + 路由（/healthz、/v1/*、/admin/*、/、/app）
     ├── auth.py            # W6.5：可选 X-API-Token 鉴权（API_TOKEN 留空 = 不校验）
@@ -76,6 +78,7 @@ src/lab/
     ├── ask_schemas.py      # AskRequest / AskResponse / AskCitationOut
     ├── schemas.py         # ChatCompletion / Extract 的 Pydantic 请求响应模型
     ├── deps.py            # get_client Depends 注入（测试可替换）
+    ├── provider_routes.py # /v1/models + /admin/providers CRUD + models:discover（W6.5 补）
     ├── errors.py          # 统一错误体 + 全局异常处理器
     ├── middleware.py      # RequestIdMiddleware + AccessLogMiddleware + MetricsMiddleware
     └── page.py            # 单页调试台：对话 SSE / 抽取 / 运行状态 / M1 验收 / 检索调试（W4）
@@ -403,6 +406,52 @@ API_TOKEN=your-secret-token
 
 > 为什么用 `Depends` 而不是 ASGI middleware：middleware 在路由匹配前执行，没法按路径区分，只能维护白名单——漏了 `/healthz` 容器会反复重启，漏了 `/metrics` 监控全瞎，漏了 `/` 打开页面先弹 401。「忘记给某个路由加保护」的爆炸半径远小于「白名单写错」。
 
+### 自定义模型提供商
+
+除了 `.env` 里那个默认上游，还可以在运行期登记**任意 OpenAI Chat Completions 兼容**的第三方网关（自建 vLLM / Ollama / 聚合网关 / 厂商的兼容层）。登记之后它会成为 `/v1/chat/completions` 里 `model` 字段的一个可选目标。
+
+入口在 Web UI：顶栏「令牌」→ 设置抽屉 → **模型提供商** tab（同一处也管访问令牌）。对话页输入框下方会出现模型选择器。
+
+```bash
+# 也可以直接打接口（需要先配 API_TOKEN 的话就带上 X-API-Token）
+curl -s -X POST http://127.0.0.1:8000/admin/providers \
+  -H 'Content-Type: application/json' \
+  -d '{"id":"acme-gateway","label":"公司网关","base_url":"https://gateway.example/v1","api_key":"sk-...","models":["gpt-4o-mini","qwen3-32b"]}'
+
+# 列表永远不会回传密钥明文，只给末四位提示
+curl -s http://127.0.0.1:8000/admin/providers
+# {"providers":[{"id":"acme-gateway","label":"公司网关","base_url":"https://gateway.example/v1",
+#   "protocol":"openai-chat","has_key":true,"key_hint":"sk-…4f2a","models":[...],"created_at":1762...}],
+#  "reserved_ids":["deepseek","mock","openai"],"protocols":["openai-chat"],"max_models":200}
+
+# 让服务端去问上游要模型目录（浏览器永远拿不到密钥，所以这一步必须在服务端做）
+curl -s -X POST http://127.0.0.1:8000/admin/providers/acme-gateway/models:discover
+# {"models":["gpt-4o-mini","qwen3-32b"],"error":null}   失败时 error 里是原因，HTTP 仍是 200
+```
+
+**模型名就是 `provider id + / + 上游模型名`**：登记完 `acme-gateway` 之后，请求 `acme-gateway/gpt-4o-mini` 会打到 `https://gateway.example/v1`，请求体里的 `model` 被剥成 `gpt-4o-mini`。这个前缀规则和内置的 `deepseek/deepseek-flash` 完全一致——`parse_model()` 一个函数管两种来源。
+
+```bash
+curl -s http://127.0.0.1:8000/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"acme-gateway/gpt-4o-mini","messages":[{"role":"user","content":"用一句话解释什么是向量检索。"}]}'
+
+# GET /v1/models 把两边的目录合在一起，priced 表示本地价格表里有没有这一条
+curl -s http://127.0.0.1:8000/v1/models
+```
+
+| 设计 | 做法 | 为什么 |
+|---|---|---|
+| **只写不读** | 密钥存服务端 `data/providers.json`（权限 `0600`），GET 只返回 `has_key` + `key_hint`（末 4 位） | 浏览器里存第三方密钥等于任何 XSS 都能拿走；密钥只用两次——发给上游、以及用户自己填的那一次 |
+| **配置进文件，不进 DB** | JSON + tmp/`os.replace` 原子写，不做 Alembic 迁移 | 这是配置不是业务数据，没有关联查询也没有多写者；换表要多一条迁移、多一个 session 依赖，收益是负的 |
+| **不缓存** | 每次读 `data/providers.json`（KB 级） | 用一次文件读换掉一整类缓存失效竞态。写操作后仍然 `cache_clear()`，因为 provider 实例要重建 |
+| **未知模型不崩** | `try_estimate_cost()` 返回 `(0.0, False)`，`GET /v1/models` 里 `priced=false` | 第三方模型必然不在 `data/pricing.json` 里；原来对未知模型抛 `ConfigError` 会让新登记的第一个请求直接 502 |
+| **点名失败就报错** | 带 `/` 且不在已知 deployment 里的模型 → **422 `unknown_model`**；裸模型名仍退默认 | 静默降级到这个项目的默认上游，等于把用户的数据发给了一个他没选的厂商——见下面「一次真实的静默失败」 |
+| **provider id 不可改** | 编辑表单里它是 disabled | 它是模型前缀，改了等于悄悄换掉所有在用的模型名 |
+
+**单价表怎么补**：`data/pricing.json` 目前只有 `deepseek/deepseek-flash` 一条。第三方模型的成本会记成 0 并标 `priced=false`——账本里能看出「这条请求没被计价」，而不是编一个价格。要计价就照着已有条目的格式加一条。
+
+**一次真实的静默失败**（这个功能写完、端到端跑起来才暴露）：选中 `acme-gateway/gpt-4o-mini`，然后在设置里把这个 provider 删掉，再发消息——**HTTP 200，内容正常，没有任何报错**。原因是 `FallbackChain._ordered()` 找不到匹配就返回全部 deployment，于是请求打到了 `.env` 里的默认上游。用户以为在跟自己的网关对话，实际拿到的是别人的模型，账记在默认 key 上。修法是 `LLMClient._resolve_requested()`：带 `/` 的模型名是**显式点名**，匹配不上就 422；不带 `/` 的裸名（OpenAI 兼容写法）才允许退默认。前端配套自愈——本地存着的模型从清单里消失了就把选择清空，**不替用户挑替代品**，并在 `state.tsx` 里给 `unknown_model` 单独的文案与「不提供重试按钮」。
 
 ```bash
 # 三种检索模式：vector（纯向量）/ bm25（纯关键词）/ hybrid（RRF 融合，默认）
@@ -474,15 +523,15 @@ uv run python scripts/run_d4.py           # chunk_size × rerank × mode 12 组 
 ## 测试与质量门禁
 
 ```bash
-uv run pytest                    # 754 个测试（unit 592 / api 142 / integration 20）
+uv run pytest                    # 860 个测试（unit 669 / api 171 / integration 20）
 uv run pytest --cov -q           # 带覆盖率；低于 60% 直接失败
 bash scripts/check.sh            # ruff check + ruff format --check + mypy + pytest --cov（= CI 的 check job）
 bash scripts/smoke_w3.sh         # 真实调用 DeepSeek 的全链路冒烟（不打桩）
 ```
 
-- 覆盖率当前 **94.04%**（`src/lab` 4550 语句 / 271 未覆盖），门禁 `fail_under=60`。60 是防倒退的棘轮，不是质量刻度：定 90% 会逼出大量只调一行 getter 的假测试。
+- 覆盖率当前 **94%**（`src/lab` 4865 语句 / 270 未覆盖），门禁 `fail_under=60`。60 是防倒退的棘轮，不是质量刻度：定 90% 会逼出大量只调一行 getter 的假测试。
 - 测试按层分目录：`tests/unit`（不碰 HTTP）、`tests/api`（TestClient）、`tests/integration`（真实 httpx 传输层 + respx）。
-- 单层调试用 `uv run pytest tests/unit --no-cov`，否则 592 个测试会按整仓门槛判定而误红。
+- 单层调试用 `uv run pytest tests/unit --no-cov`，否则 669 个测试会按整仓门槛判定而误红。
 - HTTP 语义（超时映射、429/5xx 重试次数、SSE `[DONE]`、坏 JSON 修复）由 `tests/integration/test_http_semantics.py` 用 respx 覆盖，断言的是**真正发出去的请求体**，不是 mock 收到了什么。
 - **前端不在 pytest 里**：只有一个 `web/` 目录，检查靠 `pnpm exec tsc -b` + `pnpm exec oxlint` + `vite build`，没有单元测试（见 [`web/README.md`](web/README.md) 的「质量与局限」）。
 
@@ -523,13 +572,26 @@ bash scripts/smoke_w3.sh         # 真实调用 DeepSeek 的全链路冒烟（�
 | [`docs/decisions-w4.md`](docs/decisions-w4.md) | W4 的 D1–D18 决策冻结：每条都写清取舍与代价，附翻案记录 |
 | [`docs/rag-eval-report.md`](docs/rag-eval-report.md) | W6 评测总报告：五个数字、哪里行哪里不行、badcase 逐条定性、8 条已知局限 |
 | [`docs/decisions-w5.md`](docs/decisions-w5.md) | W5 的 D1–D6：分词与 BM25、RRF、rerank、引用与拒答、多轮，各带实测数字 |
+| [`docs/progress.md`](docs/progress.md) 的「W6.5 补」一节 | 自定义模型提供商：只写不读的密钥策略、provider id 即模型前缀、静默降级那次失败、两个真 bug |
 
-博客（复盘长文）：W1《从 hello.py 到 llm-cli》、W2《从 CLI 到 HTTP：如何用 FastAPI 包住一个 LLM 内核》、W3《LLM 服务的成本核算与降级设计》、W4《把文档变成可检索的向量：一次 21 份真实文档的 RAG 数据链路》、W5《混合检索 + Rerank 到底提升了多少：一次 6 条查询的诚实记录》、W6《120 条评测集告诉我：这套 RAG 哪里行，哪里不行》。
+博客（复盘长文，写在仓库外的 `E:\learn\blog\`）：
+
+| 编号 | 周 | 标题 |
+|---|---|---|
+| 02 | W1 | 《从 hello.py 到 llm-cli》 |
+| 03 | W2 | 《从 CLI 到 HTTP：如何用 FastAPI 包住一个 LLM 内核》 |
+| 04 | W3 | 《LLM 服务的成本核算与降级设计》 |
+| 05 | W4 | 《把文档变成可检索的向量：一次 21 份真实文档的 RAG 数据链路》 |
+| 06 | W5 | 《混合检索 + Rerank 到底提升了多少：一次 6 条查询的诚实记录》 |
+| 07 | W6 | 《120 条评测集告诉我：这套 RAG 哪里行，哪里不行》 |
+| 08 | W6.5 | 《把 1012 行调试页重写成 React 控制台，然后又给它加了一层模型路由》 |
+
+编号是「周数 + 1」，01（W0）与 05（W4）之间存在一段历史缺口：05 是后补的，06 当时跳号发布，编号没有回头改（原委见 `E:\learn\W5-周记-2026-11-04.md` 收尾）。
 
 ## 常用命令
 
 ```bash
-uv run pytest             # 754 个测试
+uv run pytest             # 860 个测试
 uv run pytest --cov       # 带覆盖率（门禁 60%）
 bash scripts/check.sh     # ruff + format + mypy + pytest --cov 一条命令
 bash scripts/db_smoke.sh  # 迁移 + 表结构 + HNSW + 余弦 + 级联
@@ -553,9 +615,10 @@ cd web && VITE_BASE=/app/ pnpm build
 |---|---|---|
 | W0 | 环境 + 骨架 + 首次调用 | 完成 |
 | W1 | 类型注解 / asyncio / 日志配置异常 / ruff+mypy+pytest / llm-cli | 完成 |
-| W2 | FastAPI + SSE + 结构化输出 | 完成（D1–D5；D6 复盘见 `docs/progress.md`） |
+| W2 | FastAPI + SSE + 结构化输出 | 完成（D1–D6） |
 | W3 | 重试熔断降级 + token 成本 + Docker + CI | 完成（D1–D6）→ M1 达成 |
 | W4 | RAG 数据侧：pgvector / 解析 / 清洗 / 切片 / embedding / 检索接口 / 调试页 | **完成（D1–D6）→ P1-② 达成** |
 | W5 | 检索侧：BM25 + RRF 混合检索 / qwen3-rerank 精排 / 引用与拒答 / 多轮改写 | **完成（D1–D6）→ P1-③ 达成** |
 | W6 | 评测周：120 条评测集 / 检索与生成指标 / 12 组配置实验 / 修 2 个真实痛点 | **完成（D1–D6）→ P1 v1.0 达成** |
-| W6.5 | Web UI：React 控制台重写 / 可选 Token 鉴权 / `/app` 静态挂载 / Docker 前端 stage / **流式对话记账** | **完成（D1–D6），代码尚未提交** |
+| W6.5 | Web UI：React 控制台重写 / 可选 Token 鉴权 / `/app` 静态挂载 / Docker 前端 stage / **流式对话记账** | **完成（D1–D6）** |
+| W6.5 补 | 自定义模型提供商：运行期登记 OpenAI 兼容网关 / `provider id` 即模型前缀 / 密钥只写不读 / 每请求模型路由 | **完成** |
