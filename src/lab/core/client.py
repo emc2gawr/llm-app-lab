@@ -14,11 +14,14 @@ from typing import Any
 
 from lab.core.config import Settings, get_settings
 from lab.core.cost import format_cost
+from lab.core.errors import UnknownModelError
 from lab.core.resilience import CircuitBreaker, ConcurrencyLimiter
 from lab.core.retry import RetryPolicy
 from lab.core.router import CooldownRegistry, Deployment, FallbackChain
 from lab.providers.base import LLMRequest, LLMResponse, UsageCallback
+from lab.providers.custom import CustomProvider
 from lab.providers.deepseek import DeepSeekProvider
+from lab.providers.store import load_all as load_custom_providers
 
 
 class LLMClient:
@@ -49,15 +52,54 @@ class LLMClient:
 
     @classmethod
     def from_env(cls) -> LLMClient:
-        """按 .env 构造默认客户端：默认 provider=deepseek，模型自动补前缀。"""
+        """按 .env 构造默认客户端：默认 provider=deepseek，模型自动补前缀。
+
+        设置页二期：`data/providers.json` 里的每个自定义模型都追加成一个部署，
+        排在默认部署**之后**——它们是降级候选，不是默认目标。这样做的效果是
+        `/v1/chat/completions` 传 `model: "acme/gpt-4o-mini"` 时，`FallbackChain`
+        里已经有这个 deployment，`_ordered()` 能把它提到第一位并成功命中；
+        而请求还是不带 model 时，行为与之前一字不差。
+        """
         settings = get_settings()
         raw_model = settings.llm_model
         model = raw_model if "/" in raw_model else f"deepseek/{raw_model}"
-        return cls([Deployment(DeepSeekProvider(settings), model)], settings=settings)
+        deployments = [Deployment(DeepSeekProvider(settings), model)]
+        for config in load_custom_providers():
+            provider = CustomProvider(config, settings)
+            deployments.extend(
+                Deployment(provider, f"{config.id}/{name}") for name in config.models
+            )
+        return cls(deployments, settings=settings)
 
     @property
     def default_model(self) -> str:
         return self.deployments[0].model
+
+    def _resolve_requested(self, model: str | None) -> str:
+        """决定这次请求用哪个模型名，并拦下「点名了不存在的 provider」。
+
+        分层的理由（这是本方法存在的全部原因）：
+
+        - **带 `/`**：`acme/gpt-4o-mini` 是具名前缀，说的是「我要走 acme 这个
+          provider」，不是「我偏好某个模型」。匹配不上任何 deployment 时必须报错 ——
+          退回默认部署等于把请求静默转给另一个厂商，用户以为在跟自己的网关对话，
+          实际拿到默认厂商的回复，成本还记在默认 key 上。这种「看起来成功」的
+          失败比 500 难查得多。
+        - **裸名**：`gpt-4o-mini` 是 OpenAI 风格的模型名，没有 provider 语义。
+          它永远匹配不上 `provider/model` 形式的 deployment 名，退回默认部署
+          是兼容行为（`_ordered()` docstring 里的「偏好不是硬约束」保留在这条上）。
+
+        典型触发场景：前端 localStorage 里存着已被删除的 `provider/model`。
+        """
+        if not model:
+            return self.default_model
+        if "/" in model and not any(dep.model == model for dep in self.deployments):
+            available = ", ".join(dep.model for dep in self.deployments) or "(无)"
+            raise UnknownModelError(
+                f"模型不可用: {model}",
+                detail=f"可用: {available}",
+            )
+        return model
 
     def complete(
         self,
@@ -66,16 +108,21 @@ class LLMClient:
         temperature: float = 0.7,
         max_tokens: int | None = None,
         response_format: dict[str, Any] | None = None,
+        model: str | None = None,
     ) -> LLMResponse:
         """调一次模型：字符串会自动包装成 user message。
 
         `response_format` 透传给 provider；例如 `{"type": "json_object"}` 会启用
         OpenAI 兼容的 JSON mode。是否真正遵守格式仍靠上层再做 Pydantic 校验。
+
+        `model` 是 W6.5 二期新增的**可选**目标模型（`provider/name` 全名）。
+        不传 = `self.default_model`，与之前完全一致；传了就在 `FallbackChain`
+        里优先尝试它（见 `router.FallbackChain._ordered`）。
         """
         messages = [{"role": "user", "content": prompt}] if isinstance(prompt, str) else prompt
         request = LLMRequest(
             messages=messages,
-            model=self.default_model,
+            model=self._resolve_requested(model),
             temperature=temperature,
             max_tokens=max_tokens,
             response_format=response_format,
@@ -92,6 +139,7 @@ class LLMClient:
         temperature: float = 0.7,
         max_tokens: int | None = None,
         on_usage: UsageCallback | None = None,
+        model: str | None = None,
     ) -> Iterator[str]:
         """流式调一次模型：逐块 yield 文本增量。
 
@@ -102,7 +150,7 @@ class LLMClient:
         messages = [{"role": "user", "content": prompt}] if isinstance(prompt, str) else prompt
         request = LLMRequest(
             messages=messages,
-            model=self.default_model,
+            model=self._resolve_requested(model),
             temperature=temperature,
             max_tokens=max_tokens,
             stream=True,

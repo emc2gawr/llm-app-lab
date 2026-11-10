@@ -53,6 +53,21 @@ class FallbackChain:
     # 可能顺序尝试多个 deployment，应该只占一个「用户请求」名额。
     limiter: ConcurrencyLimiter | None = None
 
+    def _ordered(self, requested: str) -> list[Deployment]:
+        """把「客户端点名要的模型」排到第一位，其余保持原顺序。
+
+        为什么不是「命中就只试它」：那样一挂就整条请求失败，把 W3 做好的降级白丢了。
+        为什么不是「没命中就报错」：`/v1/chat/completions` 的 `model` 允许传
+        OpenAI 风格的裸模型名（`gpt-4o-mini`），那种字符串可能永远匹配不上
+        `provider/model` 形式的 deployment 名；这时退回「用默认部署」才是兼容行为。
+        所以这里的语义是**偏好**，不是硬约束。
+        """
+        matched = [dep for dep in self.deployments if dep.model == requested]
+        if not matched:
+            return self.deployments
+        rest = [dep for dep in self.deployments if dep.model != requested]
+        return matched + rest
+
     def complete(self, req: LLMRequest) -> LLMResponse:
         """非流式入口：名额在整个 fallback 尝试期间只占一次。"""
         if self.limiter is None:
@@ -62,7 +77,7 @@ class FallbackChain:
 
     def _complete(self, req: LLMRequest) -> LLMResponse:
         errors: list[str] = []
-        for deployment in self.deployments:
+        for deployment in self._ordered(req.model):
             if not self.cooldown.is_available(deployment.key):
                 errors.append(f"{deployment.key}: 冷却中")
                 continue
@@ -106,7 +121,7 @@ class FallbackChain:
         取出来（这一步会真正建立连接并暴露错误），成功后才开始 yield。
         """
         errors: list[str] = []
-        for deployment in self.deployments:
+        for deployment in self._ordered(req.model):
             if not self.cooldown.is_available(deployment.key):
                 errors.append(f"{deployment.key}: 冷却中")
                 continue

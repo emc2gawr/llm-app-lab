@@ -84,6 +84,35 @@ def estimate_cost(model: str, usage: Usage) -> float:
     )
 
 
+def is_priced(model: str) -> bool:
+    """价格表里有没有这个模型。给 UI 用：不知道价格的模型要把成本显示成「未知」，
+    而不是一个看起来很确定的 $0.000000。"""
+    try:
+        get_price(model)
+    except ConfigError:
+        return False
+    return True
+
+
+def try_estimate_cost(model: str, usage: Usage) -> tuple[float, bool]:
+    """宽松版 `estimate_cost`：价格未知时返回 `(0.0, False)` 而不是抛错。
+
+    为什么需要两个入口：`estimate_cost` 的「未知模型必须报错」是**正确**的默认
+    —— 它保护的是「价格表漏了一条，成本被静默少算」这类账目事故。但运行期新增的
+    自定义 provider 天然不在价格表里（用户刚填的地址，我们无从知道单价），
+    如果 provider 层还无条件调用严格版，用户第一次请求就会收到 502「未知模型」，
+    而这明明是配置成功之后的一次正常调用。
+
+    所以边界划在这里：**严格版给「我们保证有价格的模型」用（测试、CLI、账单核对），
+    宽松版给「用户自己带来的模型」用（自定义 provider 的每一次请求）**。
+    第二返回值就是给调用方判断要不要提示「成本未计入」的。
+    """
+    try:
+        return estimate_cost(model, usage), True
+    except ConfigError:
+        return 0.0, False
+
+
 def format_cost(cost_usd: float) -> str:
     """CLI 展示用：保留 6 位小数，小额成本不丢精度。"""
     return f"${cost_usd:.6f}"

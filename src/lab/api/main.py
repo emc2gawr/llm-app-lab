@@ -48,6 +48,7 @@ from lab.api.deps import ClientDep, UsageLedgerDep
 from lab.api.errors import ExtractionError, error_body, register_exception_handlers
 from lab.api.middleware import AccessLogMiddleware, MetricsMiddleware, RequestIdMiddleware
 from lab.api.page import INDEX_HTML
+from lab.api.provider_routes import register_provider_routes
 from lab.api.rag_routes import register_rag_routes
 from lab.api.schemas import (
     AssistantMessage,
@@ -509,6 +510,8 @@ def create_app(
     # W4-D6：上传 / 检索两个端点单独一个模块，避免这个工厂继续膨胀。
     register_ask_routes(app)
     register_rag_routes(app)
+    # W6.5 二期：自定义 provider 的 CRUD + `/v1/models`。
+    register_provider_routes(app)
 
     @app.get("/", response_class=HTMLResponse, include_in_schema=False)
     def index() -> str:
@@ -628,6 +631,9 @@ def create_app(
                 messages,
                 temperature=payload.temperature,
                 max_tokens=payload.max_tokens,
+                # 显式模型优先（不传 = 默认部署，与之前完全一致）；
+                # 未知模型不报错，靠 FallbackChain 退回默认部署。
+                model=payload.model,
             )
             _record_usage(ledger, request_id, "/v1/chat/completions", result)
             return ChatCompletionResponse(
@@ -659,6 +665,7 @@ def create_app(
             temperature=payload.temperature,
             max_tokens=payload.max_tokens,
             on_usage=captured_usage.append,
+            model=payload.model,
         )
         try:
             first = await run_in_threadpool(_next_or_none, iterator)

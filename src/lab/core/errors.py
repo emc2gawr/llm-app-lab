@@ -54,6 +54,17 @@ class RateLimitError(ProviderError):
     code = "rate_limit"
 
 
+class UnknownModelError(AppError):
+    """客户端点名了一个不存在（或已被删除）的 `provider/model`。
+
+    单独一个类而不是复用 `ConfigError`：`ConfigError` 的语义是「服务端配置坏了」，
+    HTTP 映射到 500；而这条是**调用方给的名字不对**，必须是 422。混用会让
+    前端把「你选的模型没了」显示成「服务挂了」，也会让 500 监控里混进用户输入错误。
+    """
+
+    code = "unknown_model"
+
+
 class ConcurrencyLimitError(AppError):
     """本地并发上限已满：请求在队列里等超时，属于「我们自己保护自己」。"""
 

@@ -21,7 +21,7 @@ from typing import Any
 import httpx
 
 from lab.core.config import Settings, get_settings
-from lab.core.cost import Usage, estimate_cost
+from lab.core.cost import Usage, try_estimate_cost
 from lab.core.errors import (
     ProviderConnectionError,
     ProviderError,
@@ -160,7 +160,8 @@ class BaseProvider(ABC):
 
         response = self.parse_response(data, req)
         response.latency_ms = int((time.perf_counter() - started) * 1000)
-        response.cost_usd = estimate_cost(req.model, response.usage)
+        # 宽松计价：自定义 provider 的模型不在价格表里，成本记 0 而不是 502。
+        response.cost_usd = try_estimate_cost(req.model, response.usage)[0]
         return response
 
     def parse_stream_usage(self, data: dict[str, Any], req: LLMRequest) -> Usage | None:
@@ -253,6 +254,6 @@ class BaseProvider(ABC):
                     usage=last_usage,
                     model=req.model,
                     provider=self.name,
-                    cost_usd=estimate_cost(req.model, last_usage),
+                    cost_usd=try_estimate_cost(req.model, last_usage)[0],
                 )
             )

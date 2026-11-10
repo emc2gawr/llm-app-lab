@@ -34,6 +34,10 @@ _STATUS_BY_CODE: dict[str, int] = {
     # 直接区分"该补凭据"和"请求体写错了"，不必解析 code 字段。
     "unauthorized": 401,
     "config_error": 500,
+    # W6.5 二期：客户端 `model` 里点名的 provider 不存在（例如刚被删掉）。
+    # 422 而不是 500 —— 这是请求内容的问题，不是服务坏了；也绝不能退回
+    # 默认部署，否则等于静默把请求转给另一个厂商。
+    "unknown_model": 422,
     "provider_error": 502,
     "provider_server_error": 502,
     "provider_connection": 502,
@@ -55,6 +59,11 @@ _STATUS_BY_CODE: dict[str, int] = {
     "rerank_not_configured": 503,
     # W6：同一份文件换了切片参数重灌 —— 409 让调用方知道"换参数得先清库"
     "index_params_mismatch": 409,
+    # W6.5 二期：设置页里的自定义 provider。用户填错地址/ID 是 422（请求体问题），
+    # 重名是 409，找不到是 404 —— 都不是 500，不该让用户以为服务挂了。
+    "invalid_provider": 422,
+    "provider_conflict": 409,
+    "provider_not_found": 404,
     "app_error": 500,
     "internal_error": 500,
 }
