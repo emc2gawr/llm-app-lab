@@ -31,8 +31,19 @@ import { StateError } from "@/components/state"
 import { Bubble, BubbleContent } from "@/components/ui/bubble"
 import { Button } from "@/components/ui/button"
 import { Spinner } from "@/components/ui/spinner"
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select"
 import { Textarea } from "@/components/ui/textarea"
 import { useChat, type ChatTurn, type TurnMeta } from "@/features/chat/use-chat"
+import {
+  DEFAULT_MODEL_VALUE,
+  useModelCatalog,
+} from "@/features/chat/use-model-catalog"
 import { useAppState } from "@/lib/app-state"
 import { formatInt, formatMs, formatUsd } from "@/lib/format"
 import { cn } from "cn"
@@ -47,8 +58,10 @@ const EXAMPLES = [
 ]
 
 export function ChatPage() {
-  const { setTokenSheetOpen } = useAppState()
+  const { setSettingsOpen } = useAppState()
   const { state, turns, busy, sendStream, sendOnce, stop, clear } = useChat()
+  // 模型清单来自 /v1/models；拉不到不影响发消息（不选就走默认部署）。
+  const catalog = useModelCatalog()
   const [prompt, setPrompt] = useState(DEFAULT_PROMPT)
   const listRef = useRef<HTMLDivElement | null>(null)
 
@@ -61,6 +74,7 @@ export function ChatPage() {
     }
   }, [turns])
 
+  const selectedModel = catalog.selected
   const canSend = prompt.trim().length > 0 && !busy
   const sendingStream = state.phase === "sending" && state.mode === "stream"
   const sendingOnce = state.phase === "sending" && state.mode === "once"
@@ -69,7 +83,7 @@ export function ChatPage() {
     if (!canSend) {
       return
     }
-    void sendStream(prompt)
+    void sendStream(prompt, selectedModel)
     // 发出去就清空输入框：聊天产品的输入框是"待发"区域，不是历史记录。
     setPrompt("")
   }
@@ -115,7 +129,7 @@ export function ChatPage() {
                 turn={turn}
                 isLast={index === turns.length - 1}
                 onRetry={(text) => {
-                  void sendStream(text)
+                  void sendStream(text, selectedModel)
                 }}
                 previousUser={
                   turns[index - 1]?.role === "user"
@@ -136,7 +150,7 @@ export function ChatPage() {
               <StateError
                 error={state.error}
                 onRetry={submitStream}
-                onOpenToken={() => setTokenSheetOpen(true)}
+                onOpenToken={() => setSettingsOpen(true)}
               />
             </div>
           ) : null}
@@ -186,13 +200,18 @@ export function ChatPage() {
                   disabled={!canSend}
                   title="一次性返回，含 token 与成本"
                   onClick={() => {
-                    void sendOnce(prompt)
+                    void sendOnce(prompt, selectedModel)
                     setPrompt("")
                   }}
                 >
                   {sendingOnce ? <Spinner /> : null}
                   非流式
                 </Button>
+                <ModelPicker
+                  catalog={catalog.state}
+                  selected={selectedModel}
+                  onSelect={catalog.setSelected}
+                />
                 <span className="ml-auto text-muted-foreground text-xs tabular-nums">
                   {prompt.trim().length > 0 ? `${prompt.trim().length} 字` : ""}
                 </span>
@@ -335,5 +354,57 @@ function MetaLine({ meta }: { meta: TurnMeta }) {
     <p className="text-muted-foreground text-xs tabular-nums">
       {parts.join(" · ")}
     </p>
+  )
+}
+
+/**
+ * 模型选择器。三种状态都在同一个尺寸里：加载中是禁用态的文字，
+ * 失败时只有「默认模型」一项可选（对话照常能发），成功时列出全部模型。
+ *
+ * 为什么不在这里做「分组 + 搜索」：模型少的时候搜索框比列表还占地方，
+ * 而 `Select` 自带键盘导航与类型前跳。真到几十个再加。
+ */
+function ModelPicker({
+  catalog,
+  selected,
+  onSelect,
+}: {
+  catalog: ReturnType<typeof useModelCatalog>["state"]
+  selected: string
+  onSelect: (next: string) => void
+}) {
+  const disabled = catalog.phase === "loading"
+  // 选中项可能已经从清单里消失（provider 被删了），此时 Select 会显示空白。
+  // 用哨兵值兜住，保证任何时候都有一个合法值。
+  const value = selected && catalog.phase === "ready" &&
+    catalog.models.some((item) => item.id === selected)
+    ? selected
+    : DEFAULT_MODEL_VALUE
+
+  return (
+    <Select
+      value={value}
+      onValueChange={onSelect}
+      disabled={disabled}
+    >
+      <SelectTrigger
+        size="sm"
+        className="max-w-44"
+        aria-label="选择模型"
+        title="选择模型"
+      >
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent>
+        <SelectItem value={DEFAULT_MODEL_VALUE}>默认模型</SelectItem>
+        {catalog.phase === "ready"
+          ? catalog.models.map((item) => (
+              <SelectItem key={item.id} value={item.id}>
+                {item.id}
+              </SelectItem>
+            ))
+          : null}
+      </SelectContent>
+    </Select>
   )
 }

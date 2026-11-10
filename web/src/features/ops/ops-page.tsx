@@ -26,7 +26,7 @@ import { useAppState } from "@/lib/app-state"
 
 export function OpsPage() {
   const { state, refresh } = useOpsData()
-  const { setTokenSheetOpen } = useAppState()
+  const { setSettingsOpen } = useAppState()
 
   return (
     <div className="flex flex-col gap-4">
@@ -53,7 +53,7 @@ export function OpsPage() {
             error={state.error}
             onRetry={refresh}
             onOpenToken={() => {
-              setTokenSheetOpen(true)
+              setSettingsOpen(true)
             }}
           />
         </Panel>

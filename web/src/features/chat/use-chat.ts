@@ -82,7 +82,7 @@ export function useChat() {
   }, [])
 
   const sendStream = useCallback(
-    async (text: string) => {
+    async (text: string, requestedModel?: string) => {
       const prompt = text.trim()
       if (!prompt) {
         return
@@ -106,6 +106,8 @@ export function useChat() {
       try {
         await streamChat({
           messages: [{ role: "user", content: prompt }],
+          // 空字符串 = 不指定，走默认部署。后端把 undefined / 空串都当"没传"。
+          model: requestedModel || null,
           signal: controller.signal,
           onStart: (id) => {
             requestId = id
@@ -186,7 +188,7 @@ export function useChat() {
   )
 
   const sendOnce = useCallback(
-    async (text: string) => {
+    async (text: string, requestedModel?: string) => {
       const prompt = text.trim()
       if (!prompt) {
         return
@@ -204,6 +206,7 @@ export function useChat() {
         const body = await chatCompletion(
           {
             messages: [{ role: "user", content: prompt }],
+            model: requestedModel || null,
             stream: false,
           } as ChatRequestPayload,
           controller.signal
@@ -264,6 +267,8 @@ export function useChat() {
 /** `chatCompletion` 的入参类型没导出，这里用结构化写法描述一遍，避免 any。 */
 type ChatRequestPayload = {
   messages: ChatMessage[]
+  /** 空 = 走默认部署。 */
+  model?: string | null
   stream?: boolean
 }
 

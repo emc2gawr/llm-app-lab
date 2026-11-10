@@ -38,7 +38,7 @@ export function SearchSection({
   query: string
   onQueryChange: (next: string) => void
 }) {
-  const { setTokenSheetOpen } = useAppState()
+  const { setSettingsOpen } = useAppState()
   const { state, run, reset } = search
 
   const loading = state.phase === "loading"
@@ -105,7 +105,7 @@ export function SearchSection({
           <StateError
             error={state.error}
             onRetry={() => void run(query, params)}
-            onOpenToken={() => setTokenSheetOpen(true)}
+            onOpenToken={() => setSettingsOpen(true)}
           />
         ) : null}
 
