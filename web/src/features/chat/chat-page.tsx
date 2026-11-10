@@ -59,7 +59,7 @@ const EXAMPLES = [
 
 export function ChatPage() {
   const { setSettingsOpen } = useAppState()
-  const { state, turns, busy, sendStream, sendOnce, stop, clear } = useChat()
+  const { state, turns, busy, sendStream, sendOnce, stop, clear, rewindTo } = useChat()
   // 模型清单来自 /v1/models；拉不到不影响发消息（不选就走默认部署）。
   const catalog = useModelCatalog()
   const [prompt, setPrompt] = useState(DEFAULT_PROMPT)
@@ -128,8 +128,15 @@ export function ChatPage() {
                 key={turn.id}
                 turn={turn}
                 isLast={index === turns.length - 1}
-                onRetry={(text) => {
-                  void sendStream(text, selectedModel)
+                onRetry={() => {
+                  // 重试 = 撤回这一轮再重发一遍。先截断到那条提问之前：
+                  // 否则同一句话会在列表里出现两次，失败留下的空回复也会卡在中间。
+                  const previous = turns[index - 1]
+                  if (!previous || previous.role !== "user") {
+                    return
+                  }
+                  rewindTo(index - 1)
+                  void sendStream(previous.content, selectedModel)
                 }}
                 previousUser={
                   turns[index - 1]?.role === "user"
@@ -254,7 +261,7 @@ function TurnRow({
 }: {
   turn: ChatTurn
   isLast: boolean
-  onRetry: (text: string) => void
+  onRetry: () => void
   previousUser: string | null
 }) {
   if (turn.role === "user") {
@@ -294,7 +301,7 @@ function TurnRow({
             size="icon-xs"
             aria-label="重试"
             title="重试"
-            onClick={() => onRetry(previousUser)}
+            onClick={onRetry}
           >
             <RotateCcwIcon />
           </Button>
@@ -339,6 +346,11 @@ function CopyAction({ text }: { text: string }) {
 /** 一行小灰字：方式 / 耗时 / 输出量 / 用量 / 模型。 */
 function MetaLine({ meta }: { meta: TurnMeta }) {
   const parts: string[] = [meta.mode === "stream" ? "流式" : "非流式"]
+  if (meta.incomplete) {
+    // 半句话照常留在界面上（用户看得见断在哪），但要说明它没说完，
+    // 而且它不会进下一轮的上下文 —— 见 use-chat.ts 的 buildHistory()。
+    parts.push("已中断")
+  }
   parts.push(`总耗时 ${formatMs(meta.latencyMs)}`)
   if (meta.chars !== undefined) {
     parts.push(`输出 ${formatInt(meta.chars)} 字`)

@@ -8,6 +8,11 @@
  *
  * 两条路径写同一条消息列表，靠 `meta.mode` 区分来源，
  * 界面上能直接看出哪条是流式产物、哪条带了用量。
+ *
+ * **多轮上下文**：`/v1/chat/completions` 是 OpenAI 兼容的无状态接口 ——
+ * 服务端不记对话，历史必须由客户端每轮全量带上。所以这里用 `turnsRef`
+ * 作为权威消息源，发请求时把最近若干轮压成 `messages`。过滤规则见
+ * `buildHistory()`，那三条各自对着一个真实的坏情况。
  */
 
 import { useCallback, useEffect, useRef, useState } from "react"
@@ -21,6 +26,10 @@ import {
   type Usage,
 } from "@/lib/api"
 
+/** 上下文窗口：最近 20 轮。一问一答算一轮，所以是 40 条消息。 */
+export const MAX_HISTORY_ROUNDS = 20
+const MAX_HISTORY_MESSAGES = MAX_HISTORY_ROUNDS * 2
+
 /** 一条助手消息的调用元信息。两条路径都可能有 usage，流式拿不到时为空。 */
 export type TurnMeta = {
   mode: "stream" | "once"
@@ -31,6 +40,8 @@ export type TurnMeta = {
   usage?: Usage
   /** 输出字数：流式路径下唯一实时可得的体积指标，非流式也有。 */
   chars?: number
+  /** 这条回复没说完（用户中途停止，或请求失败时只到一半）。见 `ChatTurn.incomplete`。 */
+  incomplete?: boolean
 }
 
 export type ChatTurn = {
@@ -52,11 +63,46 @@ function nextId(): string {
   return `turn-${counter}`
 }
 
+/**
+ * 把界面上的消息列表压成请求里的 `messages`。
+ *
+ * 三条规则，每条都对着一个真实的坏情况：
+ *
+ * 1. **空正文不发**。后端 `ChatMessage.content` 是 `min_length=1`，发空串直接
+ *    422。流式首字未到达时的助手占位正好是空串。
+ * 2. **没说完的半句话不发**（`meta.incomplete`）。留着它，模型会以为那就是
+ *    它的完整回答，然后顺着半句话往下续写。
+ * 3. **只留最近 `MAX_HISTORY_MESSAGES` 条**。每轮重发全历史，`prompt_tokens`
+ *    会随对话线性增长；20 轮封顶足够接住「它」「上面那个」这类指代，又不至于
+ *    把一次普通对话顶到模型的上下文上限。
+ */
+function buildHistory(turns: ChatTurn[]): ChatMessage[] {
+  return turns
+    .filter((turn) => !turn.meta?.incomplete && turn.content.trim().length > 0)
+    .slice(-MAX_HISTORY_MESSAGES)
+    .map((turn) => ({ role: turn.role, content: turn.content }))
+}
+
 export function useChat() {
   const { reportHealth } = useAppState()
   const [state, setState] = useState<ChatState>({ phase: "idle" })
   const [turns, setTurns] = useState<ChatTurn[]>([])
   const controllerRef = useRef<AbortController | null>(null)
+  /**
+   * `turns` 的镜像，但**同步**更新。
+   *
+   * `sendStream` 必须在 append 之后立刻读到最新列表去拼历史，而 `useState`
+   * 的更新是异步的；有了这个 ref，`sendStream` 的依赖数组里也不必塞 `turns`
+   * —— 否则流式每一帧 `patch` 都会让两个 callback 重建一遍。
+   *
+   * 唯一写入口是 `commit()`，所以两个值不会分叉。
+   */
+  const turnsRef = useRef<ChatTurn[]>([])
+
+  const commit = useCallback((next: ChatTurn[]) => {
+    turnsRef.current = next
+    setTurns(next)
+  }, [])
 
   useEffect(() => {
     return () => {
@@ -64,22 +110,29 @@ export function useChat() {
     }
   }, [])
 
-  /** 用函数式更新，避免闭包里拿到旧数组。 */
-  const append = useCallback((turn: ChatTurn) => {
-    setTurns((previous) => [...previous, turn])
-  }, [])
+  /** 直接读 `turnsRef`，不走函数式更新：ref 是同步的，连发两次也不丢。 */
+  const append = useCallback(
+    (turn: ChatTurn) => {
+      commit([...turnsRef.current, turn])
+    },
+    [commit]
+  )
 
   /** 流式过程中不断改写最后一条助手消息的正文。 */
-  const patch = useCallback((id: string, next: Partial<ChatTurn>) => {
-    setTurns((previous) =>
-      previous.map((turn) => (turn.id === id ? { ...turn, ...next } : turn))
-    )
-  }, [])
+  const patch = useCallback(
+    (id: string, next: Partial<ChatTurn>) => {
+      commit(turnsRef.current.map((turn) => (turn.id === id ? { ...turn, ...next } : turn)))
+    },
+    [commit]
+  )
 
   /** 移除一条消息。中止时如果连首字都没收到，这个空轮次不该留在列表里。 */
-  const drop = useCallback((id: string) => {
-    setTurns((previous) => previous.filter((turn) => turn.id !== id))
-  }, [])
+  const drop = useCallback(
+    (id: string) => {
+      commit(turnsRef.current.filter((turn) => turn.id !== id))
+    },
+    [commit]
+  )
 
   const sendStream = useCallback(
     async (text: string, requestedModel?: string) => {
@@ -87,6 +140,9 @@ export function useChat() {
       if (!prompt) {
         return
       }
+
+      // 先定格「这一轮之前」的对话，再往列表里追加本轮的两条。
+      const history = buildHistory(turnsRef.current)
 
       controllerRef.current?.abort()
       const controller = new AbortController()
@@ -105,7 +161,7 @@ export function useChat() {
 
       try {
         await streamChat({
-          messages: [{ role: "user", content: prompt }],
+          messages: [...history, { role: "user", content: prompt }],
           // 空字符串 = 不指定，走默认部署。后端把 undefined / 空串都当"没传"。
           model: requestedModel || null,
           signal: controller.signal,
@@ -147,6 +203,7 @@ export function useChat() {
             drop(assistantId)
           } else {
             // 已经收到部分文本：保留下来并标记来源，不当作失败。
+            // 但它没说完，标成 incomplete 就别让它进下一轮的上下文。
             patch(assistantId, {
               meta: {
                 mode: "stream",
@@ -155,6 +212,7 @@ export function useChat() {
                 chars: accumulated.length,
                 model,
                 usage,
+                incomplete: true,
               },
             })
           }
@@ -175,6 +233,7 @@ export function useChat() {
               chars: accumulated.length,
               model,
               usage,
+              incomplete: true,
             },
           })
         }
@@ -194,6 +253,8 @@ export function useChat() {
         return
       }
 
+      const history = buildHistory(turnsRef.current)
+
       controllerRef.current?.abort()
       const controller = new AbortController()
       controllerRef.current = controller
@@ -205,7 +266,7 @@ export function useChat() {
       try {
         const body = await chatCompletion(
           {
-            messages: [{ role: "user", content: prompt }],
+            messages: [...history, { role: "user", content: prompt }],
             model: requestedModel || null,
             stream: false,
           } as ChatRequestPayload,
@@ -248,9 +309,29 @@ export function useChat() {
 
   const clear = useCallback(() => {
     controllerRef.current?.abort()
-    setTurns([])
+    commit([])
     setState({ phase: "idle" })
-  }, [])
+  }, [commit])
+
+  /**
+   * 只保留前 `count` 条消息，后面的丢掉。
+   *
+   * 唯一用途是**重试**：重试要把那条用户消息重新发一次，如果只是再 append
+   * 一遍，列表里就出现两条一模一样的提问；而且上一条失败的助手回复会留在
+   * 中间，下一轮拼历史时模型会看见一个空回复。截断到那条消息之前，
+   * 「重试」才真的等价于「把这次问答撤回重做一遍」。
+   *
+   * `turnsRef` 是同步更新的，所以紧跟其后的 `sendStream` 读到的是截断后的列表。
+   */
+  const rewindTo = useCallback(
+    (count: number) => {
+      controllerRef.current?.abort()
+      const next = turnsRef.current.slice(0, Math.max(0, count))
+      commit(next)
+      setState({ phase: "idle" })
+    },
+    [commit]
+  )
 
   return {
     state,
@@ -261,6 +342,7 @@ export function useChat() {
     sendOnce,
     stop,
     clear,
+    rewindTo,
   }
 }
 
