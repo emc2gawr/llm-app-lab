@@ -173,6 +173,16 @@ function describeError(error: ApiError): {
         canRetry: true,
         needsToken: false,
       }
+    case "unknown_model":
+      // 重试无用：模型名指向的 provider 已经没了（设置页删掉了，或上游下架）。
+      // 必须告诉用户「去换模型」，而不是「稍后重试」——后者会让他一直重试。
+      return {
+        icon: <CircleAlertIcon />,
+        title: "所选模型不可用",
+        hint: "这个模型所属的提供商可能已被删除，请在输入框下方换一个模型。",
+        canRetry: false,
+        needsToken: false,
+      }
     default:
       return {
         icon: <CircleAlertIcon />,

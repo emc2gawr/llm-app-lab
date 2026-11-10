@@ -25,7 +25,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
   //   就是多余的 —— 首帧的 UI 与"刚进入 loading"完全一样。）
   const [health, setHealth] = useState<HealthState>({ phase: "loading" })
   const [token, setToken] = useState<string>(() => getApiToken())
-  const [tokenSheetOpen, setTokenSheetOpen] = useState(false)
+  const [settingsOpen, setSettingsOpen] = useState(false)
   // 递增的 nonce 让 refreshHealth 能强制重跑 effect，而不用把 fetch 逻辑
   // 复制一份到回调里（那份副本迟早会和 effect 里的版本不一致）。
   const [probeNonce, setProbeNonce] = useState(0)
@@ -111,10 +111,10 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
       reportHealth,
       token,
       saveToken,
-      tokenSheetOpen,
-      setTokenSheetOpen,
+      settingsOpen,
+      setSettingsOpen,
     }),
-    [health, refreshHealth, reportHealth, token, saveToken, tokenSheetOpen]
+    [health, refreshHealth, reportHealth, token, saveToken, settingsOpen]
   )
 
   return (

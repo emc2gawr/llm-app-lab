@@ -37,7 +37,7 @@ import { describeHealth, useAppState } from "@/lib/app-state"
 
 export function NavUser() {
   const { isMobile } = useSidebar()
-  const { health, refreshHealth, setTokenSheetOpen, token } = useAppState()
+  const { health, refreshHealth, setSettingsOpen, token } = useAppState()
   const status = describeHealth(health)
 
   const StatusIcon =
@@ -93,11 +93,11 @@ export function NavUser() {
             <DropdownMenuSeparator />
             <DropdownMenuItem
               onSelect={() => {
-                setTokenSheetOpen(true)
+                setSettingsOpen(true)
               }}
             >
               <KeyRoundIcon />
-              {token ? "修改令牌" : "填写令牌"}
+              {token ? "打开设置" : "填写令牌"}
             </DropdownMenuItem>
             <DropdownMenuItem
               disabled={health.phase === "loading"}

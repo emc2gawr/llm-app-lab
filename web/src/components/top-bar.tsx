@@ -27,7 +27,7 @@ type TopBarProps = {
 }
 
 export function TopBar({ tab }: TopBarProps) {
-  const { health, refreshHealth, setTokenSheetOpen, token } = useAppState()
+  const { health, refreshHealth, setSettingsOpen, token } = useAppState()
   const status = describeHealth(health)
   const Icon = tab.icon
 
@@ -88,7 +88,7 @@ export function TopBar({ tab }: TopBarProps) {
           variant={token ? "ghost" : "outline"}
           size="sm"
           onClick={() => {
-            setTokenSheetOpen(true)
+            setSettingsOpen(true)
           }}
           aria-label="访问令牌"
           title="访问令牌"

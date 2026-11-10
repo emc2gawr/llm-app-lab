@@ -27,6 +27,7 @@ export type ErrorCode =
   | "invalid_request"
   | "unauthorized"
   | "config_error"
+  | "unknown_model"
   | "provider_error"
   | "provider_server_error"
   | "provider_connection"
@@ -45,6 +46,9 @@ export type ErrorCode =
   | "rerank_error"
   | "rerank_not_configured"
   | "index_params_mismatch"
+  | "invalid_provider"
+  | "provider_conflict"
+  | "provider_not_found"
   | "app_error"
   | "internal_error"
 
@@ -395,6 +399,33 @@ export function hasApiToken(): boolean {
   return getApiToken().length > 0
 }
 
+const MODEL_STORAGE_KEY = "lab.selectedModel"
+
+/**
+ * 上次选的模型。存本地而不是服务端：这是「这台机器上我习惯用哪个」的偏好，
+ * 不是需要跨设备同步的配置，也不该进 usage 账本。
+ */
+export function getStoredModel(): string {
+  try {
+    return window.localStorage.getItem(MODEL_STORAGE_KEY) ?? ""
+  } catch {
+    return ""
+  }
+}
+
+export function setStoredModel(model: string): void {
+  try {
+    const trimmed = model.trim()
+    if (trimmed) {
+      window.localStorage.setItem(MODEL_STORAGE_KEY, trimmed)
+    } else {
+      window.localStorage.removeItem(MODEL_STORAGE_KEY)
+    }
+  } catch {
+    // 同 token：写不进去就只当本次会话没选模型。
+  }
+}
+
 function authHeaders(): Record<string, string> {
   const token = getApiToken()
   // 没配就不发这个头：让后端正常回 401，UI 才知道"该去设置"。
@@ -406,7 +437,7 @@ function authHeaders(): Record<string, string> {
 // ---------------------------------------------------------------------------
 
 type RequestOptions = {
-  method?: "GET" | "POST"
+  method?: "GET" | "POST" | "PATCH" | "DELETE"
   query?: Record<string, string | number | boolean | null | undefined>
   body?: unknown
   signal?: AbortSignal
@@ -509,6 +540,125 @@ export function fetchResilience(
   signal?: AbortSignal
 ): Promise<ResilienceSnapshot> {
   return request<ResilienceSnapshot>("/admin/resilience", { signal })
+}
+
+// ---------------------------------------------------------------------------
+// 模型目录与自定义 provider
+// ---------------------------------------------------------------------------
+
+export type ModelEntry = {
+  id: string
+  object: string
+  owned_by: string
+  /** 价格表里认不认识这个模型。不认识时成本是 0，界面要显示「未计价」。 */
+  priced: boolean
+}
+
+export type ModelListResponse = {
+  object: string
+  data: ModelEntry[]
+}
+
+/**
+ * provider 的公开形态：**没有 api_key**。
+ *
+ * `has_key` 表示填过密钥，`key_hint` 只给末四位（`sk-…a1b2`）。
+ * 这两个字段是「只写不读」的唯一出口：界面能显示「配过了」和「大概是哪一把」，
+ * 但永远拿不回明文。
+ */
+export type ProviderPublic = {
+  id: string
+  label: string
+  base_url: string
+  protocol: string
+  has_key: boolean
+  key_hint: string
+  models: string[]
+  created_at: number
+}
+
+export type ProviderListResponse = {
+  providers: ProviderPublic[]
+  /** 内置 provider 名，自定义不能用（否则会劫持 .env 的密钥）。 */
+  reserved_ids: string[]
+  protocols: string[]
+  max_models: number
+}
+
+export type ProviderInput = {
+  id: string
+  label: string
+  base_url: string
+  protocol: string
+  api_key: string
+  models: string[]
+}
+
+/** PATCH 的语义：字段为 undefined 表示不改；api_key 留空也等于不改。 */
+export type ProviderPatchInput = Partial<Omit<ProviderInput, "id">>
+
+export type DiscoverModelsResponse = {
+  models: string[]
+  /** 非空表示没问到（地址错 / 密钥错 / 上游不是 OpenAI 兼容）。 */
+  error: string | null
+}
+
+/** 内置（`.env` 指定的那个）+ 全部自定义 provider 的模型，给选择器用。 */
+export function fetchModels(signal?: AbortSignal): Promise<ModelListResponse> {
+  return request<ModelListResponse>("/v1/models", { signal })
+}
+
+export function fetchProviders(
+  signal?: AbortSignal
+): Promise<ProviderListResponse> {
+  return request<ProviderListResponse>("/admin/providers", { signal })
+}
+
+export function createProvider(
+  input: ProviderInput,
+  signal?: AbortSignal
+): Promise<{ provider: ProviderPublic }> {
+  return request<{ provider: ProviderPublic }>("/admin/providers", {
+    method: "POST",
+    body: input,
+    signal,
+  })
+}
+
+export function updateProvider(
+  providerId: string,
+  patch: ProviderPatchInput,
+  signal?: AbortSignal
+): Promise<{ provider: ProviderPublic }> {
+  return request<{ provider: ProviderPublic }>(
+    `/admin/providers/${encodeURIComponent(providerId)}`,
+    { method: "PATCH", body: patch, signal }
+  )
+}
+
+export function deleteProvider(
+  providerId: string,
+  signal?: AbortSignal
+): Promise<{ deleted: string }> {
+  return request<{ deleted: string }>(
+    `/admin/providers/${encodeURIComponent(providerId)}`,
+    { method: "DELETE", signal }
+  )
+}
+
+/**
+ * 让后端拿已保存的密钥去问一次上游 `GET {base_url}/models`。
+ *
+ * 是 POST 不是 GET：它对外部世界有副作用（消耗一次上游配额），响应也不该被缓存。
+ */
+export function discoverProviderModels(
+  providerId: string,
+  signal?: AbortSignal
+): Promise<DiscoverModelsResponse> {
+  return request<DiscoverModelsResponse>(
+    `/admin/providers/${encodeURIComponent(providerId)}/models:discover`,
+    { method: "POST", signal }
+  )
 }
 
 type ChatRequest = {

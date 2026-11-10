@@ -26,7 +26,7 @@ import { useCallback, useState } from "react"
 
 import { AppSidebar } from "@/components/app-sidebar"
 import { AppStateProvider } from "@/components/app-state-provider"
-import { TokenSheet } from "@/components/token-sheet"
+import { SettingsSheet } from "@/features/settings/settings-sheet"
 import { TopBar } from "@/components/top-bar"
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar"
 import { TooltipProvider } from "@/components/ui/tooltip"
@@ -123,7 +123,7 @@ export default function App() {
               </RagWorkspaceProvider>
             </div>
           </SidebarInset>
-          <TokenSheet />
+          <SettingsSheet />
         </SidebarProvider>
       </TooltipProvider>
     </AppStateProvider>

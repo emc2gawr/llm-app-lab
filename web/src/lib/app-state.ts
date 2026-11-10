@@ -36,8 +36,9 @@ export type AppStateValue = {
   token: string
   /** 保存并立即生效；传空串等于清除。 */
   saveToken: (next: string) => void
-  tokenSheetOpen: boolean
-  setTokenSheetOpen: (open: boolean) => void
+  /** 设置抽屉是否打开。里面有两页：访问令牌、模型提供商。 */
+  settingsOpen: boolean
+  setSettingsOpen: (open: boolean) => void
 }
 
 export const AppStateContext = createContext<AppStateValue | null>(null)
