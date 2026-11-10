@@ -1,0 +1,387 @@
+"""W6.5 二期：`/admin/providers` 与 `/v1/models` 的 HTTP 契约。
+
+这份文件的立场是「用户会在界面上做什么」，每一条都对应一个真实误操作或事故：
+
+- 新建时密钥填了，`GET` 回来**不能有明文** —— 这是「只写不读」的验收点；
+- 编辑时密钥留空**不能把原密钥冲掉** —— 这是最容易写错的一条（PATCH 语义）；
+- 重名必须 409 而不是静默覆盖 —— `store.upsert` 遇同 id 是整体替换，
+  放过去就会把另一个 provider 的密钥覆盖掉；
+- 写完必须让 `get_client` 缓存失效 —— 否则「界面里新建了 provider，
+  聊天还说未知模型」，只能重启进程；
+- `models:discover` 失败要返回结构化 `error`，不是 500 —— 密钥填错是用户输入问题。
+
+隔离：`store.providers_path` 被换到 `tmp_path`，所以不会碰仓库里的 `data/`。
+`require_token` 在 `API_TOKEN` 未配置时直接放行（conftest 里也没配），
+所以这里不需要带 token；鉴权本身由 `tests/api/test_api_auth.py` 负责。
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+import respx
+from fastapi.testclient import TestClient
+
+from lab.api.deps import get_client
+from lab.api.main import create_app
+from lab.providers import store
+
+_BASE_PAYLOAD: dict[str, Any] = {
+    "id": "acme",
+    "label": "Acme 网关",
+    "base_url": "https://gateway.example/v1",
+    "protocol": "openai-chat",
+    "api_key": "sk-acme-1234567890",
+    "models": ["gpt-4o-mini"],
+}
+
+
+@pytest.fixture
+def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
+    target = tmp_path / "data" / "providers.json"
+    monkeypatch.setattr(store, "providers_path", lambda: target)
+    # 每个用例前后都清一次：`get_client` 是进程级 lru_cache，
+    # 不清会让「写操作后缓存失效」这条断言失去意义（它本来就已失效）。
+    get_client.cache_clear()
+    yield TestClient(create_app())
+    get_client.cache_clear()
+
+
+def _create(client: TestClient, **overrides: Any) -> dict[str, Any]:
+    payload = dict(_BASE_PAYLOAD)
+    payload.update(overrides)
+    response = client.post("/admin/providers", json=payload)
+    assert response.status_code == 201, response.text
+    created: dict[str, Any] = response.json()["provider"]
+    return created
+
+
+# --------------------------------------------------------------------------
+# 列表 / 新建
+# --------------------------------------------------------------------------
+
+
+def test_list_is_empty_initially(client: TestClient) -> None:
+    body = client.get("/admin/providers").json()
+
+    assert body["providers"] == []
+    # 前端拿这三个字段就地校验，不用把规则复制一份到 TS 里
+    assert body["reserved_ids"] == ["deepseek", "mock", "openai"]
+    assert body["protocols"] == ["openai-chat"]
+    assert body["max_models"] == store.MAX_MODELS
+
+
+def test_create_then_list_hides_the_key(client: TestClient) -> None:
+    created = _create(client)
+
+    listed = client.get("/admin/providers").json()["providers"]
+
+    assert [p["id"] for p in listed] == ["acme"]
+    for provider in (created, listed[0]):
+        assert "api_key" not in provider
+        assert provider["has_key"] is True
+        assert provider["key_hint"] == "sk-…7890"
+        assert "1234567890" not in json.dumps(provider)
+
+
+def test_create_persists_to_the_json_file(client: TestClient) -> None:
+    _create(client)
+
+    raw = json.loads(store.providers_path().read_text(encoding="utf-8"))
+
+    assert raw["version"] == 1
+    assert raw["providers"][0]["id"] == "acme"
+    # 落盘那一份**必须**有密钥，否则重启后就用不了了
+    assert raw["providers"][0]["api_key"] == "sk-acme-1234567890"
+
+
+def test_create_duplicate_is_409(client: TestClient) -> None:
+    _create(client)
+
+    response = client.post("/admin/providers", json=_BASE_PAYLOAD)
+
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "provider_conflict"
+
+
+def test_create_with_reserved_id_is_422(client: TestClient) -> None:
+    """占用 deepseek = 把 .env 的真实密钥发给陌生地址。必须在写入口就拒。"""
+    response = client.post("/admin/providers", json={**_BASE_PAYLOAD, "id": "deepseek"})
+
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "invalid_provider"
+    assert store.load_all() == []
+
+
+def test_create_with_bad_url_is_422(client: TestClient) -> None:
+    response = client.post(
+        "/admin/providers", json={**_BASE_PAYLOAD, "base_url": "gateway.example/v1"}
+    )
+
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "invalid_provider"
+
+
+def test_create_bad_id_is_422_before_conflict_check(client: TestClient) -> None:
+    """id 格式错时报「格式不对」比报「已存在」有用。"""
+    _create(client)
+
+    response = client.post("/admin/providers", json={**_BASE_PAYLOAD, "id": "Bad Id"})
+
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "invalid_provider"
+
+
+# --------------------------------------------------------------------------
+# PATCH：留空 = 不改（只写不读的唯一可行解）
+# --------------------------------------------------------------------------
+
+
+def test_patch_label_keeps_existing_key(client: TestClient) -> None:
+    _create(client)
+
+    response = client.patch("/admin/providers/acme", json={"label": "改了名字"})
+
+    assert response.status_code == 200
+    assert response.json()["provider"]["label"] == "改了名字"
+    # 关键断言：没有 api_key 字段传进来，原密钥必须还在
+    assert store.get_one("acme") is not None
+    assert store.get_one("acme").api_key == "sk-acme-1234567890"  # type: ignore[union-attr]
+
+
+def test_patch_empty_string_key_also_keeps_it(client: TestClient) -> None:
+    """界面把「没填」提交成空串是常态，不能因此把密钥清掉。"""
+    _create(client)
+
+    response = client.patch("/admin/providers/acme", json={"api_key": ""})
+
+    assert response.status_code == 200
+    assert store.get_one("acme").api_key == "sk-acme-1234567890"  # type: ignore[union-attr]
+
+
+def test_patch_new_key_replaces_it(client: TestClient) -> None:
+    _create(client)
+
+    response = client.patch("/admin/providers/acme", json={"api_key": "sk-new-99998888"})
+
+    assert response.status_code == 200
+    assert response.json()["provider"]["key_hint"] == "sk-…8888"
+    assert store.get_one("acme").api_key == "sk-new-99998888"  # type: ignore[union-attr]
+
+
+def test_patch_keeps_created_at(client: TestClient) -> None:
+    created = _create(client)
+
+    updated = client.patch("/admin/providers/acme", json={"label": "x"}).json()["provider"]
+
+    assert updated["created_at"] == created["created_at"]
+
+
+def test_patch_missing_provider_is_404(client: TestClient) -> None:
+    response = client.patch("/admin/providers/nope", json={"label": "x"})
+
+    assert response.status_code == 404
+    assert response.json()["error"]["code"] == "provider_not_found"
+
+
+def test_patch_invalid_url_is_422_and_leaves_file_untouched(client: TestClient) -> None:
+    _create(client)
+    before = store.providers_path().read_text(encoding="utf-8")
+
+    response = client.patch("/admin/providers/acme", json={"base_url": "nope"})
+
+    assert response.status_code == 422
+    assert store.providers_path().read_text(encoding="utf-8") == before
+
+
+# --------------------------------------------------------------------------
+# DELETE
+# --------------------------------------------------------------------------
+
+
+def test_delete_removes_provider(client: TestClient) -> None:
+    _create(client)
+
+    response = client.delete("/admin/providers/acme")
+
+    assert response.status_code == 200
+    assert response.json() == {"deleted": "acme"}
+    assert store.load_all() == []
+
+
+def test_delete_missing_is_404(client: TestClient) -> None:
+    response = client.delete("/admin/providers/nope")
+
+    assert response.status_code == 404
+    assert response.json()["error"]["code"] == "provider_not_found"
+
+
+# --------------------------------------------------------------------------
+# 缓存失效：不失效的表现是「界面新建了 provider，聊天还说未知模型」
+# --------------------------------------------------------------------------
+
+
+def test_create_invalidates_client_cache(client: TestClient) -> None:
+    first = get_client()
+    _create(client)
+
+    assert get_client() is not first
+
+
+def test_patch_invalidates_client_cache(client: TestClient) -> None:
+    _create(client)
+    before = get_client()
+
+    client.patch("/admin/providers/acme", json={"models": ["gpt-4o"]})
+
+    assert get_client() is not before
+
+
+def test_delete_invalidates_client_cache(client: TestClient) -> None:
+    _create(client)
+    before = get_client()
+
+    client.delete("/admin/providers/acme")
+
+    assert get_client() is not before
+
+
+# --------------------------------------------------------------------------
+# /v1/models：对话页选择器的数据源
+# --------------------------------------------------------------------------
+
+
+def test_models_lists_env_model_with_prefix(client: TestClient) -> None:
+    entries = client.get("/v1/models").json()["data"]
+
+    # conftest 没配 LLM_MODEL，默认 deepseek-flash → 补 deepseek/ 前缀
+    assert entries[0] == {
+        "id": "deepseek/deepseek-flash",
+        "object": "model",
+        "owned_by": "env",
+        "priced": True,
+    }
+
+
+def test_models_includes_custom_models_after_env(client: TestClient) -> None:
+    _create(client, models=["gpt-4o-mini", "gpt-4o"])
+
+    ids = [entry["id"] for entry in client.get("/v1/models").json()["data"]]
+
+    assert ids == ["deepseek/deepseek-flash", "acme/gpt-4o-mini", "acme/gpt-4o"]
+
+
+def test_models_marks_unpriced_models(client: TestClient) -> None:
+    """自定义模型天然不在价格表里，UI 要显示「未知」而不是 $0.000000。"""
+    _create(client)
+
+    entry = client.get("/v1/models").json()["data"][1]
+
+    assert entry["priced"] is False
+
+
+# --------------------------------------------------------------------------
+# models:discover：代理上游，失败返回结构化 error 而不是 500
+# --------------------------------------------------------------------------
+
+
+@respx.mock
+def test_discover_returns_upstream_models(client: TestClient) -> None:
+    _create(client)
+    route = respx.get("https://gateway.example/v1/models").mock(
+        return_value=httpx.Response(
+            200,
+            json={"data": [{"id": "gpt-4o-mini"}, {"id": "gpt-4o"}, {"id": "o3"}]},
+        )
+    )
+
+    response = client.post("/admin/providers/acme/models:discover")
+
+    assert response.status_code == 200
+    assert response.json() == {"models": ["gpt-4o-mini", "gpt-4o", "o3"], "error": None}
+    # 必须真的带上了密钥去问；否则自建中转站全部 401
+    assert route.calls[0].request.headers["Authorization"] == "Bearer sk-acme-1234567890"
+
+
+@respx.mock
+def test_discover_sends_placeholder_when_no_key(client: TestClient) -> None:
+    """LM Studio / vLLM 不校验密钥，但不少网关是「必须有这个头、内容不看」。"""
+    _create(client, id="local", api_key="", models=[])
+    route = respx.get("https://gateway.example/v1/models").mock(
+        return_value=httpx.Response(200, json={"data": [{"id": "qwen"}]})
+    )
+
+    client.post("/admin/providers/local/models:discover")
+
+    assert route.calls[0].request.headers["Authorization"] == "Bearer not-required"
+
+
+@respx.mock
+def test_discover_upstream_error_returns_error_field(client: TestClient) -> None:
+    _create(client)
+    respx.get("https://gateway.example/v1/models").mock(return_value=httpx.Response(500))
+
+    body = client.post("/admin/providers/acme/models:discover").json()
+
+    assert body["models"] == []
+    assert body["error"] == "上游返回 500"
+
+
+@respx.mock
+def test_discover_connection_error_is_reported_not_raised(client: TestClient) -> None:
+    _create(client)
+    respx.get("https://gateway.example/v1/models").mock(side_effect=httpx.ConnectError("nope"))
+
+    body = client.post("/admin/providers/acme/models:discover").json()
+
+    assert body["models"] == []
+    assert body["error"] is not None
+    assert "连不上该地址" in body["error"]
+
+
+@respx.mock
+def test_discover_non_json_is_reported(client: TestClient) -> None:
+    _create(client)
+    respx.get("https://gateway.example/v1/models").mock(
+        return_value=httpx.Response(200, text="<html>502 Bad Gateway</html>")
+    )
+
+    body = client.post("/admin/providers/acme/models:discover").json()
+
+    assert body["error"] == "上游返回的不是 JSON"
+
+
+@respx.mock
+def test_discover_missing_data_array_is_reported(client: TestClient) -> None:
+    _create(client)
+    respx.get("https://gateway.example/v1/models").mock(
+        return_value=httpx.Response(200, json={"object": "list"})
+    )
+
+    body = client.post("/admin/providers/acme/models:discover").json()
+
+    assert body["error"] == "上游 /models 响应里没有 data 数组"
+
+
+@respx.mock
+def test_discover_truncates_to_max_models(client: TestClient) -> None:
+    """防手滑：上游有几千个模型时不能把整份塞进前端。"""
+    _create(client)
+    huge = {"data": [{"id": f"m{i}"} for i in range(store.MAX_MODELS + 50)]}
+    respx.get("https://gateway.example/v1/models").mock(return_value=httpx.Response(200, json=huge))
+
+    body = client.post("/admin/providers/acme/models:discover").json()
+
+    assert len(body["models"]) == store.MAX_MODELS
+
+
+def test_discover_missing_provider_is_404(client: TestClient) -> None:
+    response = client.post("/admin/providers/nope/models:discover")
+
+    assert response.status_code == 404
+    assert response.json()["error"]["code"] == "provider_not_found"

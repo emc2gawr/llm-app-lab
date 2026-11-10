@@ -26,6 +26,7 @@ class _FakeClient:
         self._response = response
         self._error = error
         self.last_messages: list[dict[str, str]] | None = None
+        self.last_model: str | None = None
 
     def complete(
         self,
@@ -33,9 +34,11 @@ class _FakeClient:
         *,
         temperature: float = 0.7,
         max_tokens: int | None = None,
+        model: str | None = None,
     ) -> LLMResponse:
         assert isinstance(prompt, list)
         self.last_messages = prompt
+        self.last_model = model
         if self._error is not None:
             raise self._error
         assert self._response is not None

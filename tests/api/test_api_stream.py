@@ -39,6 +39,7 @@ class _FakeStreamClient:
         self._error_after = error_after
         self.usage = usage
         self.last_messages: list[dict[str, str]] | None = None
+        self.last_model: str | None = None
 
     def stream(
         self,
@@ -47,9 +48,11 @@ class _FakeStreamClient:
         temperature: float = 0.7,
         max_tokens: int | None = None,
         on_usage: UsageCallback | None = None,
+        model: str | None = None,
     ) -> Iterator[str]:
         assert isinstance(prompt, list)
         self.last_messages = prompt
+        self.last_model = model
         if self._error is not None:
             raise self._error
         for index, chunk in enumerate(self._chunks):

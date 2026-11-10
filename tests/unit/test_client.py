@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from typing import Any
 
 import pytest
@@ -9,7 +10,7 @@ import pytest
 from lab.core.client import LLMClient
 from lab.core.config import Settings
 from lab.core.cost import Usage
-from lab.core.errors import ProviderTimeoutError
+from lab.core.errors import ProviderTimeoutError, UnknownModelError
 from lab.core.retry import RetryPolicy
 from lab.core.router import CooldownRegistry, Deployment
 from lab.providers.base import BaseProvider, LLMRequest, LLMResponse
@@ -113,3 +114,129 @@ def test_summary() -> None:
 def test_empty_deployments_rejected() -> None:
     with pytest.raises(ValueError, match="deployments"):
         LLMClient([], settings=_settings())
+
+
+def test_complete_with_bare_model_name_falls_back_to_default() -> None:
+    """裸模型名（不含 `/`）没有 provider 语义，挑不到就退回默认部署。
+
+    这是 `_ordered()` 里「偏好不是硬约束」保留的部分：OpenAI 风格的裸名
+    （`gpt-4o-mini`）永远匹配不上 `provider/model` 形式的 deployment 名，
+    这时退回默认部署才是兼容行为。**带 `/` 的不适用这条**，见下面那条用例。
+    """
+    provider = _StubProvider("p")
+    client = LLMClient([Deployment(provider, MODEL)], settings=_settings())
+
+    client.complete("hi", model="gpt-4o-mini")
+
+    assert provider.last_request is not None
+    # provider 收到的是 deployment 上的模型，不是请求里那个
+    assert provider.last_request.model == MODEL
+
+
+def test_complete_rejects_unknown_provider_prefix() -> None:
+    """带 `/` 的模型名点了不存在的 provider —— 必须报错，不能静默换厂商。
+
+    真实场景：前端 localStorage 里存着已被删除的 `acme/gpt-4o-mini`。
+    如果这里退回默认部署，用户以为在跟自己的网关对话，实际拿到的是默认厂商
+    的回复，成本也记在默认 key 上 —— 没有任何报错或日志能看出发生过什么。
+    """
+    provider = _StubProvider("p")
+    client = LLMClient([Deployment(provider, MODEL)], settings=_settings())
+
+    with pytest.raises(UnknownModelError) as excinfo:
+        client.complete("hi", model="acme/gpt-4o-mini")
+
+    assert "acme/gpt-4o-mini" in str(excinfo.value)
+    assert MODEL in (excinfo.value.detail or "")
+    # 一个字节都没发给 provider —— 这是「不静默转发」的直接证据
+    assert provider.calls == 0
+    assert provider.last_request is None
+
+
+def test_stream_rejects_unknown_provider_prefix() -> None:
+    """流式同样要拦；漏了的话只有流式路径会静默换厂商，最难发现。"""
+    provider = _StreamStub("p")
+    client = LLMClient([Deployment(provider, MODEL)], settings=_settings())
+
+    with pytest.raises(UnknownModelError):
+        list(client.stream("hi", model="gone/gpt-4o-mini"))
+
+    assert provider.calls == 0
+
+
+def test_complete_accepts_known_provider_prefix() -> None:
+    """反向用例：真存在的具名 provider 不该被这条校验误伤。"""
+    default_p = _StubProvider("p", content="默认的")
+    named_p = _StubProvider("q", content="点名的")
+    client = LLMClient(
+        [Deployment(default_p, MODEL), Deployment(named_p, "acme/gpt-4o-mini")],
+        settings=_settings(),
+        policy=RetryPolicy(max_attempts=1, jitter=False),
+        cooldown=CooldownRegistry(fail_threshold=10),
+    )
+
+    response = client.complete("hi", model="acme/gpt-4o-mini")
+
+    assert response.content == "点名的"
+    assert named_p.calls == 1
+    assert default_p.calls == 0
+
+
+def test_complete_without_model_uses_default() -> None:
+    provider = _StubProvider("p")
+    client = LLMClient([Deployment(provider, MODEL)], settings=_settings())
+
+    client.complete("hi")
+
+    assert provider.last_request is not None
+    assert provider.last_request.model == MODEL
+
+
+def test_complete_prefers_requested_model_in_chain() -> None:
+    """点名另一个 deployment 时，它应该先被尝试（而不是永远用第一个）。"""
+    default_p = _StubProvider("default", content="默认")
+    target_p = _StubProvider("target", content="点名")
+    client = LLMClient(
+        [Deployment(default_p, MODEL), Deployment(target_p, "acme/gpt-4o-mini")],
+        settings=_settings(),
+        policy=RetryPolicy(max_attempts=1, jitter=False),
+        cooldown=CooldownRegistry(fail_threshold=10),
+    )
+
+    response = client.complete("hi", model="acme/gpt-4o-mini")
+
+    assert response.content == "点名"
+    assert target_p.calls == 1
+    assert default_p.calls == 0
+
+
+def test_stream_prefers_requested_model() -> None:
+    """流式路径也要走同一套排序；漏了的话对话页选模型只对流式无效，最难发现。"""
+    default_p = _StubProvider("default")
+    target_p = _StreamStub("target")
+    client = LLMClient(
+        [Deployment(default_p, MODEL), Deployment(target_p, "acme/gpt-4o-mini")],
+        settings=_settings(),
+        policy=RetryPolicy(max_attempts=1, jitter=False),
+        cooldown=CooldownRegistry(fail_threshold=10),
+    )
+
+    assert list(client.stream("hi", model="acme/gpt-4o-mini")) == ["ok"]
+
+    assert target_p.last_request is not None
+    assert target_p.last_request.model == "acme/gpt-4o-mini"
+    assert default_p.calls == 0
+
+
+class _StreamStub(_StubProvider):
+    """只补 `complete_stream` 需要的那部分；`BaseProvider` 的模板方法负责其余。"""
+
+    def complete_stream(
+        self,
+        req: LLMRequest,
+        *,
+        on_usage: object = None,
+    ) -> Iterator[str]:
+        self.calls += 1
+        self.last_request = req
+        yield "ok"
