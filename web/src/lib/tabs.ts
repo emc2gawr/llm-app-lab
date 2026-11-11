@@ -13,17 +13,24 @@
  * 各自只有一个主体，不用在一屏里滚过前面两个区块才看到自己要的东西；
  * 参数栏与检索结果靠 `RagWorkspaceProvider` 共享，切过去不会丢。
  * 「运行状态」保留：计费 / token / 熔断这些运营数据是日常要看的东西。
+ *
+ * 2026-11-12 新增「知识库」：上传从检索页整块搬过来。原来检索页是
+ * 「上传 → 检索」，语料管理只有"往上传"，没有任何"看看库里有什么、
+ * 删掉传错的"的入口 —— 传错一份文件只能去数据库里删。独立成页之后：
+ * 上传、列表、删除在一处；检索页回到纯检索（顶部留一行"当前 N 份文档 +
+ * 去知识库管理"）。放在「检索」之前，因为它是检索的前置条件。
  */
 
 import {
   ActivityIcon,
+  DatabaseIcon,
   MessageSquareIcon,
   MessageSquareQuoteIcon,
   SearchIcon,
   type LucideIcon,
 } from "lucide-react"
 
-export type TabId = "chat" | "search" | "ask" | "ops"
+export type TabId = "chat" | "knowledge" | "search" | "ask" | "ops"
 
 export type TabDef = {
   id: TabId
@@ -47,6 +54,13 @@ export const TABS: TabDef[] = [
     title: "对话",
     description: "与模型对话",
     icon: MessageSquareIcon,
+    group: "ask",
+  },
+  {
+    id: "knowledge",
+    title: "知识库",
+    description: "管理已入库的文档",
+    icon: DatabaseIcon,
     group: "ask",
   },
   {

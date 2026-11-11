@@ -40,11 +40,13 @@ import { OpsPage } from "@/features/ops/ops-page"
 import { AskPage } from "@/features/rag/ask-page"
 import { RagWorkspaceProvider } from "@/features/rag/rag-workspace-provider"
 import { RagPage } from "@/features/rag/rag-page"
+import { KnowledgePage } from "@/features/knowledge/knowledge-page"
 import { DEFAULT_TAB, getTab, TABS, type TabId } from "@/lib/tabs"
 
 /** tab → 页面组件。用 Record 而不是 if 链，少一处会漏掉的分支。 */
 const PAGES: Record<TabId, () => React.ReactElement> = {
   chat: ChatPage,
+  knowledge: KnowledgePage,
   search: RagPage,
   ask: AskPage,
   ops: OpsPage,
@@ -56,7 +58,12 @@ const PAGES: Record<TabId, () => React.ReactElement> = {
  * 对话 / 检索 / 问答三页都是"用户刚刚产出的东西"：消息、命中列表、答案。
  * 切走再回来必须还在，否则等于把用户干过的活抹掉。
  *
- * 运行状态不在其中，反而**不该**保活：它可以在被隐藏的容器里渲染图表时
+ * 知识库**不保活**：它每次打开都该是库里最新的样子（别处也可能改了数据，
+ * 比如对话页的 Agent 刚建了一份工单、或者另一台机器上传了文档）。保活的话
+ * 就会看到一个可能已经过期的列表，而"列表和库里不一致"正是这一页要解决的问题。
+ * 代价是切过去要重新拉一次 —— 22 条记录、20 ms，值得。
+ *
+ * 运行状态同理不在其中，反而**不该**保活：它可以在被隐藏的容器里渲染图表时
  * 拿到 0 尺寸（recharts 会一直刷 `width(0) and height(0)` 警告），而且每次
  * 打开都该是最新数据 —— 卸载重挂正好同时解决这两点。
  */
@@ -85,6 +92,11 @@ export default function App() {
     selectTab("chat")
   }, [selectTab])
 
+  // 检索页顶部的「管理知识库文档」入口。收窄成无参回调的理由同上。
+  const openKnowledgeTab = useCallback(() => {
+    selectTab("knowledge")
+  }, [selectTab])
+
   return (
     <AppStateProvider>
       {/* TooltipProvider 必须包住整棵树：这一版 sidebar.tsx 的 SidebarProvider
@@ -108,7 +120,10 @@ export default function App() {
                   对话页要把输入框钉在底部，它需要知道可用高度到底有多高。
                   普通页面内容更高时由这层自己滚（overflow-y-auto）。 */}
               <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto p-3 md:p-4">
-                <RagWorkspaceProvider onOpenSearch={openSearchTab}>
+                <RagWorkspaceProvider
+                  onOpenSearch={openSearchTab}
+                  openKnowledge={openKnowledgeTab}
+                >
                   {TABS.map((item) => {
                     const Page = PAGES[item.id]
                     const active = item.id === activeTab

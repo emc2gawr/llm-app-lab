@@ -31,10 +31,13 @@ const DEFAULT_QUERY = "检索增强生成怎么解决长尾知识"
 export function RagWorkspaceProvider({
   children,
   onOpenSearch,
+  openKnowledge,
 }: {
   children: React.ReactNode
   /** 切到检索页。问答页的「同页上下文」靠它跨 tab。 */
   onOpenSearch: () => void
+  /** 切到知识库页。检索页顶部的入口靠它跨 tab。 */
+  openKnowledge: () => void
 }) {
   const [params, setParams] = useState<RagParams>(DEFAULT_PARAMS)
   const [query, setQuery] = useState(DEFAULT_QUERY)
@@ -79,6 +82,7 @@ export function RagWorkspaceProvider({
       setAskModel: askCatalog.setSelected,
       askModelCatalog: askCatalog.state,
       searchSimilar,
+      openKnowledge,
     }),
     [
       params,
@@ -90,6 +94,7 @@ export function RagWorkspaceProvider({
       askCatalog.setSelected,
       askCatalog.state,
       searchSimilar,
+      openKnowledge,
     ]
   )
 

@@ -126,6 +126,39 @@ export type DocumentOut = {
   took_ms: number
 }
 
+/**
+ * `GET /v1/documents` 里的一行。
+ *
+ * `display_name` 是去掉内容寻址前缀的可读名（`3e67fc1a9977715a-smoke-rag.pdf`
+ * → `smoke-rag.pdf`）：那 16 位十六进制是存储细节，不是文件身份，不该出现在
+ * 列表的第一列。
+ *
+ * `size_bytes` 可以为 null —— 原文件已不在磁盘上时为 null（实测 22 份文档里
+ * 17 份是这种状态，早期是 CLI 直接索引的）。界面显示 `—`，不是 `0 B`。
+ */
+export type DocumentListItem = {
+  document_id: string
+  filename: string
+  display_name: string
+  /** 小写后缀名，不含点：`pdf` / `docx` / `pptx` / `png`。空串表示没有后缀。 */
+  suffix: string
+  size_bytes: number | null
+  page_count: number
+  chunk_count: number
+  status: string
+  created_at: string
+}
+
+export type DocumentList = {
+  documents: DocumentListItem[]
+  total: number
+}
+
+export type DocumentDeleted = {
+  deleted: string
+  deleted_chunks: number
+}
+
 export type SearchMode = "vector" | "bm25" | "hybrid"
 
 export type SearchHit = {
@@ -923,6 +956,33 @@ export async function uploadDocument(
   }
 
   return (await response.json()) as DocumentOut
+}
+
+/**
+ * 知识库文档列表。
+ *
+ * 后端按 `created_at` 倒序返回，前端不再排序：排序规则属于「这批数据怎么组织」，
+ * 放在服务端改一次就全端一致，放前端就得每个调用点各写一遍。
+ */
+export function listDocuments(signal?: AbortSignal): Promise<DocumentList> {
+  return request<DocumentList>("/v1/documents", { signal })
+}
+
+/**
+ * 删除文档。
+ *
+ * **只删库里的记录，磁盘上的原文件保留** —— 这是刻意的语义（见后端
+ * `DocumentDeleted` 的 docstring）：删除的意思是「让它不再被检索到」，
+ * 不是「销毁原件」。所以这个函数不需要任何 `deleteFile` 之类的参数。
+ */
+export function deleteDocument(
+  documentId: string,
+  signal?: AbortSignal
+): Promise<DocumentDeleted> {
+  return request<DocumentDeleted>(
+    `/v1/documents/${encodeURIComponent(documentId)}`,
+    { method: "DELETE", signal }
+  )
 }
 
 type SearchRequest = {

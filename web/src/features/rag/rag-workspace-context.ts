@@ -58,6 +58,13 @@ export type RagWorkspaceValue = {
   askModelCatalog: ModelCatalogState
   /** 问答页「同页上下文」：换检索词、切模式、跳到检索页重查。 */
   searchSimilar: (query: string, mode: SearchMode) => void
+  /**
+   * 切到知识库页。
+   *
+   * 与 `onOpenSearch` 同性质：跨 tab 跳转，而 tab 状态在 `App.tsx` 手里。
+   * 收窄成无参 —— 跳过去之后没有"带什么过去"的需求，知识库页自己拉列表。
+   */
+  openKnowledge: () => void
 }
 
 export const RagWorkspaceContext = createContext<RagWorkspaceValue | null>(null)

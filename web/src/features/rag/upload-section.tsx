@@ -8,7 +8,7 @@
  * - `status: "skipped"`：同一内容重复上传不算错误，只是没再写一遍。
  */
 
-import { useRef, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import {
   CircleCheckIcon,
   FileUpIcon,
@@ -45,13 +45,45 @@ function preflight(file: File): string | null {
   return null
 }
 
-export function UploadSection() {
+export function UploadSection({
+  onUploaded,
+}: {
+  /**
+   * 入库成功后回调，参数是后端给的 `DocumentOut`。
+   *
+   * 知识库页用它刷新列表 —— 传完文档立刻要看到它出现在下面的表里，
+   * 否则用户会觉得"传了但没进去"，然后开始怀疑上传本身。
+   *
+   * 可选：不传时这个组件就是一个纯上传框。
+   */
+  onUploaded?: (result: DocumentOut) => void
+}) {
   const { state, history, upload, reset } = useUpload()
   const inputRef = useRef<HTMLInputElement | null>(null)
   const [picked, setPicked] = useState<File | null>(null)
   const [localError, setLocalError] = useState<string | null>(null)
+  // 已经把哪一次成功结果报给上层了。上层拿它去刷新列表，而刷新会重渲染
+  // 这一层、并给 `onUploaded` 一个新身份 —— 不做这个去重就是无限循环：
+  // 刷新 → 重渲染 → effect 再跑 → 再刷新。
+  const reportedRef = useRef<string | null>(null)
 
   const uploading = state.phase === "uploading"
+
+  // 上传成功后回调一次。不写在 `handleUpload` 里是因为 `upload()` 是 hook 里的
+  // 异步动作、结果通过 `state` 回来，能观测到"完成"的只有状态跃迁。
+  useEffect(() => {
+    if (state.phase !== "done") {
+      return
+    }
+    // 按 document_id + created 去重：同一份内容再传一次时 `document_id` 相同，
+    // 但那次也是用户真实动作（`created=false`、`status=skipped`），该报。
+    const key = `${state.result.document_id}:${String(state.result.created)}`
+    if (reportedRef.current === key) {
+      return
+    }
+    reportedRef.current = key
+    onUploaded?.(state.result)
+  }, [state, onUploaded])
 
   function handlePick(event: React.ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0] ?? null
