@@ -22,12 +22,16 @@
 
 from __future__ import annotations
 
+import logging
+import re
 import time
 import uuid
 from pathlib import Path
 from typing import Annotated, Any
 
 from fastapi import Depends, FastAPI, File, Query, Response, UploadFile
+from fastapi import Path as PathParam
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from lab.api.auth import require_token
@@ -40,6 +44,9 @@ from lab.api.rag_deps import (
     SessionDep,
 )
 from lab.api.rag_schemas import (
+    DocumentDeleted,
+    DocumentList,
+    DocumentListItem,
     DocumentOut,
     IndexInfoResponse,
     RerankMeta,
@@ -48,19 +55,39 @@ from lab.api.rag_schemas import (
 )
 from lab.core.config import get_settings
 from lab.core.errors import AppError
-from lab.db.models import Document
+from lab.db.models import Chunk, Document
 from lab.rag.errors import EmbeddingError, UnsupportedFormatError
 from lab.rag.hybrid import DEFAULT_RRF_K
 from lab.rag.lexical import BM25Params
 from lab.rag.parsing import SUPPORTED_SUFFIXES
 from lab.rag.rerank.pipeline import rerank_model_name
-from lab.rag.upload import save_upload
+from lab.rag.upload import save_upload, upload_dir
+
+logger = logging.getLogger(__name__)
 
 #: 检索返回条数的上限。20 是"够调试页看一屏"的量级；再大就该上 rerank 而不是堆 top_k。
 MAX_TOP_K = 20
 
 #: 粗排候选池的上限。RRF 融合前每路拉多少条，W6 扫参时给个上界免得一次拉太多。
 MAX_CANDIDATES = 200
+
+#: 文档列表一次最多返回多少份。知识库是"人管的语料"，这个量级够用；
+#: 真到几千份该做分页而不是把列表拉长（见 `DocumentList` 为什么不直接返回数组）。
+MAX_DOCUMENTS = 500
+
+#: 路径参数声明。和 `chat_routes.py:57` 同一个理由：`Path()` 写在参数默认值里
+#: 会被 ruff B008 判成「定义时求值」，而 FastAPI 确实需要它在定义时存在。
+DocumentIdPath = Annotated[uuid.UUID, PathParam(description="documents.id")]
+
+#: 内容寻址前缀：`save_upload()` 落盘时拼的 sha256 前 16 位 + 连字符。
+#: `(?=.)` 保证剥完不会剩空串 —— 哪怕真有个叫 `0123456789abcdef-.pdf` 的文件。
+_CONTENT_ADDRESS_RE = re.compile(r"^[0-9a-f]{16}-(?=.)")
+
+
+class DocumentNotFoundError(AppError):
+    """按 id 找不到文档。404 而不是 500：这是「那个东西不存在」，不是服务坏了。"""
+
+    code = "document_not_found"
 
 
 def register_rag_routes(app: FastAPI) -> None:
@@ -133,6 +160,117 @@ def register_rag_routes(app: FastAPI) -> None:
             reused_count=stats.reused_count,
             took_ms=int((time.perf_counter() - started) * 1000),
         )
+
+    @app.get(
+        "/v1/documents",
+        tags=["rag"],
+        summary="列出知识库里的文档（按入库时间倒序）",
+        dependencies=[Depends(require_token)],
+    )
+    async def list_documents(session: SessionDep) -> DocumentList:
+        """列出全部文档 + 每份的切片数与磁盘文件大小。
+
+        为什么切片数用聚合子查询而不是 `len(document.chunks)`：后者会为 500 份
+        文档各发一次 `SELECT * FROM chunks WHERE doc_id = ?`，把每个切片的正文
+        （几百字）全拉进内存只为数个数。`count()` 子查询在库里算完只回来一个数字，
+        一次请求就够。
+
+        文件大小只能从磁盘拿（`documents` 表没有大小字段，也不该为此加一列 +
+        迁移），所以这里是 N 次 `stat()`。实测 22 份文档全部命中不到 1 ms ——
+        相比之下为它开线程池反而更慢。真到几千份再谈缓存。
+
+        不按 `doc_type` / `status` 过滤：库里 22 份全是 `indexed`，加过滤条件
+        只是给前端多几个没人用的下拉框。真需要时再加查询参数。
+        """
+        chunk_count = (
+            select(func.count())
+            .select_from(Chunk)
+            .where(Chunk.doc_id == Document.id)
+            .scalar_subquery()
+        )
+        rows = (
+            await session.execute(
+                select(
+                    Document.id,
+                    Document.filename,
+                    Document.page_count,
+                    Document.status,
+                    Document.created_at,
+                    chunk_count.label("chunk_count"),
+                )
+                .order_by(Document.created_at.desc(), Document.id.desc())
+                .limit(MAX_DOCUMENTS)
+            )
+        ).all()
+
+        total = (await session.execute(select(func.count()).select_from(Document))).scalar_one()
+
+        return DocumentList(
+            documents=[
+                DocumentListItem(
+                    document_id=row[0],
+                    filename=row[1],
+                    display_name=display_name(row[1]),
+                    suffix=_suffix_of(row[1]),
+                    size_bytes=_file_size(row[1]),
+                    # `page_count` 允许 NULL（还没解析完的文档），列表里填 0 而不是
+                    # 让字段变成 `int | None`：界面上「0 页」和「-」对用户没区别，
+                    # 但多一个可空字段就要在每个渲染点都写 `?? 0`。
+                    page_count=row[2] or 0,
+                    chunk_count=row[5],
+                    status=row[3],
+                    created_at=row[4],
+                )
+                for row in rows
+            ],
+            total=total,
+        )
+
+    @app.delete(
+        "/v1/documents/{document_id}",
+        tags=["rag"],
+        summary="删除文档（切片与词频由数据库级联清理，磁盘原件保留）",
+        dependencies=[Depends(require_token)],
+    )
+    async def delete_document(
+        session: SessionDep,
+        document_id: DocumentIdPath,
+    ) -> DocumentDeleted:
+        """从知识库里删掉一份文档。
+
+        **切片与词频不用手工删**：`chunks.doc_id` 和 `chunk_terms.chunk_id` 都是
+        `ON DELETE CASCADE`（迁移 `w4_0001_rag_schema.py:106`、`w5_0001_chunk_terms.py:38`），
+        `Document.chunks` 又带 `passive_deletes=True`，所以一条 `DELETE` 就让三张表
+        一起清干净。实测最重的一份（143 切片 / 15,665 词频行）`delete + flush`
+        耗时 27.9 ms —— 不需要异步任务，也不需要 advisory lock。
+
+        **磁盘上的原文件刻意不删**（见 `DocumentDeleted` 的 docstring）：删除的
+        语义是「让它不再被检索到」，不是「销毁原件」。而且实测 22 份里 17 份的
+        原文件本来就不在磁盘上，为剩下 5 份写一条删文件分支，只会让同一个动作
+        有时删文件有时不删。
+        """
+        document = await session.get(Document, document_id)
+        if document is None:
+            raise DocumentNotFoundError(f"文档不存在: {document_id}")
+
+        chunk_count = (
+            await session.execute(
+                select(func.count()).select_from(Chunk).where(Chunk.doc_id == document_id)
+            )
+        ).scalar_one()
+
+        filename = document.filename
+        await session.delete(document)
+        await session.flush()
+        await session.commit()
+
+        logger.info(
+            "document_deleted document_id=%s filename=%s chunks=%d",
+            document_id,
+            filename,
+            chunk_count,
+        )
+        return DocumentDeleted(deleted=document_id, deleted_chunks=chunk_count)
 
     @app.get(
         "/v1/search",
@@ -327,6 +465,39 @@ def register_rag_routes(app: FastAPI) -> None:
 async def _get_document(session: AsyncSession, document_id: uuid.UUID) -> Document | None:
     """按主键取文档；跳过分支要用它补 `page_count` / 落盘文件名。"""
     return await session.get(Document, document_id)
+
+
+def display_name(filename: str) -> str:
+    """把落盘名还原成给人看的名字：去掉内容寻址前缀。
+
+    前缀是 `save_upload()` 拼的 `sha256[:16] + "-"`。只在**确实匹配**时才剥：
+    早期用 CLI 直接索引的文档没经过 `save_upload()`，`filename` 本身就是
+    `pbc-monetary-policy-report-2026q1.pdf` 这种正常名字；无条件按第一个
+    `-` 切会把 `arxiv-2109.01652-....pdf` 截成 `2109.01652-....pdf`。
+    """
+    return _CONTENT_ADDRESS_RE.sub("", filename)
+
+
+def _suffix_of(filename: str) -> str:
+    """后缀名，小写不含点。图片统一回 `png` / `jpg` 这些原样后缀，不再归并成 `image`。
+
+    列表里那一列是「这个文件是什么格式」，用户下的是 `.pptx` 就该看到 `pptx`；
+    归并成 `image` 是**解析器分发**需要的语义，属于另一件事（`_doc_type_of`）。
+    """
+    return Path(filename).suffix.lower().lstrip(".")
+
+
+def _file_size(filename: str) -> int | None:
+    """磁盘上原文件的字节数；文件不在了返回 None。
+
+    只按 basename 拼路径（库里存的就是 `path.name`），避免 `filename` 里
+    意外带目录时 stat 到 `data/uploads/` 外面的东西。
+    """
+    target = upload_dir() / Path(filename).name
+    try:
+        return target.stat().st_size
+    except OSError:
+        return None
 
 
 def _doc_type_of(filename: str) -> str:

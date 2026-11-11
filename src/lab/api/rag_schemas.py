@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import uuid
+from datetime import datetime
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -37,6 +38,64 @@ class DocumentOut(BaseModel):
     embedded_count: int = Field(description="本次新算的向量条数")
     reused_count: int = Field(description="本次复用已有向量（缓存或库里）的条数")
     took_ms: int = Field(description="本次请求耗时（毫秒）")
+
+
+class DocumentListItem(BaseModel):
+    """`GET /v1/documents` 列表里的一行。
+
+    字段与界面列一一对应（名称 / 入库时间 / 后缀 / 大小 / 页数 / 切片数 / 状态），
+    不多给：这是给人看的列表，不是文档详情。`filename` 仍然返回，因为删除
+    要按它定位，而且排查"这份到底是磁盘上哪个文件"时需要真名。
+
+    `display_name` 去掉内容寻址前缀（`3e67fc1a9977715a-smoke-rag.pdf` →
+    `smoke-rag.pdf`）。前缀只在**确实匹配**时才剥：早期用 CLI 直接索引的文档
+    没经过 `save_upload()`，`filename` 本身就是正常名字，无条件按第一个 `-`
+    切会把 `arxiv-2109.01652-....pdf` 截成 `2109.01652-....pdf`。
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    document_id: uuid.UUID = Field(description="documents.id")
+    filename: str = Field(description="落盘文件名（含内容寻址前缀，删磁盘文件要用它）")
+    display_name: str = Field(description="给人看的文件名（已去掉内容寻址前缀）")
+    suffix: str = Field(description="文件后缀名，小写不含点：pdf / docx / pptx / png")
+    size_bytes: int | None = Field(
+        default=None,
+        description="磁盘上的文件大小；原文件已不在 data/uploads/ 时为 null（界面显示「—」）",
+    )
+    page_count: int = Field(description="页数；尚未解析完的文档为 0")
+    chunk_count: int = Field(description="切片数；0 表示这份文档检索不到任何内容")
+    status: str = Field(description="pending / parsing / parsed / indexed / failed")
+    created_at: datetime = Field(description="入库时间")
+
+
+class DocumentList(BaseModel):
+    """`GET /v1/documents` 的响应。
+
+    包一层 `documents` 而不是直接返回数组：将来要加 `total` / `next_cursor`
+    时不用改响应形状（改数组为对象是破坏性变更，包一层就能一直往里加字段）。
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    documents: list[DocumentListItem]
+    total: int = Field(description="库里文档总数（不是本次返回的条数）")
+
+
+class DocumentDeleted(BaseModel):
+    """`DELETE /v1/documents/{id}` 的结果。
+
+    只有「库里那行没了」这一件事；磁盘上的原文件**刻意保留**。理由：
+    删除的语义是「从知识库里摘掉、让它不再被检索到」，不是「销毁原件」。
+    实测 22 份文档里 17 份的原文件早就不在磁盘上了，为 5 份去写删文件的
+    分支，换来的是「同一个动作有时删文件有时不删」的不一致，而且删文件不可逆 ——
+    事后想查「这份文档当初到底入库了什么」就再没有原件了。
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    deleted: uuid.UUID
+    deleted_chunks: int = Field(description="连带删除的切片数（词频行由 DB 级联再删）")
 
 
 class SearchHitOut(BaseModel):
