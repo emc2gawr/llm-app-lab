@@ -546,8 +546,18 @@ def create_app(
         """给负载均衡 / 容器探针用：只证明进程活着，不检查上游模型。
 
         注意：健康检查故意不调用 LLM——否则上游一抖动，K8s 会把整个 Pod 重启。
+
+        `auth_required` 不是探针要的字段，是前端要的：`API_TOKEN` 留空时
+        `require_token` 直接放行，那前端就不该显示「访问令牌」那一栏（填了也没用）；
+        配了才显示（否则用户 401 之后在界面上找不到地方填，只能开 devtools）。
+        这个判断只有后端能做，而 `/healthz` 是前端启动就会调的端点，顺路带上。
         """
-        return {"status": "ok", "service": APP_NAME, "version": APP_VERSION}
+        return {
+            "status": "ok",
+            "service": APP_NAME,
+            "version": APP_VERSION,
+            "auth_required": get_settings().api_token is not None,
+        }
 
     @app.get("/metrics", include_in_schema=False)
     def prometheus_metrics() -> Response:

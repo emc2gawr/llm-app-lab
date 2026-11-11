@@ -8,13 +8,21 @@
  * 先展开再选，比直接看见慢一步。
  *
  * 窄屏（<md）收进一个 Sheet：390px 下再分一列出来，对话区只剩 150px，没法读。
+ *
+ * 三条结构照抄 LobeChat 的会话列表（参考图）：
+ * 1. 「开启新话题」是列表**上方一整行的动作**，不是页头右侧一个小按钮 ——
+ *    新建是这一列里最常做的动作，它该在列表生长的方向上，而不是缩在角落。
+ * 2. 列表**按时间分组**（今天 / 昨天 / 更早）。会话多了之后，平铺 + 相对时间
+ *    要求用户逐行读时间戳才能找回「上周那个」；分组给的是位置记忆。
+ * 3. 行**不放图标、不放条数**。一行承担的视觉元素越少，扫读越快；条数属于
+ *    打开之后才关心的信息，放在行上只会和标题抢注意力。
  */
 
 import { useEffect, useRef, useState } from "react"
 import {
   CheckIcon,
+  EllipsisIcon,
   LoaderCircleIcon,
-  MessageSquareIcon,
   PencilIcon,
   PlusIcon,
   Trash2Icon,
@@ -23,6 +31,14 @@ import {
 
 import { Button } from "@/components/ui/button"
 import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu"
+import {
   Sheet,
   SheetContent,
   SheetHeader,
@@ -30,35 +46,77 @@ import {
 } from "@/components/ui/sheet"
 import { Spinner } from "@/components/ui/spinner"
 import type { SessionListState } from "@/features/chat/use-chat-sessions"
-import { formatInt } from "@/lib/format"
 import type { ConversationSummary } from "@/lib/api"
+import { formatInt } from "@/lib/format"
 import { cn } from "cn"
 
-/** `updated_at`（ISO 字符串）→ 侧栏那一行右边的小字。 */
-function formatUpdated(raw: string): string {
+/** 一天的毫秒数。分组边界用「自然日」，不是「24 小时前」。 */
+const DAY_MS = 24 * 60 * 60 * 1000
+
+/** 起点：今天 00:00（本地时区）。 */
+function startOfToday(): number {
+  const now = new Date()
+  return new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
+}
+
+/**
+ * `updated_at`（ISO 字符串）→ 行右侧的小字。
+ *
+ * 分组已经把「哪一天」说清楚了，所以这里对今天/昨天的条目不必再说日期，
+ * 只说时刻；更早的条目才需要日期。这样右侧那一列在多数行上是等宽的。
+ */
+function formatUpdated(raw: string, todayStart: number): string {
   const time = new Date(raw)
   if (Number.isNaN(time.getTime())) {
     return ""
   }
-  const now = Date.now()
-  const diff = now - time.getTime()
-  const minute = 60_000
-  const hour = 60 * minute
-  const day = 24 * hour
-  // 一周之内说「几分钟前」比说具体日期有用：这些是"我刚才聊的"。
-  if (diff < minute) {
-    return "刚刚"
+  const diff = todayStart - time.getTime()
+  const hhmm = `${String(time.getHours()).padStart(2, "0")}:${String(
+    time.getMinutes()
+  ).padStart(2, "0")}`
+
+  if (diff <= 0) {
+    return hhmm // 今天
   }
-  if (diff < hour) {
-    return `${Math.floor(diff / minute)} 分钟前`
-  }
-  if (diff < day) {
-    return `${Math.floor(diff / hour)} 小时前`
-  }
-  if (diff < 7 * day) {
-    return `${Math.floor(diff / day)} 天前`
+  if (diff <= DAY_MS) {
+    return hhmm // 昨天（时刻仍然有用）
   }
   return time.toLocaleDateString("zh-CN", { month: "numeric", day: "numeric" })
+}
+
+type Group = { label: string; items: ConversationSummary[] }
+
+/**
+ * 按自然日分组。三组足够：再细（本周 / 本月 / 更早）会让折叠区间变小、
+ * 组标题反而比条目还多。
+ */
+function groupByDay(
+  sessions: ConversationSummary[],
+  todayStart: number
+): Group[] {
+  const today: ConversationSummary[] = []
+  const yesterday: ConversationSummary[] = []
+  const earlier: ConversationSummary[] = []
+
+  for (const session of sessions) {
+    const time = new Date(session.updated_at).getTime()
+    // 解析不出来的按「更早」处理，不丢行 —— 丢行比错分组更糟。
+    if (Number.isNaN(time)) {
+      earlier.push(session)
+    } else if (time >= todayStart) {
+      today.push(session)
+    } else if (time >= todayStart - DAY_MS) {
+      yesterday.push(session)
+    } else {
+      earlier.push(session)
+    }
+  }
+
+  return [
+    { label: "今天", items: today },
+    { label: "昨天", items: yesterday },
+    { label: "更早", items: earlier },
+  ].filter((group) => group.items.length > 0)
 }
 
 export function ChatSessionList({
@@ -85,21 +143,32 @@ export function ChatSessionList({
   onRetry: () => void
   className?: string
 }) {
+  const todayStart = startOfToday()
+  const groups =
+    state.phase === "ready" ? groupByDay(state.sessions, todayStart) : []
+  const total = state.phase === "ready" ? state.sessions.length : 0
+
   return (
-    <div className={cn("flex min-h-0 flex-col gap-2", className)}>
-      <div className="flex items-center justify-between gap-2">
-        <span className="font-medium text-muted-foreground text-xs">会话</span>
-        <Button
-          variant="ghost"
-          size="sm"
-          className="text-muted-foreground"
-          onClick={onCreate}
-          title="新建对话"
-        >
-          <PlusIcon />
-          新建
-        </Button>
+    <div className={cn("flex min-h-0 flex-col gap-1", className)}>
+      <div className="flex items-center justify-between gap-2 px-1 pb-1">
+        <span className="font-medium text-muted-foreground text-xs">话题</span>
+        {total > 0 ? (
+          <span className="text-muted-foreground text-xs tabular-nums">
+            {total}
+          </span>
+        ) : null}
       </div>
+
+      {/* 新建：整行动作，放在列表生长的方向顶上 */}
+      <Button
+        variant="ghost"
+        size="sm"
+        className="w-full justify-start text-muted-foreground"
+        onClick={onCreate}
+      >
+        <PlusIcon />
+        开启新话题
+      </Button>
 
       {state.phase === "loading" ? (
         <p className="flex items-center gap-1.5 px-1 py-2 text-muted-foreground text-xs">
@@ -118,33 +187,48 @@ export function ChatSessionList({
           <p className="text-muted-foreground text-xs">
             不影响聊天，只是这些对话暂时看不到。
           </p>
-          <Button variant="outline" size="xs" className="self-start" onClick={onRetry}>
+          <Button
+            variant="outline"
+            size="xs"
+            className="self-start"
+            onClick={onRetry}
+          >
             重试
           </Button>
         </div>
       ) : null}
 
-      {state.phase === "ready" ? (
-        state.sessions.length === 0 ? (
-          <p className="px-1 py-2 text-muted-foreground text-xs">
-            还没有存下来的对话。发出第一条消息就会自动保存。
-          </p>
-        ) : (
-          <ul className="-mx-1 flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto px-1">
-            {state.sessions.map((session) => (
-              <SessionRow
-                key={session.id}
-                session={session}
-                active={session.id === activeId}
-                loading={session.id === loadingId}
-                saving={session.id === savingId}
-                onSelect={onSelect}
-                onRename={onRename}
-                onDelete={onDelete}
-              />
-            ))}
-          </ul>
-        )
+      {state.phase === "ready" && total === 0 ? (
+        <p className="px-1 py-2 text-muted-foreground text-xs">
+          还没有存下来的对话。发出第一条消息就会自动保存。
+        </p>
+      ) : null}
+
+      {groups.length > 0 ? (
+        <div className="-mx-1 flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-1 pt-1">
+          {groups.map((group) => (
+            <div key={group.label} className="flex flex-col gap-0.5">
+              <span className="px-1.5 pb-0.5 text-muted-foreground text-[11px]">
+                {group.label}
+              </span>
+              <ul className="flex flex-col gap-0.5">
+                {group.items.map((session) => (
+                  <SessionRow
+                    key={session.id}
+                    session={session}
+                    todayStart={todayStart}
+                    active={session.id === activeId}
+                    loading={session.id === loadingId}
+                    saving={session.id === savingId}
+                    onSelect={onSelect}
+                    onRename={onRename}
+                    onDelete={onDelete}
+                  />
+                ))}
+              </ul>
+            </div>
+          ))}
+        </div>
       ) : null}
     </div>
   )
@@ -152,6 +236,7 @@ export function ChatSessionList({
 
 function SessionRow({
   session,
+  todayStart,
   active,
   loading,
   saving,
@@ -160,6 +245,7 @@ function SessionRow({
   onDelete,
 }: {
   session: ConversationSummary
+  todayStart: number
   active: boolean
   loading: boolean
   saving: boolean
@@ -245,33 +331,24 @@ function SessionRow({
   return (
     <li
       className={cn(
-        "group flex items-center gap-1 rounded-lg px-1.5 py-1.5",
+        "flex items-center gap-0.5 rounded-lg pr-0.5",
         active ? "bg-muted" : "hover:bg-muted/60"
       )}
     >
       <button
         type="button"
-        className="flex min-w-0 flex-1 flex-col items-start gap-0.5 text-left"
+        className="flex min-w-0 flex-1 items-center gap-1.5 px-1.5 py-1.5 text-left"
         onClick={() => onSelect(session.id)}
         aria-current={active ? "true" : undefined}
+        title={title}
       >
-        <span className="flex w-full min-w-0 items-center gap-1.5">
-          {loading ? (
-            <LoaderCircleIcon className="size-3 shrink-0 animate-spin text-muted-foreground" />
-          ) : (
-            <MessageSquareIcon className="size-3 shrink-0 text-muted-foreground" />
-          )}
-          <span className="truncate text-sm">{title}</span>
-          {saving && active ? (
-            <span className="shrink-0 text-muted-foreground text-xs">保存中</span>
-          ) : null}
-        </span>
-        <span className="flex w-full items-center gap-1.5 text-muted-foreground text-xs tabular-nums">
-          <span>{formatUpdated(session.updated_at)}</span>
-          {session.message_count > 0 ? (
-            <span>· {formatInt(session.message_count)} 条</span>
-          ) : null}
-        </span>
+        <span className="min-w-0 flex-1 truncate text-sm">{title}</span>
+        {loading ? (
+          <LoaderCircleIcon className="size-3 shrink-0 animate-spin text-muted-foreground" />
+        ) : null}
+        {saving && active ? (
+          <span className="shrink-0 text-muted-foreground text-xs">保存中</span>
+        ) : null}
       </button>
 
       {mode === "confirm" ? (
@@ -291,31 +368,44 @@ function SessionRow({
           </Button>
         </div>
       ) : (
-        // 常驻显示而不是 hover 才出现：触摸屏没有 hover，`group-hover` 会把
-        // 这两个按钮变成永远点不到（窄屏恰好是收进 Sheet 的那档，更够不着）。
-        <div className="flex shrink-0 items-center gap-0.5">
-          <Button
-            variant="ghost"
-            size="icon-xs"
-            aria-label={`重命名 ${title}`}
-            title="重命名"
-            onClick={() => {
-              setDraft(session.title)
-              setMode("rename")
-            }}
-          >
-            <PencilIcon />
-          </Button>
-          <Button
-            variant="ghost"
-            size="icon-xs"
-            aria-label={`删除 ${title}`}
-            title="删除"
-            onClick={() => setMode("confirm")}
-          >
-            <Trash2Icon />
-          </Button>
-        </div>
+        // 收回 ⋯ 菜单：常驻两个图标按钮要占掉这一列 21% 的宽度，而它们
+        // 一年点不了几次 —— 标题因此被截到只剩七八个字。
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              className="shrink-0 text-muted-foreground"
+              aria-label={`${title} 的更多操作`}
+              title="更多操作"
+            >
+              <EllipsisIcon />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" className="w-44">
+            <DropdownMenuLabel className="font-normal text-muted-foreground text-xs">
+              {formatUpdated(session.updated_at, todayStart)} ·{" "}
+              {formatInt(session.message_count)} 条
+            </DropdownMenuLabel>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem
+              onSelect={() => {
+                setDraft(session.title)
+                setMode("rename")
+              }}
+            >
+              <PencilIcon />
+              重命名
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              variant="destructive"
+              onSelect={() => setMode("confirm")}
+            >
+              <Trash2Icon />
+              删除
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
       )}
     </li>
   )
@@ -340,7 +430,7 @@ export function ChatSessionSheet({
     <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetContent side="left" className="data-[side=left]:w-full! sm:max-w-xs">
         <SheetHeader>
-          <SheetTitle>会话</SheetTitle>
+          <SheetTitle>话题</SheetTitle>
         </SheetHeader>
         <div className="flex min-h-0 flex-1 flex-col px-4">{children}</div>
       </SheetContent>

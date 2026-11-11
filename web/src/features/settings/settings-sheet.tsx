@@ -13,19 +13,25 @@
  * **提供商密钥**只存服务端 `data/providers.json`，永远不回传浏览器（见
  * `features/settings/providers-section.tsx` 的头注释）。两者刻意分开：
  * 前者是「这台浏览器凭什么访问后端」，后者是「后端凭什么访问上游」。
+ *
+ * 为什么「访问令牌」页会整页消失：
+ * `API_TOKEN` 留空时（仓库默认、本地演示的实际状态）`require_token` 直接放行，
+ * 这一栏填什么都不影响任何请求。后端通过 `/healthz` 的 `auth_required` 告诉我们
+ * 到底要不要 —— 要的时候出现（否则用户 401 之后在界面上找不到地方填），
+ * 不要的时候整页不渲染（一个只剩单页的 tablist 是装饰品，用户会去点它）。
  */
 
-import { useState } from "react"
 import { EyeIcon, EyeOffIcon, KeyRoundIcon, Trash2Icon } from "lucide-react"
+import { useState } from "react"
 import { toast } from "sonner"
 
+import { Button } from "@/components/ui/button"
 import {
   Field,
   FieldDescription,
   FieldGroup,
   FieldLabel,
 } from "@/components/ui/field"
-import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import {
   Sheet,
@@ -39,38 +45,60 @@ import { ProvidersSection } from "@/features/settings/providers-section"
 import { useAppState } from "@/lib/app-state"
 
 export function SettingsSheet() {
-  const { settingsOpen, setSettingsOpen } = useAppState()
+  const {
+    settingsOpen,
+    setSettingsOpen,
+    settingsTab,
+    setSettingsTab,
+    authRequired,
+  } = useAppState()
+
+  // 后端不要令牌时，唯一的一页就是提供商 —— 别让选中态停在一个不存在的页上。
+  const activeTab = authRequired ? settingsTab : "providers"
 
   return (
     <Sheet open={settingsOpen} onOpenChange={setSettingsOpen}>
       <SheetContent
         side="right"
-        // `data-[side=right]:w-full!` 的 `!` 是必须的：sheet.tsx 内建了
-        // `data-[side=right]:w-3/4`，属性选择器优先级高于普通类，
-        // 不加 `!` 时窄屏（如 390px）抽屉只有 3/4 宽、右边露出背景。
-        className="data-[side=right]:w-full! sm:max-w-lg"
+        // 两个 `!` 都是必须的：sheet.tsx 内建了 `data-[side=right]:w-3/4` 与
+        // `data-[side=right]:sm:max-w-sm`，**属性选择器 + sm 变体的优先级高于
+        // 普通类**，不加 `!` 时窄屏（390px）抽屉只有 3/4 宽、右边露出背景，
+        // 宽屏则被钉死在 384px（实测过，别只看 className 里写了什么）。
+        className="data-[side=right]:w-full! data-[side=right]:sm:max-w-lg!"
       >
         <SheetHeader>
           <SheetTitle>设置</SheetTitle>
           <SheetDescription>
-            访问令牌存在这台浏览器；提供商的密钥只存在服务端。
+            {authRequired
+              ? "访问令牌存在这台浏览器；提供商的密钥只存在服务端。"
+              : "提供商的密钥只存在服务端，不会回传到浏览器。"}
           </SheetDescription>
         </SheetHeader>
 
         {/* min-h-0 flex-1：让 Tabs 填满 Content 的剩余高度，
             再由每个面板自己滚 —— 否则内容一长整块抽屉会溢出到屏幕外。 */}
-        <Tabs defaultValue="token" className="min-h-0 flex-1 gap-3 px-4">
-          <TabsList className="w-full">
-            <TabsTrigger value="token">访问令牌</TabsTrigger>
-            <TabsTrigger value="providers">模型提供商</TabsTrigger>
-          </TabsList>
+        <Tabs
+          value={activeTab}
+          onValueChange={(next) => {
+            setSettingsTab(next === "token" ? "token" : "providers")
+          }}
+          className="min-h-0 flex-1 gap-3 px-4"
+        >
+          {authRequired ? (
+            <TabsList className="w-full">
+              <TabsTrigger value="token">访问令牌</TabsTrigger>
+              <TabsTrigger value="providers">模型提供商</TabsTrigger>
+            </TabsList>
+          ) : null}
 
-          <TabsContent
-            value="token"
-            className="flex min-h-0 flex-1 flex-col overflow-y-auto"
-          >
-            <TokenPanel />
-          </TabsContent>
+          {authRequired ? (
+            <TabsContent
+              value="token"
+              className="flex min-h-0 flex-1 flex-col overflow-y-auto"
+            >
+              <TokenPanel />
+            </TabsContent>
+          ) : null}
 
           <TabsContent
             value="providers"

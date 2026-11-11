@@ -55,7 +55,7 @@ export function ModelPicker({
     <Select value={value} onValueChange={onSelect} disabled={disabled}>
       <SelectTrigger
         size="sm"
-        className={className ?? "max-w-44"}
+        className={className ?? "max-w-56"}
         aria-label={label}
         title={label}
       >

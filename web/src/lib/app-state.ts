@@ -32,6 +32,13 @@ export type AppStateValue = {
    * 反过来，后端恢复后要点一次侧栏才肯改口。
    */
   reportHealth: (outcome: { ok: true } | { ok: false; error: ApiError }) => void
+  /**
+   * 后端是否要求 `X-API-Token`（来自 `/healthz` 的 `auth_required`）。
+   *
+   * health 尚未返回时给 false：宁可一开始不显示令牌输入框，也不要先闪出来
+   * 再消失 —— 后者会让用户以为界面坏了。
+   */
+  authRequired: boolean
   /** 当前生效的 token（空串表示未配置）。 */
   token: string
   /** 保存并立即生效；传空串等于清除。 */
@@ -39,7 +46,20 @@ export type AppStateValue = {
   /** 设置抽屉是否打开。里面有两页：访问令牌、模型提供商。 */
   settingsOpen: boolean
   setSettingsOpen: (open: boolean) => void
+  /** 打开设置并直接落在某一页。左下角的「模型提供商」入口用这个。 */
+  openSettings: (tab: SettingsTab) => void
+  /** 当前选中哪一页。 */
+  settingsTab: SettingsTab
+  setSettingsTab: (tab: SettingsTab) => void
 }
+
+/**
+ * 设置抽屉的两页。
+ *
+ * `token` 页只在后端配了 `API_TOKEN` 时才显示（见 settings-sheet.tsx）：
+ * 没配时那一栏填什么都不影响任何请求，是纯噪音。
+ */
+export type SettingsTab = "token" | "providers"
 
 export const AppStateContext = createContext<AppStateValue | null>(null)
 

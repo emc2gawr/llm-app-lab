@@ -279,6 +279,14 @@ export type HealthPayload = {
   status: string
   service: string
   version: string
+  /**
+   * 后端有没有配 `API_TOKEN`。
+   *
+   * 没配时 `require_token` 直接放行，设置里就不该出现「访问令牌」那一栏
+   * （填了不影响任何请求）；配了才出现 —— 否则用户 401 之后在界面里
+   * 找不到任何地方填令牌，只能开 devtools 手写 localStorage。
+   */
+  auth_required: boolean
 }
 
 // ---------------------------------------------------------------------------

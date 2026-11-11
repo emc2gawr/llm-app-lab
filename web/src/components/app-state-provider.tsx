@@ -11,6 +11,7 @@ import {
   AppStateContext,
   type AppStateValue,
   type HealthState,
+  type SettingsTab,
 } from "@/lib/app-state"
 
 /**
@@ -26,6 +27,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
   const [health, setHealth] = useState<HealthState>({ phase: "loading" })
   const [token, setToken] = useState<string>(() => getApiToken())
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>("token")
   // 递增的 nonce 让 refreshHealth 能强制重跑 effect，而不用把 fetch 逻辑
   // 复制一份到回调里（那份副本迟早会和 effect 里的版本不一致）。
   const [probeNonce, setProbeNonce] = useState(0)
@@ -104,17 +106,41 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
     setToken(getApiToken())
   }, [])
 
+  // 后端要不要 token。health 还没回来 / 探不通时按"不要"处理：
+  // 探不通的情况下就算真配了 token，用户填了也连不上，多显示一个输入框
+  // 只会让他以为是自己没填对。
+  const authRequired = health.phase === "ok" && health.payload.auth_required
+
+  const openSettings = useCallback((tab: SettingsTab) => {
+    setSettingsTab(tab)
+    setSettingsOpen(true)
+  }, [])
+
   const value = useMemo<AppStateValue>(
     () => ({
       health,
       refreshHealth,
       reportHealth,
+      authRequired,
       token,
       saveToken,
       settingsOpen,
       setSettingsOpen,
+      openSettings,
+      settingsTab,
+      setSettingsTab,
     }),
-    [health, refreshHealth, reportHealth, token, saveToken, settingsOpen]
+    [
+      health,
+      refreshHealth,
+      reportHealth,
+      authRequired,
+      token,
+      saveToken,
+      settingsOpen,
+      openSettings,
+      settingsTab,
+    ]
   )
 
   return (

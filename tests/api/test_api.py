@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import pytest
 from fastapi.testclient import TestClient
 
 from lab.api.deps import get_client, get_usage_ledger
 from lab.api.main import create_app
+from lab.core.config import get_settings
 from lab.core.cost import Usage
 from lab.core.errors import ProviderError
 from lab.core.usage import UsageLedger
@@ -76,6 +78,25 @@ def test_healthz() -> None:
     assert body["status"] == "ok"
     assert body["service"] == "llm-app-lab"
     assert body["version"] == "0.2.0"
+
+
+def test_healthz_reports_whether_token_is_required(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`auth_required` 跟着 `API_TOKEN` 走 —— 前端靠它决定要不要显示令牌输入框。
+
+    配了却回 false：用户 401 之后在界面上找不到任何地方填令牌。
+    没配却回 true：界面上多一个填了也不影响任何请求的输入框。
+    """
+    monkeypatch.setenv("API_TOKEN", "secret-token")
+    get_settings.cache_clear()
+    try:
+        assert TestClient(create_app()).get("/healthz").json()["auth_required"] is True
+    finally:
+        monkeypatch.delenv("API_TOKEN", raising=False)
+        get_settings.cache_clear()
+
+    assert TestClient(create_app()).get("/healthz").json()["auth_required"] is False
 
 
 def test_chat_completions_success() -> None:

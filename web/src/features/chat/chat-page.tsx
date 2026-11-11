@@ -1,14 +1,20 @@
 /**
  * ① 对话页 —— 开放布局的聊天界面。
  *
- * 布局按「对话产品」的样子来（参考火山方舟的体验页），不是运维控制台：
+ * 布局按「对话产品」的样子来（参考 LobeChat），不是运维控制台：
  * - 整页没有边框大盒子，对话区就是页面本身，内容居中一列（max-w-3xl）；
  * - 只有用户消息是灰底气泡，助手回答是正文（可选中、可换行、无边框）；
  * - 输入框常驻底部、浮起一层，不随消息滚走；
  * - 元信息压成一行小灰字，不占版面；
- * - 空对话时示例提示词贴在输入框上方，点一下就能发。
+ * - 空对话时是**居中的 hero**（应用头像 + 一句话 + 输入框），不是一句
+ *   「开始新的对话」—— 空态是第一印象，它该看起来像这个产品，而不是像
+ *   「还没有数据」的后台表格。
  *
- * 两种发送方式都留着（交接文档 §8.1 要求）：圆形箭头 = 流式，输入框左下的
+ * 输入框里的分工（参考 LobeChat 那一版的排布）：
+ * 左边是次要动作（非流式，收进 ⋯ 菜单）；右边是**模型选择 + 发送**，
+ * 发送键是实心圆形 —— 它是这一页唯一的主操作，该比别的东西都显眼。
+ *
+ * 两种发送方式都留着（交接文档 §8.1 要求）：圆形箭头 = 流式，⋯ 菜单里
  * 「非流式」= 一次性返回。这是唯一能当场对照「流式逐字到达 / 非流式一次给全」
  * 的地方，删掉任何一个这页就从对照实验退化成聊天框。两条路径都记用量。
  *
@@ -30,24 +36,32 @@
 import { useEffect, useRef, useState } from "react"
 import {
   ArrowUpIcon,
+  BoxIcon,
   CheckIcon,
   CopyIcon,
+  EllipsisIcon,
   HistoryIcon,
-  PlusIcon,
   RotateCcwIcon,
   SquareIcon,
+  ZapIcon,
 } from "lucide-react"
 
 import { StateError } from "@/components/state"
 import { Bubble, BubbleContent } from "@/components/ui/bubble"
 import { Button } from "@/components/ui/button"
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu"
 import { Spinner } from "@/components/ui/spinner"
 import { Textarea } from "@/components/ui/textarea"
-import { ChatSessionList, ChatSessionSheet } from "@/features/chat/chat-session-list"
 import {
-  newConversationId,
-  titleFromTurns,
-} from "@/features/chat/chat-session"
+  ChatSessionList,
+  ChatSessionSheet,
+} from "@/features/chat/chat-session-list"
+import { newConversationId, titleFromTurns } from "@/features/chat/chat-session"
 import { ModelPicker } from "@/features/chat/model-picker"
 import { useChat, type ChatTurn, type TurnMeta } from "@/features/chat/use-chat"
 import { useChatSessions } from "@/features/chat/use-chat-sessions"
@@ -67,7 +81,7 @@ const EXAMPLES = [
 ]
 
 export function ChatPage() {
-  const { setSettingsOpen } = useAppState()
+  const { openSettings } = useAppState()
   const {
     state,
     turns,
@@ -118,7 +132,10 @@ export function ChatPage() {
     }
     const title = titleRef.current || titleFromTurns(turns)
     titleRef.current = title
-    void sessions.save(activeId, turns, { title, model: catalog.selected || null })
+    void sessions.save(activeId, turns, {
+      title,
+      model: catalog.selected || null,
+    })
   }, [busy, turns, activeId, catalog.selected, sessions])
 
   /**
@@ -149,6 +166,15 @@ export function ChatPage() {
     ensureConversation()
     void sendStream(prompt, selectedModel)
     // 发出去就清空输入框：聊天产品的输入框是"待发"区域，不是历史记录。
+    setPrompt("")
+  }
+
+  function submitOnce() {
+    if (!canSend) {
+      return
+    }
+    ensureConversation()
+    void sendOnce(prompt, selectedModel)
     setPrompt("")
   }
 
@@ -235,43 +261,34 @@ export function ChatPage() {
     <div className="flex min-h-0 flex-1 gap-3">
       {/* 宽屏常驻列。窄屏收进 Sheet —— 390px 下再分一列出来，
           对话区只剩一百多像素，没法读。 */}
-      <aside className="hidden w-56 shrink-0 flex-col md:flex">{sessionList}</aside>
+      <aside className="hidden w-56 shrink-0 flex-col md:flex">
+        {sessionList}
+      </aside>
 
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         {/* 顶栏已经写着「对话」，视觉上不再重复标题；但页面对读屏软件要有 h1 */}
         <h1 className="sr-only">对话</h1>
 
-        <div className="flex items-center justify-between gap-2 pb-1">
+        {/* 窄屏才需要这个话题入口；宽屏是左侧常驻列 */}
+        <div className="flex items-center pb-1 md:hidden">
           <Button
             variant="ghost"
             size="sm"
-            className="text-muted-foreground md:hidden"
+            className="text-muted-foreground"
             onClick={() => setSheetOpen(true)}
           >
             <HistoryIcon />
-            会话
-          </Button>
-          <span className="hidden md:inline" />
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={startNewConversation}
-            disabled={busy || turns.length === 0}
-          >
-            <PlusIcon />
-            新建对话
+            话题
           </Button>
         </div>
 
         {/* 对话区：唯一会滚动的地方，内容居中一列 */}
         <div ref={listRef} className="min-h-0 flex-1 overflow-y-auto">
-          <div className="mx-auto flex w-full max-w-3xl flex-col gap-6 py-4">
-            {turns.length === 0 ? (
-              <p className="py-16 text-center text-muted-foreground text-sm">
-                开始新的对话
-              </p>
-            ) : (
-              turns.map((turn, index) => (
+          {turns.length === 0 ? (
+            <EmptyState />
+          ) : (
+            <div className="mx-auto flex w-full max-w-3xl flex-col gap-6 py-4">
+              {turns.map((turn, index) => (
                 <TurnRow
                   key={turn.id}
                   turn={turn}
@@ -292,9 +309,9 @@ export function ChatPage() {
                       : null
                   }
                 />
-              ))
-            )}
-          </div>
+              ))}
+            </div>
+          )}
         </div>
 
         {/* 输入区：常驻底部 */}
@@ -305,18 +322,18 @@ export function ChatPage() {
                 <StateError
                   error={state.error}
                   onRetry={submitStream}
-                  onOpenToken={() => setSettingsOpen(true)}
+                  onOpenToken={() => openSettings("token")}
                 />
               </div>
             ) : null}
 
             {turns.length === 0 ? (
-              <div className="flex flex-wrap items-center gap-1.5 pb-2">
+              <div className="flex flex-wrap items-center justify-center gap-1.5 pb-2">
                 {EXAMPLES.map((text) => (
                   <Button
                     key={text}
                     type="button"
-                    variant="ghost"
+                    variant="outline"
                     size="sm"
                     className="text-muted-foreground"
                     onClick={() => setPrompt(text)}
@@ -348,34 +365,50 @@ export function ChatPage() {
                   )}
                 />
                 <div className="flex items-center gap-1.5 px-1 pt-1">
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    disabled={!canSend}
-                    title="一次性返回，含 token 与成本"
-                    onClick={() => {
-                      ensureConversation()
-                      void sendOnce(prompt, selectedModel)
-                      setPrompt("")
-                    }}
-                  >
-                    {sendingOnce ? <Spinner /> : null}
-                    非流式
-                  </Button>
+                  {/* 次要动作收进 ⋯：非流式是「对照实验」用的，不是每次都要点。
+                      它留在这一页（交接文档 §8.1 要求），但不该和发送键抢位置。 */}
+                  <DropdownMenu>
+                    <DropdownMenuTrigger asChild>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-xs"
+                        aria-label="更多发送方式"
+                        title="更多发送方式"
+                      >
+                        <EllipsisIcon />
+                      </Button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="start" className="w-52">
+                      <DropdownMenuItem
+                        disabled={!canSend}
+                        onSelect={() => {
+                          submitOnce()
+                        }}
+                      >
+                        <ZapIcon />
+                        非流式发送
+                        {sendingOnce ? <Spinner className="ml-auto size-3" /> : null}
+                      </DropdownMenuItem>
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+
+                  <span className="ml-auto text-muted-foreground text-xs tabular-nums">
+                    {prompt.trim().length > 0 ? `${prompt.trim().length} 字` : ""}
+                  </span>
+
                   <ModelPicker
                     catalog={catalog.state}
                     selected={selectedModel}
                     onSelect={catalog.setSelected}
                   />
-                  <span className="ml-auto text-muted-foreground text-xs tabular-nums">
-                    {prompt.trim().length > 0 ? `${prompt.trim().length} 字` : ""}
-                  </span>
+
                   {busy ? (
                     <Button
                       type="button"
                       variant="secondary"
                       size="icon-sm"
+                      className="rounded-full"
                       onClick={stop}
                       aria-label="停止"
                       title="停止"
@@ -386,6 +419,7 @@ export function ChatPage() {
                     <Button
                       type="submit"
                       size="icon-sm"
+                      className="rounded-full"
                       disabled={!canSend}
                       aria-label="发送"
                       title="发送"
@@ -403,6 +437,32 @@ export function ChatPage() {
       <ChatSessionSheet open={sheetOpen} onOpenChange={setSheetOpen}>
         {sessionList}
       </ChatSessionSheet>
+    </div>
+  )
+}
+
+/**
+ * 空对话的样子：居中的头像 + 一句话 + 示例。
+ *
+ * 为什么不是一行「开始新的对话」：空态是第一印象，它会决定用户觉得这是
+ * 「一个还没加载出来的后台页面」还是「一个可以马上开始的产品」。点开就有
+ * 三段示例可点，比让他自己想第一句该问什么友好。
+ *
+ * `min-h-full grid place-items-center`：内容少时垂直居中，内容超高时（390px
+ * 矮屏）仍然是正常的从顶部开始滚，不会被裁掉。
+ */
+function EmptyState() {
+  return (
+    <div className="grid min-h-full place-items-center px-2 py-8">
+      <div className="flex max-w-md flex-col items-center gap-3 text-center">
+        <div className="flex size-12 items-center justify-center rounded-2xl bg-primary text-primary-foreground">
+          <BoxIcon className="size-6" />
+        </div>
+        <p className="font-medium text-lg">你好，我是 LLM App Lab</p>
+        <p className="text-muted-foreground text-sm">
+          从一个问题开始。下面随便点一句，或者直接输入你自己的。
+        </p>
+      </div>
     </div>
   )
 }

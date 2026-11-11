@@ -78,7 +78,7 @@ export function AskSection({
   /** 「同页上下文」：切到检索页，用该片段再查一次。 */
   onSearchSimilar: (query: string, mode: SearchMode) => void
 }) {
-  const { setSettingsOpen } = useAppState()
+  const { openSettings } = useAppState()
   const { state, run, resetSession } = ask
   const setQuestion = onQuestionChange
 
@@ -179,7 +179,7 @@ export function AskSection({
           <StateError
             error={state.error}
             onRetry={() => void run(question, params, askModel)}
-            onOpenToken={() => setSettingsOpen(true)}
+            onOpenToken={() => openSettings("token")}
           />
         ) : null}
 

@@ -27,7 +27,7 @@ type TopBarProps = {
 }
 
 export function TopBar({ tab }: TopBarProps) {
-  const { health, refreshHealth, setSettingsOpen, token } = useAppState()
+  const { health, refreshHealth, openSettings, authRequired } = useAppState()
   const status = describeHealth(health)
   const Icon = tab.icon
 
@@ -84,18 +84,23 @@ export function TopBar({ tab }: TopBarProps) {
 
         <ThemeToggle />
 
-        <Button
-          variant={token ? "ghost" : "outline"}
-          size="sm"
-          onClick={() => {
-            setSettingsOpen(true)
-          }}
-          aria-label="访问令牌"
-          title="访问令牌"
-        >
-          <KeyRoundIcon />
-          <span className="hidden sm:inline">令牌</span>
-        </Button>
+        {/* 只在后端配了 API_TOKEN 时出现：没配时这个按钮指向一个
+            填了也不影响任何请求的输入框，是纯噪音。零散的配置入口
+            统一在左下角，这里不重复。 */}
+        {authRequired ? (
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => {
+              openSettings("token")
+            }}
+            aria-label="访问令牌"
+            title="访问令牌"
+          >
+            <KeyRoundIcon />
+            <span className="hidden sm:inline">令牌</span>
+          </Button>
+        ) : null}
       </div>
     </header>
   )
