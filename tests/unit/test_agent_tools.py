@@ -221,6 +221,17 @@ async def test_query_ticket_db_filters_by_status_and_keyword() -> None:
     assert nothing.ok is True
     assert nothing.content == "没有符合条件的工单。"
 
+    # 按工单号查必须命中。这条是浏览器真机验收时抓到的：模型很自然会拿工单号
+    # 当 keyword 传，而原先只匹配标题与标签，于是「查 TK-1002」稳定返回
+    # 「没有符合条件的工单」且 ok=True —— 模型如实转达，用户拿到错误结论。
+    by_id = await registry.invoke("query_ticket_db", {"keyword": "TK-1002"})
+    assert by_id.data is not None and by_id.data["count"] == 1
+    assert "TK-1002" in by_id.content
+
+    # 大小写不该影响：模型可能传 tk-1002。
+    lower = await registry.invoke("query_ticket_db", {"keyword": "tk-1002"})
+    assert lower.data is not None and lower.data["count"] == 1
+
 
 async def test_get_device_status_reports_unknown_device() -> None:
     registry = build_default_registry()

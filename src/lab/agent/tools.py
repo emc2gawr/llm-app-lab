@@ -650,17 +650,27 @@ def build_default_registry(
         keyword: str | None = None,
         limit: int = 10,
     ) -> ToolResult:
-        """按状态与关键字过滤工单；两个条件都不传就返回全部（最多 limit 条）。"""
+        """按状态与关键字过滤工单；两个条件都不传就返回全部（最多 limit 条）。
+
+        `keyword` 同时匹配工单号、标题与标签 —— 工具描述里写了「问到具体工单号
+        时用它」，实现必须跟上：只匹配标题/标签时按单号查会稳定返回空结果，
+        而 `ok` 仍是 True，模型会如实转达「查无此单」，用户拿到错误结论。
+        """
         rows = list(_TICKETS)
         if status:
             normalized = status.strip().lower()
             rows = [row for row in rows if row["status"] == normalized]
         if keyword:
             needle = keyword.strip().lower()
+            # 工单号也要匹配：用户和模型最自然的用法就是「查 TK-1002」。
+            # 只匹配标题与标签时，按单号查会稳定返回「没有符合条件的工单」，
+            # 而工具仍是 ok=True —— 模型会如实转达「查无此单」，整条链路
+            # 没有任何地方报错，用户拿到的是错误结论。
             rows = [
                 row
                 for row in rows
-                if needle in str(row["title"]).lower()
+                if needle in str(row["ticket_id"]).lower()
+                or needle in str(row["title"]).lower()
                 or any(needle in str(tag).lower() for tag in row["tags"])
             ]
         capped = max(1, min(limit, 20))
