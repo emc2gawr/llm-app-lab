@@ -1,0 +1,226 @@
+"""W7-D4 补：工具超时与断开检查的回归测试。
+
+这两个都是「静默失效」类问题，只有测试能钉住：
+
+1. **工具超时**：不加超时时，卡住的工具会让请求一直挂着 —— 从外部看是「转圈」，
+   日志里没有错误（请求还没结束），几乎不可能通过观察发现。测试直接断言
+   「长时间不返回的工具被放弃，且返回可读错误而不是抛异常」。
+2. **断开检查**：心跳分支里 `continue` 绕过 `is_disconnected()` 时，行为是
+   「客户端已断开、服务端还在跑」。这个只在长步骤 + 客户端断开时出现，手工点
+   浏览器基本撞不到。测试用「记录被调几次」的假 request 直接钉住结构。
+
+两个用例都不碰真网络、真数据库。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import time
+from collections.abc import AsyncIterator
+from typing import Any
+
+from lab.agent.loop import AgentEvent, AgentFinished, TextDelta, ToolExecuted, run_agent
+from lab.agent.tools import ToolRegistry, ToolResult
+from lab.api.agent_routes import _agent_sse
+from lab.core.client import LLMClient
+from lab.core.config import Settings
+from lab.core.router import Deployment
+from lab.providers.base import ToolCall
+from lab.providers.mock import MockProvider
+
+
+def _settings() -> Settings:
+    return Settings.model_validate({"LLM_API_KEY": "sk-test"})
+
+
+def _client(provider: MockProvider) -> LLMClient:
+    return LLMClient([Deployment(provider, "mock/mock-chat")], settings=_settings())
+
+
+async def _collect(client: LLMClient, registry: ToolRegistry, **kwargs: Any) -> list[Any]:
+    events: list[Any] = []
+    async for event in run_agent(
+        client=client,
+        registry=registry,
+        messages=[{"role": "user", "content": "算一下"}],
+        **kwargs,
+    ):
+        events.append(event)
+    return events
+
+
+# --------------------------------------------------------------- 工具超时
+
+
+class _HangingHandler:
+    """永不返回的工具，用来验证超时确实生效。
+
+    记录 `cancelled`：超时如果真的取消了协程，`finally` 会跑到；如果只是
+    「调用方不等了、协程还在后台跑」，这里会保持 `False` —— 那种超时是假的，
+    token 该烧还是烧。
+    """
+
+    def __init__(self) -> None:
+        self.calls = 0
+        self.cancelled = False
+
+    async def __call__(self) -> ToolResult:
+        self.calls += 1
+        try:
+            await asyncio.sleep(60)
+        except asyncio.CancelledError:
+            self.cancelled = True
+            raise
+        return ToolResult(ok=True, content="不该走到这里")
+
+
+async def test_hanging_tool_is_abandoned_and_reports_readable_error() -> None:
+    """卡住的工具必须被放弃，且结果是给模型看的文本，不是抛异常。
+
+    不这么做时 `run_agent` 会一直等在 `registry.invoke` 上，请求永不结束。
+    """
+    hang = _HangingHandler()
+    registry = ToolRegistry()
+    registry.tool(name="slow_tool", description="测试用：会卡住不返回")(hang)
+
+    provider = MockProvider(
+        settings=_settings(),
+        content="工具超时了，我直接回答。",
+        tool_call_rounds=[[ToolCall(id="call-1", name="slow_tool", arguments="{}")]],
+    )
+
+    started = time.perf_counter()
+    events = await _collect(_client(provider), registry, tool_timeout_s=0.05)
+    elapsed = time.perf_counter() - started
+
+    executed = [event for event in events if isinstance(event, ToolExecuted)]
+    assert len(executed) == 1
+    assert executed[0].ok is False
+    assert "超时" in (executed[0].error or "")
+    assert "不要用同样的参数重试" in (executed[0].error or "")
+
+    # 超时后循环必须走完，而不是把异常抛给调用方。
+    assert isinstance(events[-1], AgentFinished)
+    assert events[-1].stop_reason == "final"
+    # 关键：协程真被取消了，不是「调用方不等了但工具还在后台跑」。
+    assert hang.cancelled is True
+    # 0.05s 的超时不该让测试真的等 60s。
+    assert elapsed < 10
+
+
+async def test_tool_timeout_does_not_hide_fast_tools() -> None:
+    """超时只影响慢工具；正常工具的结果不能被吃掉。"""
+    registry = ToolRegistry()
+
+    @registry.tool(name="fast_tool", description="测试用：立刻返回")
+    async def fast_tool() -> ToolResult:
+        return ToolResult(ok=True, content="算完了：42")
+
+    provider = MockProvider(
+        settings=_settings(),
+        content="答案是 42。",
+        tool_call_rounds=[[ToolCall(id="call-1", name="fast_tool", arguments="{}")]],
+    )
+
+    events = await _collect(_client(provider), registry, tool_timeout_s=30.0)
+    executed = [event for event in events if isinstance(event, ToolExecuted)]
+
+    assert len(executed) == 1
+    assert executed[0].ok is True
+    assert "42" in executed[0].content
+
+
+# --------------------------------------------------------------- 断开检查
+
+
+class _CountingRequest:
+    """记录 `is_disconnected()` 被调了几次。
+
+    真实 `Request.is_disconnected()` 读的是 ASGI 层已缓存的标志位，便宜到
+    可以每次循环都查。这个替身把「被调次数」暴露出来，让「心跳分支绕过了
+    检查」这种结构问题变成可断言的。
+    """
+
+    def __init__(self, *, disconnected_after: int | None = None) -> None:
+        self.calls = 0
+        self._after = disconnected_after
+
+    async def is_disconnected(self) -> bool:
+        self.calls += 1
+        if self._after is None:
+            return False
+        return self.calls > self._after
+
+
+def _slow_events() -> AsyncIterator[str]:
+    """两段各 0.12s 的等待，中间没有产出 —— 心跳一定插得进来。"""
+
+    async def _gen() -> AsyncIterator[str]:
+        await asyncio.sleep(0.12)
+        yield "first"
+        await asyncio.sleep(0.12)
+        yield "second"
+
+    return _gen()
+
+
+async def test_disconnect_is_checked_during_heartbeats() -> None:
+    """心跳期间必须查断开。
+
+    改之前：`if item is None: yield PING; continue` 让长步骤期间一次都不查，
+    实测 11 个心跳里 0 次检查（只在最后真事件到达时查了 1 次）。
+    """
+    request = _CountingRequest()
+    lines: list[str] = []
+    async for line in _agent_sse(
+        events=_slow_events(),  # type: ignore[arg-type]
+        request=request,  # type: ignore[arg-type]
+        request_id="req-test",
+        created=1,
+        model="mock-chat",
+        ledger=None,
+        interval=0.02,
+    ):
+        lines.append(line)
+
+    pings = sum(1 for line in lines if ": ping" in line)
+    # 前提：确实产生了心跳，否则这个用例没覆盖到目标分支。
+    assert pings >= 2
+    # 核心断言：断开检查次数不少于心跳数 —— 每个心跳都该配一次检查。
+    assert request.calls >= pings
+
+
+async def test_disconnect_stops_the_stream_immediately() -> None:
+    """客户端断开后立刻停，而不是把这一轮跑完。
+
+    `disconnected_after=1` 表示第 2 次检查就返回 True。改之前流会把业务事件
+    一直产出（检查只在真事件时发生、被心跳跳过了大部分机会）；改之后应该在
+    第 2 次检查处就 return。
+
+    事件必须是**真的 `AgentEvent` 实例**（这里是 `TextDelta`）：`_agent_sse`
+    按 `isinstance` 分派，裸字符串匹配不到任何分支、不会产出帧 —— 那样写的话
+    这个用例在旧代码上也会通过，等于什么都没测。
+    """
+
+    async def _gen() -> AsyncIterator[AgentEvent]:
+        for index in range(5):
+            await asyncio.sleep(0.12)
+            yield TextDelta(text=f"片段{index}")
+
+    request = _CountingRequest(disconnected_after=1)
+    lines: list[str] = []
+    async for line in _agent_sse(
+        events=_gen(),
+        request=request,  # type: ignore[arg-type]
+        request_id="req-test",
+        created=1,
+        model="mock-chat",
+        ledger=None,
+        interval=0.02,
+    ):
+        lines.append(line)
+
+    # 第二个事件起就不该再有任何正文帧被写出去。
+    assert not any("片段" in line for line in lines)
+    # 断开检查确实被调到了触发条件（第 2 次返回 True）。
+    assert request.calls == 2

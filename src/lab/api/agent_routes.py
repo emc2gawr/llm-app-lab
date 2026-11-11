@@ -426,12 +426,18 @@ async def _agent_sse(
 
     try:
         async for item in _with_heartbeat(events, interval=interval):
+            # 断开检查放在最前面，对心跳和真事件一视同仁。
+            #
+            # 这里曾经写反过：`item is None` 分支 `continue` 掉了下面的检查，
+            # 而心跳恰恰只在「长时间没产出」时出现 —— 最该被放弃的步骤反而
+            # 永远检测不到断开。实测一个 1.2s 的步骤期间心跳发了 11 个，
+            # is_disconnected() 只被调了 1 次（步骤返回之后）。
+            if await request.is_disconnected():
+                return
             if item is None:
                 # 只发 SSE 注释行：客户端按规范忽略，网关却能看到字节在流动。
                 yield PING_FRAME
                 continue
-            if await request.is_disconnected():
-                return
 
             if isinstance(item, StepStarted):
                 yield sse_data(

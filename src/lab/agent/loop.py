@@ -1,4 +1,4 @@
-"""W7-M3：手写 Agent 循环（状态机 + 三道护栏）。
+"""W7-M3：手写 Agent 循环（状态机 + 四道护栏）。
 
 这个模块就是课程 D1 要求「手写 ≤150 行最小循环」的那部分，只是补齐了护栏。
 刻意不引入 LangGraph / LangChain：本仓库的 `LLMClient` 已经把熔断、重试、
@@ -18,7 +18,7 @@
 既多花钱又多等一个往返，而且两次生成的措辞会不一样 —— 前端已经收到第一份文本，
 再收到第二份就会重复。只有被护栏打断时，历史里根本没有最终回答，才必须补一轮。
 
-## 三道护栏各自的依据
+## 四道护栏各自的依据
 
 1. **`max_steps = 6`**：D5 评测里最长的一条链路是 3 步（检索 → 取上下文 → 计算），
    留一倍余量。设 20 不是「更安全」，而是让一个跑飞的循环多烧 14 轮 token。
@@ -32,6 +32,13 @@
 3. **`token_budget = 40_000`**：`max_steps` 管的是轮数，管不了「历史膨胀」。
    工具如果返回一大团文本进历史，每一轮都要重发它。实测单轮约 900 token，
    6 轮正常在 6_000 上下；40_000 是给「工具返回了大块内容」留的兜底，不是紧预算。
+4. **`tool_timeout_s = 30.0`**：前三道管的是「轮数、重复、总量」，都不管
+   「某一步内部卡住不返回」。工具是裸 await，没有超时的话一个网络挂死的
+   工具会让整个请求一直挂到网关掐连接 —— 用户看到的是一直转圈，日志里
+   什么都不报（因为请求还没结束）。实测 5 个内置工具全部在 0.1 ms 量级，
+   最慢的 `search_knowledge` 也就 28.6–90.4 ms，30 s 是给真故障留的，
+   不是紧预算。超时按「工具调用」计，不按「一步」计：一步里可能并行打了
+   多个工具，一个卡住不该连累其他工具的结果。
 """
 
 from __future__ import annotations
@@ -55,6 +62,9 @@ DEFAULT_TOKEN_BUDGET: Final[int] = 40_000
 
 #: 同一 `(工具名, 参数)` 允许连续执行的次数；第 `max_repeats + 1` 次会被拦下。
 DEFAULT_MAX_REPEATS: Final[int] = 2
+
+#: 单个工具的墙钟上限（秒）。依据见模块 docstring 第 4 条。
+DEFAULT_TOOL_TIMEOUT_S: Final[float] = 30.0
 
 #: 第 2 次同参调用时追加到工具结果末尾的提示。
 REPEAT_HINT: Final[str] = (
@@ -312,6 +322,45 @@ def _apply_repeat_hint(result: ToolResult) -> ToolResult:
     return result.model_copy(update={"error": f"{result.error or ''}\n\n{REPEAT_HINT}"})
 
 
+def _tool_timeout_result(name: str, timeout_s: float) -> ToolResult:
+    """超时后的工具结果：转成模型可读文本，而不是抛异常。
+
+    抛异常会让整个 HTTP 请求 500/502，而「一个工具慢了」不该让用户丢掉
+    已经跑出来的前几步结果。转成 `role=tool` 的错误文本喂回去，模型还能
+    用别的信息作答 —— 这与课程点名要防的「工具报错直接 raise」是同一个原则。
+    """
+    return ToolResult(
+        ok=False,
+        error=(
+            f"工具执行超时（{timeout_s:.0f} 秒未返回），已放弃：{name}。"
+            "不要用同样的参数重试，改用其它工具或直接用已有信息作答。"
+        ),
+        data={"tool": name, "timeout": True},
+    )
+
+
+async def _invoke_with_timeout(
+    registry: ToolRegistry,
+    name: str,
+    arguments: str,
+    timeout_s: float,
+) -> ToolResult:
+    """执行工具，超过 `timeout_s` 就放弃并返回可读错误。
+
+    这里的 `wait_for` 是能真正取消上游的 —— `registry.invoke` 是纯
+    `async def`，handler 内部没有 `to_thread`。这和 `agent_routes` 里
+    「心跳不能对 `to_thread` 用 `wait_for`」是两回事，别照抄那处的结论。
+
+    `wait_for` 会等取消落地再返回，所以如果某个 handler 捕获了
+    `BaseException`（`except Exception` 抓不住 `CancelledError`，但
+    `BaseException` 能），超时会静默失效。工具实现里不要那么写。
+    """
+    try:
+        return await asyncio.wait_for(registry.invoke(name, arguments), timeout=timeout_s)
+    except TimeoutError:
+        return _tool_timeout_result(name, timeout_s)
+
+
 # ------------------------------------------------------------------------ 主循环
 
 
@@ -326,6 +375,7 @@ async def run_agent(
     max_steps: int = DEFAULT_MAX_STEPS,
     token_budget: int = DEFAULT_TOKEN_BUDGET,
     max_repeats: int = DEFAULT_MAX_REPEATS,
+    tool_timeout_s: float = DEFAULT_TOOL_TIMEOUT_S,
     system_prompt: str | None = DEFAULT_SYSTEM_PROMPT,
 ) -> AsyncIterator[AgentEvent]:
     """跑一轮完整对话，吐出事件流。
@@ -429,7 +479,9 @@ async def run_agent(
                     data={"tool": call.name, "blocked": True, "repeat_count": times},
                 )
             else:
-                result = await registry.invoke(call.name, call.arguments)
+                result = await _invoke_with_timeout(
+                    registry, call.name, call.arguments, tool_timeout_s
+                )
                 # 第 2 次同参仍然执行，但结果里追加提示；第 3 次起上面已拦下，
                 # 不能再追加（拦下的错误信息本身就是完整说明）。
                 if times >= 2:
