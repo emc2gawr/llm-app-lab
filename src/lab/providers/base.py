@@ -35,7 +35,9 @@ from lab.core.errors import (
 class LLMRequest:
     """统一的调用请求：所有 provider 都接收这个结构。"""
 
-    messages: list[dict[str, str]]
+    # 为什么是 Any 而不是 str：工具调用轮的 `assistant` 消息要带 `tool_calls`
+    # （值是对象数组），`tool` 消息要带 `tool_call_id`，都不再是 str。
+    messages: list[dict[str, Any]]
     model: str
     temperature: float = 0.7
     max_tokens: int | None = None
@@ -43,6 +45,23 @@ class LLMRequest:
     # OpenAI 兼容的 structured output 开关，例如 {"type": "json_object"}。
     # 放在统一请求里而不是 API 层，保证所有 provider 都能复用同一套模板方法。
     response_format: dict[str, Any] | None = None
+    # W7：Function Calling 的工具清单（OpenAI 的 `tools` 数组）。
+    # 不传 = 不带工具，与 W1–W6 的行为完全一致。
+    tools: list[dict[str, Any]] | None = None
+
+
+@dataclass(frozen=True)
+class ToolCall:
+    """模型请求的一次工具调用。
+
+    `arguments` 故意保留成**原始 JSON 字符串**，不在 provider 层解析：
+    模型偶尔会给出坏 JSON（缺引号、尾逗号），解析失败要交给上层用
+    `json_repair` 兜底并把错误喂回模型自纠错，而不是在这里抛异常把整轮打断。
+    """
+
+    id: str
+    name: str
+    arguments: str
 
 
 @dataclass
@@ -56,6 +75,12 @@ class LLMResponse:
     cost_usd: float = 0.0
     latency_ms: int = 0
     raw: dict[str, Any] | None = None
+    # W7：模型要求的工具调用。可能一次多个，调用方必须全部执行并逐一回填
+    # `tool_call_id`——少回填一个上游会直接 400。
+    tool_calls: list[ToolCall] | None = None
+    # 上游的 `finish_reason`（"stop" / "tool_calls" / "length" …）。
+    # 注意不能用 `content` 是否为空判断有没有工具调用：实测两者会同时非空。
+    finish_reason: str | None = None
 
 
 @dataclass(frozen=True)

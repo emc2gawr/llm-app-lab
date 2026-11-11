@@ -103,17 +103,22 @@ class LLMClient:
 
     def complete(
         self,
-        prompt: str | list[dict[str, str]],
+        prompt: str | list[dict[str, Any]],
         *,
         temperature: float = 0.7,
         max_tokens: int | None = None,
         response_format: dict[str, Any] | None = None,
         model: str | None = None,
+        tools: list[dict[str, Any]] | None = None,
     ) -> LLMResponse:
         """调一次模型：字符串会自动包装成 user message。
 
         `response_format` 透传给 provider；例如 `{"type": "json_object"}` 会启用
         OpenAI 兼容的 JSON mode。是否真正遵守格式仍靠上层再做 Pydantic 校验。
+
+        `tools` 是 W7 新增的 Function Calling 工具清单（OpenAI 的 `tools` 数组）。
+        传了它上游可能返回 `tool_calls` 而不是文本，那时代理循环（`lab.agent`）
+        要自己执行工具再回填；本方法只负责透传，不判断内容也不执行工具。
 
         `model` 是 W6.5 二期新增的**可选**目标模型（`provider/name` 全名）。
         不传 = `self.default_model`，与之前完全一致；传了就在 `FallbackChain`
@@ -126,6 +131,7 @@ class LLMClient:
             temperature=temperature,
             max_tokens=max_tokens,
             response_format=response_format,
+            tools=tools,
         )
         response = self.chain.complete(request)
         self.total_cost_usd += response.cost_usd
@@ -134,7 +140,7 @@ class LLMClient:
 
     def stream(
         self,
-        prompt: str | list[dict[str, str]],
+        prompt: str | list[dict[str, Any]],
         *,
         temperature: float = 0.7,
         max_tokens: int | None = None,
