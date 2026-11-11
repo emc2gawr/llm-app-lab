@@ -30,6 +30,26 @@ class Embedder(Protocol):
         ...
 
     @property
+    def model(self) -> str:
+        """真正被调用的模型名。
+
+        接口回显必须读这个属性，不能读 `Settings` 里那个"看起来像默认值"的字段：
+        `EMBEDDING_PROVIDER=local` 时真正干活的是 `local_embedding_model`，
+        而 `embedding_model` 仍然是 DashScope 的默认值 —— 照着配置回显的话，
+        界面会长期显示一个从来没被调用过的模型名。
+        """
+        ...
+
+    @property
+    def provider(self) -> str:
+        """这个 embedder 的来源：`api` / `local` / `hash`。
+
+        同样只能来自对象本身：调用方可以显式传 `make_embedder(settings, kind="hash")`
+        绕过配置，此时 `settings.embedding_provider` 是错的。
+        """
+        ...
+
+    @property
     def api_calls(self) -> int:
         """累计发出的请求数（含重试）。"""
         ...

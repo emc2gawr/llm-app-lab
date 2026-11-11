@@ -72,6 +72,10 @@ class RerankMeta(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     applied: bool = Field(description="是否真正做了精排")
+    model: str | None = Field(
+        default=None,
+        description="实际调用的重排模型名；未生效时为 null（没走完一轮）",
+    )
     candidates: int = Field(description="送进重排的候选条数")
     took_ms: float = Field(description="重排调用耗时（毫秒）")
     tokens: int = Field(description="本次重排消耗的 token 数")
@@ -85,13 +89,19 @@ class SearchResponse(BaseModel):
     `model` / `provider` / `dim` 回显是刻意留的：换了 embedding 模型之后
     "同一个 query 结果差很多"，第一件要确认的事就是这次用的是哪个模型、
     多少维 —— 这两个数字必须出现在响应里，而不是只写在日志里。
+
+    `model` 之所以可空：`mode=bm25` 根本不调用 embedding（省掉一次网络往返），
+    此时回一个模型名是在说谎。前端按 null 显示「未使用向量检索」。
     """
 
     model_config = ConfigDict(frozen=True)
 
     query: str = Field(description="原始查询文本")
     top_k: int = Field(description="请求的条数")
-    model: str = Field(description="embedding 模型名")
+    model: str | None = Field(
+        default=None,
+        description="embedding 模型名；mode=bm25 时为 null（那次请求没有向量化）",
+    )
     provider: str = Field(description="embedding 提供方：api / hash / local")
     mode: str = Field(default="vector", description="检索模式：vector / bm25 / hybrid")
     dim: int = Field(description="查询向量维度")
@@ -100,6 +110,29 @@ class SearchResponse(BaseModel):
     rerank: RerankMeta | None = Field(
         default=None, description="精排信息；请求 rerank=false 时为 null"
     )
+
+
+class IndexInfoResponse(BaseModel):
+    """`GET /v1/index-info` 的结果：索引与精排**当前**配置的是哪个模型。
+
+    与 `SearchResponse` 的 `model` / `provider` / `dim` 重复是有意的：那几个字段
+    只在「这次真的检索了一次」之后才有值，而这个端点要能在一次检索都没发生时
+    就把配置说清楚 —— 检索页的空状态下也要能显示「你现在的向量是谁算的」。
+
+    字段名带 `embedding_` 前缀而不是复用 `model` / `provider`：这个响应里
+    同时有 embedding 与 rerank 两套模型，裸名会让读的人分不清说的是哪一个。
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    embedding_provider: str = Field(description="embedding 提供方：api / local / hash")
+    embedding_model: str = Field(description="embedding 模型名（真正会被调用的那个）")
+    dim: int = Field(description="向量维度；与 chunks.embedding 的列宽一致")
+    rerank_enabled: bool = Field(description="是否开启精排（对应 RERANK_ENABLED）")
+    rerank_provider: str | None = Field(
+        default=None, description="重排提供方：api / local；关掉精排时为 null"
+    )
+    rerank_model: str | None = Field(default=None, description="重排模型名；关掉精排时为 null")
 
 
 def hit_to_out(hit: Any) -> SearchHitOut:

@@ -68,6 +68,10 @@ class _FakeClient:
         self._per_call_tokens = tokens
         self.seen_documents: list[str] = []
 
+    @property
+    def model(self) -> str:
+        return "fake-rerank"
+
     async def rerank(
         self,
         query: str,

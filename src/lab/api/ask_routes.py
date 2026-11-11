@@ -131,6 +131,8 @@ def register_ask_routes(app: FastAPI) -> None:
                 usage=_usage_out(0, 0, 0, 0.0),
                 model=settings.llm_model,
                 provider="none",
+                # 寒暄不检索，所以没有 embedding 模型可言。
+                embedding_model=None,
                 mode=payload.mode,
                 rerank=None,
                 took_ms=round((time.perf_counter() - started) * 1000, 1),
@@ -177,6 +179,7 @@ def register_ask_routes(app: FastAPI) -> None:
             if outcome is None
             else RerankMeta(
                 applied=outcome.applied,
+                model=outcome.model,
                 candidates=outcome.candidates,
                 took_ms=outcome.took_ms,
                 tokens=outcome.tokens,
@@ -213,6 +216,8 @@ def register_ask_routes(app: FastAPI) -> None:
                 usage=_usage_out(0, 0, 0, 0.0),
                 model=settings.llm_model,
                 provider="none",
+                # 拒答发生在检索之后：这次确实算了向量（bm25 除外），模型名照实回显。
+                embedding_model=None if payload.mode == "bm25" else embedder.model,
                 mode=payload.mode,
                 rerank=rerank_meta,
                 took_ms=round((time.perf_counter() - started) * 1000, 1),
@@ -233,6 +238,7 @@ def register_ask_routes(app: FastAPI) -> None:
                 client=client,
                 settings=settings,
                 history=history_text,
+                model=payload.model,
             )
         )
 
@@ -295,6 +301,7 @@ def register_ask_routes(app: FastAPI) -> None:
             ),
             model=generated.model,
             provider=generated.provider,
+            embedding_model=None if payload.mode == "bm25" else embedder.model,
             mode=payload.mode,
             rerank=rerank_meta,
             took_ms=round((time.perf_counter() - started) * 1000, 1),

@@ -39,7 +39,13 @@ from lab.api.rag_deps import (
     SearcherDep,
     SessionDep,
 )
-from lab.api.rag_schemas import DocumentOut, RerankMeta, SearchResponse, hit_to_out
+from lab.api.rag_schemas import (
+    DocumentOut,
+    IndexInfoResponse,
+    RerankMeta,
+    SearchResponse,
+    hit_to_out,
+)
 from lab.core.config import get_settings
 from lab.core.errors import AppError
 from lab.db.models import Document
@@ -47,6 +53,7 @@ from lab.rag.errors import EmbeddingError, UnsupportedFormatError
 from lab.rag.hybrid import DEFAULT_RRF_K
 from lab.rag.lexical import BM25Params
 from lab.rag.parsing import SUPPORTED_SUFFIXES
+from lab.rag.rerank.pipeline import rerank_model_name
 from lab.rag.upload import save_upload
 
 #: 检索返回条数的上限。20 是"够调试页看一屏"的量级；再大就该上 rerank 而不是堆 top_k。
@@ -222,8 +229,8 @@ def register_rag_routes(app: FastAPI) -> None:
                 query=q,
                 top_k=resolved_top_k,
                 mode=mode,
-                model=settings.embedding_model,
-                provider=settings.embedding_provider,
+                model=None,
+                provider=embedder.provider,
                 dim=0,
                 took_ms=int((time.perf_counter() - started) * 1000),
                 hits=[hit_to_out(hit) for hit in final_hits],
@@ -231,6 +238,7 @@ def register_rag_routes(app: FastAPI) -> None:
                 if outcome is None
                 else RerankMeta(
                     applied=outcome.applied,
+                    model=outcome.model,
                     candidates=outcome.candidates,
                     took_ms=outcome.took_ms,
                     tokens=outcome.tokens,
@@ -265,8 +273,8 @@ def register_rag_routes(app: FastAPI) -> None:
             query=q,
             top_k=resolved_top_k,
             mode=mode,
-            model=settings.embedding_model,
-            provider=settings.embedding_provider,
+            model=embedder.model,
+            provider=embedder.provider,
             dim=len(vector),
             took_ms=int((time.perf_counter() - started) * 1000),
             hits=[hit_to_out(hit) for hit in final],
@@ -274,12 +282,45 @@ def register_rag_routes(app: FastAPI) -> None:
             if outcome is None
             else RerankMeta(
                 applied=outcome.applied,
+                model=outcome.model,
                 candidates=outcome.candidates,
                 took_ms=outcome.took_ms,
                 tokens=outcome.tokens,
                 overlap=outcome.overlap,
                 reason=outcome.reason,
             ),
+        )
+
+    @app.get(
+        "/v1/index-info",
+        tags=["rag"],
+        summary="索引与精排当前用的是哪个模型（只读）",
+        dependencies=[Depends(require_token)],
+    )
+    def index_info(embedder: EmbedderDep) -> IndexInfoResponse:
+        """回答「为什么检索页没有模型可选」。
+
+        检索用的 embedding 模型是**索引的时候**定下来的：`chunks.embedding` 存的是
+        某一次 embedding 调用产出的向量。换了模型之后 query 与库里的向量不在同一个
+        空间里 —— 余弦距离照样算得出来、照样返回 200，但排序是噪声。
+        「看起来正常的错答案」比直接报错恶劣，所以这个值只读：改它要重建全部向量。
+
+        生成段的模型（`/v1/ask` 的 `model`、对话页的模型选择器）是另一件事，
+        那个可以按请求切换，不在这里。
+
+        `embedding_model` 取自 embedder 对象本身而不是 `settings.embedding_model`：
+        `EMBEDDING_PROVIDER=local` 时真正干活的是 `local_embedding_model`，
+        照配置回显会长期显示一个从没被调用过的名字。
+        """
+        settings = get_settings()
+        enabled = settings.rerank_enabled
+        return IndexInfoResponse(
+            embedding_provider=embedder.provider,
+            embedding_model=embedder.model,
+            dim=embedder.dim,
+            rerank_enabled=enabled,
+            rerank_provider=settings.rerank_provider if enabled else None,
+            rerank_model=rerank_model_name(settings),
         )
 
 

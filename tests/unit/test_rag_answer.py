@@ -51,10 +51,20 @@ class _FakeClient:
         self._completion_tokens = completion_tokens
 
     def complete(
-        self, messages: Any, *, temperature: float, max_tokens: int | None = None
+        self,
+        messages: Any,
+        *,
+        temperature: float,
+        max_tokens: int | None = None,
+        model: str | None = None,
     ) -> LLMResponse:
         self.calls.append(
-            {"messages": messages, "temperature": temperature, "max_tokens": max_tokens}
+            {
+                "messages": messages,
+                "temperature": temperature,
+                "max_tokens": max_tokens,
+                "model": model,
+            }
         )
         return LLMResponse(
             content=self._content,

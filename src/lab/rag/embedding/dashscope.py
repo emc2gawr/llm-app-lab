@@ -89,6 +89,14 @@ class DashScopeEmbedder:
         return self._dim
 
     @property
+    def model(self) -> str:
+        return self._model
+
+    @property
+    def provider(self) -> str:
+        return "api"
+
+    @property
     def api_calls(self) -> int:
         return self._api_calls
 

@@ -207,7 +207,9 @@ async def index_document(
         content_hash=document_hash,
         page_count=parsed.page_count,
         status="indexed",
-        meta=_document_meta(cleaned, drafts, settings, chunk_size=size, chunk_overlap=gap),
+        meta=_document_meta(
+            cleaned, drafts, settings, embedder=embedder, chunk_size=size, chunk_overlap=gap
+        ),
     )
     session.add(document)
     # flush 拿到 document.id（PgUUID 的 server_default 在 INSERT 之后才生成）。
@@ -253,6 +255,7 @@ def _document_meta(
     drafts: Sequence[ChunkDraft],
     settings: Settings,
     *,
+    embedder: Embedder,
     chunk_size: int,
     chunk_overlap: int,
 ) -> dict[str, Any]:
@@ -275,9 +278,12 @@ def _document_meta(
             "tables": sum(1 for draft in drafts if draft.kind == "table"),
             "notes": sum(1 for draft in drafts if draft.kind == "notes"),
         },
+        # 这三行必须来自"实际算向量的那个对象"。写过 `settings.embedding_model`
+        # 一次，结果整库的 meta 都记着一个从来没被调用过的模型名 —— 之后所有
+        # "这批向量是哪个模型算的"排查都建立在脏数据上。
         "embedding": {
-            "provider": settings.embedding_provider,
-            "model": settings.embedding_model,
-            "dim": settings.embedding_dim,
+            "provider": embedder.provider,
+            "model": embedder.model,
+            "dim": embedder.dim,
         },
     }

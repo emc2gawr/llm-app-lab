@@ -45,6 +45,15 @@ class AskRequest(BaseModel):
         max_length=64,
         description="会话 id；同一通对话里保持不变。不传则服务端生成并在响应里返回",
     )
+    model: str | None = Field(
+        default=None,
+        max_length=128,
+        description=(
+            "生成段用的模型（`provider/name` 全名，见 GET /v1/models）；不传则用默认模型。"
+            "只影响生成，不会改变检索用的 embedding 模型 —— 库里的向量是入库时那个模型算的，"
+            "请求时换模型只会得到噪声排序"
+        ),
+    )
 
 
 class AskCitationOut(BaseModel):
@@ -84,6 +93,10 @@ class AskResponse(BaseModel):
     usage: UsageOut
     model: str
     provider: str
+    embedding_model: str | None = Field(
+        default=None,
+        description="检索段用的 embedding 模型；mode=bm25 时为 null（那次没有向量化）",
+    )
     mode: Literal["vector", "bm25", "hybrid"]
     rerank: RerankMeta | None = None
     took_ms: float = Field(description="端到端耗时（检索 + 精排 + 生成）")

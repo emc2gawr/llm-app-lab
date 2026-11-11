@@ -35,6 +35,15 @@ class HashEmbedder:
         return self._dim
 
     @property
+    def model(self) -> str:
+        """没有"模型"可言，但协议要求回显 —— 带上维度才能区分 4 维测试与 1024 维真表。"""
+        return f"hash-{self._dim}"
+
+    @property
+    def provider(self) -> str:
+        return "hash"
+
+    @property
     def api_calls(self) -> int:
         """永远 0：这个实现不发请求。保留属性是为了满足 `Embedder` 协议。"""
         return self._api_calls

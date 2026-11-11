@@ -104,6 +104,11 @@ class RerankClient:
         self.calls = 0
         self.tokens = 0
 
+    @property
+    def model(self) -> str:
+        """实际被调用的重排模型名（回显用，不参与排序）。"""
+        return self._model
+
     @classmethod
     def from_settings(cls, settings: Settings | None = None) -> RerankClient:
         """从配置构造：`RERANK_API_KEY` 为空时回退到 `EMBEDDING_API_KEY`。"""

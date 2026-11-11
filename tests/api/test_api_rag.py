@@ -58,6 +58,14 @@ class _FakeEmbedder:
         return _DIM
 
     @property
+    def model(self) -> str:
+        return "fake-embedding"
+
+    @property
+    def provider(self) -> str:
+        return "api"
+
+    @property
     def api_calls(self) -> int:
         return len(self.calls)
 
@@ -321,8 +329,10 @@ def test_search_returns_hits_with_provenance(
     assert body["query"] == "向量索引怎么建"
     assert body["top_k"] == 2
     assert body["dim"] == _DIM
-    assert body["provider"] == get_settings().embedding_provider
-    assert body["model"] == get_settings().embedding_model
+    # 回显来自 embedder 对象本身，不是 .env 里的默认值：`EMBEDDING_PROVIDER=local`
+    # 时真正干活的是 local_embedding_model，照着配置回显会长期显示一个没被调用过的名字。
+    assert body["provider"] == "api"  # 这个替身的 provider
+    assert body["model"] == "fake-embedding"
     assert len(body["hits"]) == 2
     first = body["hits"][0]
     assert first["document_id"] == str(_DOC_ID)
@@ -470,3 +480,81 @@ def test_search_validates_retrieval_tuning_knobs(
 
     assert response.status_code == 422
     assert "hybrid_top_k" not in seen
+
+
+# ---------------------------------------------------------------------------
+# W6.5 补 3：`GET /v1/index-info`
+# ---------------------------------------------------------------------------
+
+
+def test_index_info_reports_embedder_object_not_settings(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """回显必须来自 embedder 对象，不是 `.env` 里的默认值。
+
+    这是本轮修的「界面显示的模型是错的」那个 bug 的反向断言：只要这里回显的是
+    `settings.embedding_model`，`EMBEDDING_PROVIDER=local` 的部署就会一直显示
+    一个从没被调用过的模型名。
+    """
+    client, _, _, _ = _client(monkeypatch, tmp_path)
+
+    response = client.get("/v1/index-info")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["embedding_provider"] == "api"  # 这个替身的 provider
+    assert body["embedding_model"] == "fake-embedding"
+    assert body["dim"] == _DIM
+
+
+def test_index_info_reports_rerank_model_when_enabled(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """开了精排就报出真正会被调用的重排模型名（走客户端，不透传配置）。"""
+    client, _, _, _ = _client(monkeypatch, tmp_path)
+    patched = get_settings().model_copy(
+        update={
+            "rerank_enabled": True,
+            "rerank_provider": "local",
+            "local_rerank_model": "qwen.qwen3-reranker-4b",
+        }
+    )
+    monkeypatch.setattr(rag_routes, "get_settings", lambda: patched)
+
+    body = client.get("/v1/index-info").json()
+
+    assert body["rerank_enabled"] is True
+    assert body["rerank_provider"] == "local"
+    # 关键：不是 settings.rerank_model（那个是 "qwen3-rerank"，api 侧的默认值），
+    # 而是 local 分支真正会用的那个名字。
+    assert body["rerank_model"] == "qwen.qwen3-reranker-4b"
+
+
+def test_index_info_omits_rerank_fields_when_disabled(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """关掉精排时不给一个「看起来还在用」的模型名。"""
+    client, _, _, _ = _client(monkeypatch, tmp_path)
+    patched = get_settings().model_copy(update={"rerank_enabled": False, "rerank_provider": "api"})
+    monkeypatch.setattr(rag_routes, "get_settings", lambda: patched)
+
+    body = client.get("/v1/index-info").json()
+
+    assert body["rerank_enabled"] is False
+    assert body["rerank_provider"] is None
+    assert body["rerank_model"] is None
+
+
+def test_index_info_does_not_touch_database(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """这个端点不该用 session 依赖。
+
+    它是纯配置回显，把它绑在数据库上会让「Postgres 没起」也变成「看不了索引信息」——
+    而用户正是在数据库连不上的时候最想知道当前配的是什么。
+    """
+    client, session, _, _ = _client(monkeypatch, tmp_path)
+
+    client.get("/v1/index-info")
+
+    assert session.committed == 0

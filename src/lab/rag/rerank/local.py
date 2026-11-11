@@ -165,6 +165,11 @@ class LocalRerankClient:
         #: 上层的 `tokens=used.tokens - tokens_before` 不用改。恒为 0。
         self.tokens = 0
 
+    @property
+    def model(self) -> str:
+        """实际被调用的重排模型名（回显用，不参与排序）。"""
+        return self._model
+
     @classmethod
     def from_settings(cls, settings: Settings | None = None) -> LocalRerankClient:
         from lab.core.config import get_settings

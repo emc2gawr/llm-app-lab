@@ -65,6 +65,16 @@ class RerankCallable(Protocol):
     @property
     def tokens(self) -> int: ...
 
+    @property
+    def model(self) -> str:
+        """实际被调用的模型名。
+
+        回显必须来自客户端对象：`RERANK_PROVIDER=local` 时调的是
+        `local_rerank_model`，照着 `settings.rerank_model` 回显会显示一个
+        从来没被调用过的名字（embedding 那边就是同一个错误，见 base.py）。
+        """
+        ...
+
     async def rerank(
         self, query: str, documents: Sequence[str], *, top_n: int | None = None
     ) -> list[tuple[int, float]]: ...
@@ -81,6 +91,8 @@ class RerankOutcome[HitT: RerankableHit]:
     tokens: int
     overlap: float
     reason: str | None = None
+    #: 实际调用的重排模型名；`applied=False` 时通常为 None（没真正走完一轮）。
+    model: str | None = None
 
 
 def _make_client(settings: Settings) -> RerankCallable:
@@ -93,6 +105,21 @@ def _make_client(settings: Settings) -> RerankCallable:
 
         return LocalRerankClient.from_settings(settings)
     return RerankClient.from_settings(settings)
+
+
+def rerank_model_name(settings: Settings) -> str | None:
+    """当前生效的重排模型名；`RERANK_ENABLED=false` 时为 None。
+
+    走 `_make_client(...).model` 而不是照 `settings.rerank_model` 拼字符串：
+    `RERANK_PROVIDER=local` 时真正被调用的是 `local_rerank_model`，
+    照配置拼会显示一个从来没被调用过的名字 —— embedding 那边犯过同一个错
+    （见 `lab.rag.embedding.base.Embedder.model` 的注释），这次不重犯。
+
+    构造客户端不发网络请求，所以可以安全地用在只读端点里。
+    """
+    if not settings.rerank_enabled:
+        return None
+    return _make_client(settings).model
 
 
 def _overlap_ratio(before: Sequence[RerankableHit], after: Sequence[RerankableHit]) -> float:
@@ -121,7 +148,7 @@ async def rerank_hits[HitT: RerankableHit](
     requested = candidates if candidates is not None else resolved.rerank_candidates
     limit = max(MIN_CANDIDATES, min(requested, len(hits)))
 
-    def _skip(reason: str, *, ms: float = 0.0) -> RerankOutcome[HitT]:
+    def _skip(reason: str, *, ms: float = 0.0, model: str | None = None) -> RerankOutcome[HitT]:
         return RerankOutcome(
             hits=list(hits[:top_n]),
             applied=False,
@@ -130,6 +157,7 @@ async def rerank_hits[HitT: RerankableHit](
             tokens=0,
             overlap=1.0,
             reason=reason,
+            model=model,
         )
 
     if not resolved.rerank_enabled:
@@ -148,7 +176,8 @@ async def rerank_hits[HitT: RerankableHit](
     except RerankError as exc:
         took = (time.perf_counter() - started) * 1000
         logger.warning("rerank 失败，降级为粗排顺序：%s", exc.message)
-        return _skip(f"重排服务不可用：{exc.message}", ms=took)
+        # 带上模型名：失败时更要知道「本来要调哪个」—— 排查时第一个问题就是它。
+        return _skip(f"重排服务不可用：{exc.message}", ms=took, model=used.model)
     took = (time.perf_counter() - started) * 1000
 
     # 服务端给的是"原始下标 + 分数"，按 index 还原（顺序不保证、可能少给）
@@ -168,4 +197,5 @@ async def rerank_hits[HitT: RerankableHit](
         took_ms=round(took, 2),
         tokens=used.tokens - tokens_before,
         overlap=round(_overlap_ratio(hits[:top_n], ordered), 4),
+        model=used.model,
     )

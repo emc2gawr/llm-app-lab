@@ -235,11 +235,17 @@ def answer_from_hits(
     client: Any,
     settings: Settings | None = None,
     history: str = "",
+    model: str | None = None,
 ) -> GeneratedAnswer:
     """调一次模型生成答案并解析引用。
 
-    `client` 只需有 `complete(messages, *, temperature, max_tokens) -> LLMResponse`，
+    `client` 只需有 `complete(messages, *, temperature, max_tokens, model) -> LLMResponse`，
     因此单测可以直接塞一个假客户端，不用碰网络。
+
+    `model` 是可选的目标模型（`provider/name` 全名）。不传就用客户端的默认部署，
+    与之前一字不差；传了就由 `LLMClient` 决定，未知的具名前缀在那里抛
+    `UnknownModelError` → 422。**只影响生成段**：检索段的 embedding 模型不能
+    按请求切换，理由见 `docs/progress.md` 的「W6.5 补 3」。
     """
     resolved = settings or get_settings()
     started = time.perf_counter()
@@ -248,6 +254,7 @@ def answer_from_hits(
         messages,
         temperature=resolved.answer_temperature,
         max_tokens=resolved.answer_max_tokens,
+        model=model,
     )
     took_ms = (time.perf_counter() - started) * 1000
     answer = (result.content or "").strip()

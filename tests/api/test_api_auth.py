@@ -32,15 +32,27 @@ from lab.core.config import get_settings
 
 _TOKEN = "s3cr3t-token"
 
+#: 任何合法 uuid 都行——鉴权必须在业务依赖之前拦下来，所以这个 id 永远不会
+#: 真的被拿去查库。写死一个常量而不是 uuid4()：断言里能看出「同一个 id」。
+_ANY_UUID = "11111111-2222-3333-4444-555555555555"
+
 #: 所有受保护的入口。新增受保护接口时必须加到这里，否则这条用例白测。
 _PROTECTED = [
     ("POST", "/v1/chat/completions"),
     ("POST", "/v1/extract"),
     ("POST", "/v1/documents"),
     ("GET", "/v1/search?q=hello"),
+    ("GET", "/v1/index-info"),
     ("POST", "/v1/ask"),
     ("GET", "/admin/usage"),
     ("GET", "/admin/resilience"),
+    # W6.5 补 3：对话页落库的 5 个入口。对话内容比用量数字敏感得多，
+    # 漏挂 token 就是「谁都能读走别人的聊天记录」。
+    ("GET", "/v1/chat/conversations"),
+    ("GET", f"/v1/chat/conversations/{_ANY_UUID}"),
+    ("PUT", f"/v1/chat/conversations/{_ANY_UUID}"),
+    ("PATCH", f"/v1/chat/conversations/{_ANY_UUID}"),
+    ("DELETE", f"/v1/chat/conversations/{_ANY_UUID}"),
 ]
 
 #: 明确**不**保护的入口。理由写在 `src/lab/api/auth.py` 的 docstring 里。

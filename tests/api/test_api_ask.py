@@ -20,6 +20,7 @@ from lab.api.rag_deps import (
     get_rewriter,
     get_turn_writer,
 )
+from lab.core.config import get_settings
 from lab.core.cost import Usage
 from lab.providers.base import LLMResponse
 from lab.rag.conversation import DialogueTurn
@@ -37,6 +38,14 @@ class _FakeEmbedder:
     @property
     def dim(self) -> int:
         return _DIM
+
+    @property
+    def model(self) -> str:
+        return "fake-embedding"
+
+    @property
+    def provider(self) -> str:
+        return "local"
 
     @property
     def api_calls(self) -> int:
@@ -60,9 +69,14 @@ class _FakeLLM:
         self._content = content
 
     def complete(
-        self, messages: Any, *, temperature: float, max_tokens: int | None = None
+        self,
+        messages: Any,
+        *,
+        temperature: float,
+        max_tokens: int | None = None,
+        model: str | None = None,
     ) -> LLMResponse:
-        self.calls.append({"temperature": temperature, "max_tokens": max_tokens})
+        self.calls.append({"temperature": temperature, "max_tokens": max_tokens, "model": model})
         return LLMResponse(
             content=self._content,
             model="deepseek-flash",
@@ -302,3 +316,67 @@ def test_ask_keeps_citation_order_as_first_appearance(answer: str) -> None:
     indices = [item["index"] for item in body["citations"]]
     assert indices == sorted(set(indices), key=indices.index)
     assert indices[0] == int(answer[answer.index("[") + 1])
+
+
+# ---------------------------------------------------------------------------
+# W6.5 补 3：生成段可选模型
+# ---------------------------------------------------------------------------
+
+
+def test_ask_passes_requested_model_to_client() -> None:
+    """请求里带 model 就必须原样交给客户端。
+
+    缺失这条断言的后果在别处已经发生过一次：`ChatCompletionRequest.model`
+    曾经被静默丢弃，前端选了模型、后端照旧用默认的，界面上看不出任何异常。
+    """
+    harness = _Harness()
+
+    harness.client.post("/v1/ask", json={"question": "问", "model": "acme/gpt-4o-mini"})
+
+    assert harness.llm.calls[-1]["model"] == "acme/gpt-4o-mini"
+
+
+def test_ask_without_model_sends_none() -> None:
+    """不传 model 时传 None（而不是空串）—— 空串在客户端会走另一条分支。"""
+    harness = _Harness()
+
+    harness.client.post("/v1/ask", json={"question": "问"})
+
+    assert harness.llm.calls[-1]["model"] is None
+
+
+def test_ask_echoes_real_embedding_model_not_configured_one() -> None:
+    """检索段的模型名必须来自 embedder 对象。
+
+    配置里的 `embedding_model` 是 DashScope 的默认值；`EMBEDDING_PROVIDER=local`
+    时真正干活的是 `local_embedding_model`，照着配置回显会长期显示一个
+    从来没被调用过的名字 —— 这正是本次要修的 bug。
+    """
+    harness = _Harness()
+
+    body = harness.client.post("/v1/ask", json={"question": "问"}).json()
+
+    assert body["embedding_model"] == "fake-embedding"
+
+
+def test_ask_bm25_has_no_embedding_model() -> None:
+    """bm25 不向量化，回一个模型名就是在说谎。"""
+    harness = _Harness()
+
+    body = harness.client.post(
+        "/v1/ask", json={"question": "问", "mode": "bm25", "rerank": False}
+    ).json()
+
+    assert body["embedding_model"] is None
+    assert body["mode"] == "bm25"
+
+
+def test_ask_greeting_has_no_embedding_model() -> None:
+    """寒暄连检索都不做，同样没有 embedding 模型。"""
+    harness = _Harness()
+
+    body = harness.client.post("/v1/ask", json={"question": "你好"}).json()
+
+    assert body["intent"] == "chat"
+    assert body["embedding_model"] is None
+    assert body["model"] == get_settings().llm_model

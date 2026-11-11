@@ -64,6 +64,9 @@ _STATUS_BY_CODE: dict[str, int] = {
     "invalid_provider": 422,
     "provider_conflict": 409,
     "provider_not_found": 404,
+    # W6.5 补 3：按 id 找会话/资源时那条记录不存在。404 而不是 500——这是
+    # 「那个东西不存在」，不是服务坏了；也不该 422，因为请求体本身没毛病。
+    "conversation_not_found": 404,
     "app_error": 500,
     "internal_error": 500,
 }

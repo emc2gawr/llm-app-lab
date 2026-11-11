@@ -32,6 +32,14 @@ class _FakeEmbedder:
         return _DIM
 
     @property
+    def model(self) -> str:
+        return "fake-embedding"
+
+    @property
+    def provider(self) -> str:
+        return "local"
+
+    @property
     def api_calls(self) -> int:
         return 1
 

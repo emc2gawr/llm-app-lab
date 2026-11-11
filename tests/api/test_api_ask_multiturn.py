@@ -39,6 +39,14 @@ class _FakeEmbedder:
         return _DIM
 
     @property
+    def model(self) -> str:
+        return "fake-embedding"
+
+    @property
+    def provider(self) -> str:
+        return "local"
+
+    @property
     def api_calls(self) -> int:
         return len(self.calls)
 
@@ -61,7 +69,12 @@ class _FakeLLM:
         self._content = content
 
     def complete(
-        self, messages: Any, *, temperature: float, max_tokens: int | None = None
+        self,
+        messages: Any,
+        *,
+        temperature: float,
+        max_tokens: int | None = None,
+        model: str | None = None,
     ) -> LLMResponse:
         self.calls += 1
         return LLMResponse(
