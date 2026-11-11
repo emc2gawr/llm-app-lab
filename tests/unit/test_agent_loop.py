@@ -152,6 +152,38 @@ async def test_third_identical_call_is_blocked_and_not_executed() -> None:
     assert finished.stop_reason == "final"
 
 
+async def test_repeat_detection_only_counts_consecutive_calls() -> None:
+    """重复检测只数「连续」同参，不是全程累计。
+
+    模型查完工单去查设备、回头**又查一次同样的工单**，这是正常的取证顺序，
+    不是死循环。按全程累计实现的话，它会被当成第 2 次同参而被打上提示
+    （再回来一次就被拦下），用户看到的是「明明在正常干活却被系统警告」。
+    真正「A、B、A、B」来回震荡由 `max_steps` 兜住，不需要重复检测管。
+    """
+    tickets = ToolCall(id="call_a1", name="query_ticket_db", arguments='{"status": "open"}')
+    devices = ToolCall(id="call_b1", name="get_device_status", arguments="{}")
+    tickets_again = ToolCall(id="call_a2", name="query_ticket_db", arguments='{"status":"open"}')
+    provider = MockProvider(
+        settings=_settings(),
+        content="已交叉核对。",
+        tool_call_rounds=[[tickets], [devices], [tickets_again]],
+    )
+    client = _client(provider)
+
+    events = await _collect(client, build_default_registry())
+
+    executed = [event for event in events if isinstance(event, ToolExecuted)]
+    assert [event.name for event in executed] == [
+        "query_ticket_db",
+        "get_device_status",
+        "query_ticket_db",
+    ]
+    # 第 3 次虽然参数和第 1 次一样（且 JSON 格式不同），但因为中间隔了别的工具，
+    # 属于新一轮连续计数：不拦、也不打重复提示。
+    assert [event.blocked for event in executed] == [False, False, False]
+    assert not any(REPEAT_HINT in event.content for event in executed)
+
+
 async def test_max_steps_forces_streamed_summary() -> None:
     """跑满步数时必须补一轮「摘掉 tools」的流式总结。
 

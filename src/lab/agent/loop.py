@@ -22,10 +22,13 @@
 
 1. **`max_steps = 6`**：D5 评测里最长的一条链路是 3 步（检索 → 取上下文 → 计算），
    留一倍余量。设 20 不是「更安全」，而是让一个跑飞的循环多烧 14 轮 token。
-2. **重复调用**：同 `(工具名, 规范化参数)` 第 1 次正常执行，第 2 次仍执行但在结果
-   末尾追加提示（给模型一次自我纠正的机会），第 3 次直接拦下不执行。实测模型
-   确实会「同一个参数原样再试一次」—— 它以为自己上一轮没调到，所以第 2 次不能
-   直接拦，否则它永远学不到「参数要改」。
+2. **重复调用**：同 `(工具名, 规范化参数)` **连续**第 1 次正常执行，连续第 2 次
+   仍执行但在结果末尾追加提示（给模型一次自我纠正的机会），连续第 3 次直接拦下
+   不执行。实测模型确实会「同一个参数原样再试一次」—— 它以为自己上一轮没调到，
+   所以第 2 次不能直接拦，否则它永远学不到「参数要改」。**只数连续**，不是全程
+   累计：模型查完工单再去查设备、回头又查一次工单，那是正常的取证顺序，不是
+   死循环；全程累计会把它误判成重复。真正「A、B、A、B」来回震荡的情况由
+   `max_steps` 兜住。
 3. **`token_budget = 40_000`**：`max_steps` 管的是轮数，管不了「历史膨胀」。
    工具如果返回一大团文本进历史，每一轮都要重发它。实测单轮约 900 token，
    6 轮正常在 6_000 上下；40_000 是给「工具返回了大块内容」留的兜底，不是紧预算。
@@ -324,7 +327,10 @@ async def run_agent(
     history = _ensure_system_prompt(messages, system_prompt)
     tools = registry.specs()
     steps: list[StepTrace] = []
-    repeat_counts: dict[tuple[str, str], int] = {}
+    # 只数「连续」同参重复：模型查完工单去查设备、回头又查一次工单是正常取证，
+    # 不是死循环。全程累计会把它误判成重复（`max_steps` 负责兜住来回震荡）。
+    last_key: tuple[str, str] | None = None
+    repeat_times = 0
     total_tokens = 0
     total_cost = 0.0
     answer_parts: list[str] = []
@@ -374,8 +380,12 @@ async def run_agent(
 
         for call in response.tool_calls:
             key = (call.name, canonical_arguments(call.arguments))
-            repeat_counts[key] = repeat_counts.get(key, 0) + 1
-            times = repeat_counts[key]
+            if key == last_key:
+                repeat_times += 1
+            else:
+                last_key = key
+                repeat_times = 1
+            times = repeat_times
             trace.tool_calls.append(
                 {"tool": call.name, "arguments": call.arguments, "call_id": call.id}
             )
