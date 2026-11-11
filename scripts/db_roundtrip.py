@@ -28,6 +28,8 @@ from lab.db.session import dispose_engine, get_sessionmaker
 EXPECTED_TABLES = {
     # alembic_version 是 alembic 自己建的，用来记"现在在哪个版本"
     "alembic_version",
+    "chat_conversations",
+    "chat_messages",
     "documents",
     "chunks",
     "chunk_terms",

@@ -54,9 +54,12 @@ def _check_constraint(table: sa.Table, name_suffix: str) -> sa.CheckConstraint:
 # ---------------------------------------------------------------------------
 
 
-def test_five_tables_are_registered() -> None:
+def test_seven_tables_are_registered() -> None:
     # 少一张就说明 models.py 漏了类，或者没被 alembic/env.py import 到。
+    # 七张：W4/W5 的五张 + W6.5 补 3 的对话页两张。
     assert set(Base.metadata.tables) == {
+        "chat_conversations",
+        "chat_messages",
         "documents",
         "chunks",
         "chunk_terms",

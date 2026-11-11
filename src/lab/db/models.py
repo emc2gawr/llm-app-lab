@@ -320,3 +320,75 @@ class ChunkTerm(Base):
         Index("ix_chunk_terms_term", "term"),
         CheckConstraint("tf > 0", name="tf_positive"),
     )
+
+
+#: `chat_messages.role` 的取值，和迁移里的 CHECK 保持一致。
+CHAT_MESSAGE_ROLES = ("user", "assistant")
+
+
+class ChatConversation(Base):
+    """对话页的一通对话（Web UI 的「对话」tab 用，与 `conversations` 表无关）。
+
+    `title` 由客户端给、`model` 记录这通对话用的模型名：前者是展示层的决定
+    （「用第一个问题当标题」这条规则改一次就要动后端，不值得），后者是排障时
+    第一个要看的东西（「为什么这次答得差」有一半是「根本不是同一个模型」）。
+    """
+
+    __tablename__ = "chat_conversations"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        PgUUID(as_uuid=True),
+        primary_key=True,
+        server_default=text("gen_random_uuid()"),
+    )
+    title: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
+    model: Mapped[str | None] = mapped_column(String(128))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    # `updated_at` 不用 `onupdate=func.now()`：保存是「删光重写」的一次显式事务，
+    # 由那一步自己 set，比依赖 ORM 的隐式钩子更好推理（隐式钩子在
+    # `session.execute(update(...))` 这条路上一律不生效，那种 bug 很难发现）。
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+    __table_args__ = (
+        # 侧栏按最近更新倒序取前 N 条，这条索引直接服务那一个查询。
+        Index("ix_chat_conversations_updated_at", "updated_at"),
+    )
+
+
+class ChatMessage(Base):
+    """一条消息。`meta` 是前端 `TurnMeta` 的原样快照，后端不解释。
+
+    `content` 允许空串：流式首字未到就被中止时会留下一条空助手消息
+    （前端用 `meta.incomplete=true` 标出来）。写成 NOT NULL 但允许 `''`
+    是有意的 —— 「这条消息存在但没有正文」和「这条消息不存在」是两件事，
+    后者会让前端把中断位置记错。
+    """
+
+    __tablename__ = "chat_messages"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    conversation_id: Mapped[uuid.UUID] = mapped_column(
+        PgUUID(as_uuid=True),
+        ForeignKey("chat_conversations.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    role: Mapped[str] = mapped_column(String(16), nullable=False)
+    content: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
+    meta: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+    __table_args__ = (
+        # 读一个会话的全部消息永远是 `where conversation_id = ? order by id`。
+        # 复合索引让「定位 + 排序」一次走完，不用额外的 sort 节点。
+        Index("ix_chat_messages_conversation_id_id", "conversation_id", "id"),
+        CheckConstraint(
+            "role in " + str(CHAT_MESSAGE_ROLES).replace("[", "(").replace("]", ")"),
+            name="role",
+        ),
+    )

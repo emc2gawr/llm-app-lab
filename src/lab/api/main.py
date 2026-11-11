@@ -44,6 +44,7 @@ from starlette.types import Receive, Scope, Send
 
 from lab.api.ask_routes import register_ask_routes
 from lab.api.auth import require_token
+from lab.api.chat_routes import register_chat_routes
 from lab.api.deps import ClientDep, UsageLedgerDep
 from lab.api.errors import ExtractionError, error_body, register_exception_handlers
 from lab.api.middleware import AccessLogMiddleware, MetricsMiddleware, RequestIdMiddleware
@@ -512,6 +513,8 @@ def create_app(
     register_rag_routes(app)
     # W6.5 二期：自定义 provider 的 CRUD + `/v1/models`。
     register_provider_routes(app)
+    # W6.5 补 3：对话页的多会话读写。
+    register_chat_routes(app)
 
     @app.get("/", response_class=HTMLResponse, include_in_schema=False)
     def index() -> str:
