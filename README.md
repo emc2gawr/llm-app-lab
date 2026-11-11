@@ -2,7 +2,7 @@
 
 一个仓库走完 W1–W6.5：`llm-cli`（命令行）→ FastAPI 服务（HTTP）→ `llm-gateway`（统一网关：重试 / 熔断 / 并发闸门 / 成本账本 / Prometheus 指标 / SSE 加固）→ RAG 数据侧（解析 → 清洗 → 切片 → 向量化 → 入库 → 检索）→ 混合检索与引用式问答 → 评测 → **React Web 控制台**。
 
-**状态（W6.5 收口 + 自定义提供商）**：860 个测试全绿 · 覆盖率 94% · CI 三个 job 绿（`.github/workflows/ci.yml`：check / docker / alembic+pgvector roundtrip） · `docker compose up -d --build` 一键起 app + postgres(pgvector) + redis · 镜像 485.1 MiB（前端构建在 builder stage，运行时只拷贝 `dist`） · 21 份真实文档（PDF 11 / Word 5 / PPT 5，633 页）→ 1587 个切片、0 空向量 · 检索：`vector / bm25 / hybrid` 三模式 + RRF(k=60) + `qwen3-rerank` 精排 · 问答：`POST /v1/ask` 强制引用 + 低置信拒答 + 多轮指代改写 · **前端两套 UI 并存**：`/` 是旧单页调试台（五 tab），`/app/` 是 React 控制台（对话 / 检索 / 问答 / 运行状态） · 可选鉴权：`API_TOKEN` 留空即不校验 · **可插拔模型提供商**：运行期登记第三方 OpenAI 兼容网关，`provider id` 即模型前缀，密钥只写不读
+**状态（W6.5 收口 + 自定义提供商 + 对话落库）**：916 个测试全绿 · 覆盖率 95% · CI 三个 job 绿（`.github/workflows/ci.yml`：check / docker / alembic+pgvector roundtrip） · `docker compose up -d --build` 一键起 app + postgres(pgvector) + redis · 镜像 485.1 MiB（前端构建在 builder stage，运行时只拷贝 `dist`） · 21 份真实文档（PDF 11 / Word 5 / PPT 5，633 页）→ 1587 个切片、0 空向量 · 检索：`vector / bm25 / hybrid` 三模式 + RRF(k=60) + `qwen3-rerank` 精排 · 问答：`POST /v1/ask` 强制引用 + 低置信拒答 + 多轮指代改写 · **前端两套 UI 并存**：`/` 是旧单页调试台（五 tab），`/app/` 是 React 控制台（对话 / 检索 / 问答 / 运行状态） · 可选鉴权：`API_TOKEN` 留空即不校验 · **可插拔模型提供商**：运行期登记第三方 OpenAI 兼容网关，`provider id` 即模型前缀，密钥只写不读 · **对话落库**：两张表 + 五个接口，刷新不丢、可回看历史话题 · **检索与问答显示真实模型名**：`GET /v1/index-info` 回显真正被调用的 embedding / rerank 模型
 
 ## 快速开始
 
@@ -87,8 +87,8 @@ web/                       # W6.5：React 控制台（构建产物挂到 /app/�
 ├── src/
 │   ├── lib/api.ts         # 全部端点 + 手写 SSE 解析 + 错误归一
 │   ├── lib/tabs.ts        # 四个页面的定义（单一事实来源）
-│   ├── components/        # 侧栏 / 顶栏 / 面板 / 三态 / KPI + ui/（shadcn 32 个）
-│   └── features/          # chat / rag / ops 三个 feature 目录
+│   ├── components/        # 侧栏（品牌 / 页面导航 / 话题列表 / 提供商入口）/ 顶栏 / 面板 / 三态 + ui/（shadcn 32 个）
+│   └── features/          # chat / rag / ops / settings 四个 feature 目录
 └── README.md              # 前端说明（构建、选型、目录、局限）
 ```
 
@@ -379,7 +379,9 @@ curl -N --noproxy '*' http://127.0.0.1:8000/v1/chat/completions \
 
 React 19 + Vite 8 + Tailwind 4 + shadcn/ReUI 的控制台，源码在 [`web/`](web/)，构建产物由后端挂在 `/app/`。详细说明见 [`web/README.md`](web/README.md)。
 
-四个页面：**对话**（流式与非流式对照）、**检索**（上传入库 + 三模式检索）、**问答**（强制引用 + 三种拒答）、**运行状态**（用量账本 / 熔断 / 并发 / Prometheus）。侧栏顶部显示后端连通状态，顶栏切换深浅色。
+四个页面：**对话**（流式与非流式对照 + 多轮上下文 + 服务端会话持久化）、**检索**（上传入库 + 三模式检索 + 索引模型信息条）、**问答**（强制引用 + 三种拒答 + 可选回答模型）、**运行状态**（用量账本 / 熔断 / 并发 / Prometheus）。
+
+侧栏是一列：品牌 → `开启新话题` → 四个页面 → 话题列表（按今天/昨天/更早分组，行内改名与删除）→ 左下「模型提供商」入口（密钥数量摘要 + 管理/重新检测）。顶栏切换深浅色；`auth_required` 为真时才出现「访问令牌」按钮。
 
 ```bash
 # 开发（vite 5173，代理 /v1 /admin /healthz /metrics 到后端 8000）
@@ -402,7 +404,7 @@ API_TOKEN=your-secret-token
 
 开启后只有 `/v1/*` 与 `/admin/*` 需要请求头 `X-API-Token`；`/`、`/app/`、`/healthz`、`/metrics` 永远匿名可达（容器健康检查、Prometheus 抓取、打开页面都依赖这一点）。
 
-在 Web UI 里点顶栏「令牌」填入即可，存在 `localStorage["lab.apiToken"]`，只保存在当前浏览器。
+`API_TOKEN` 配了值时 `/healthz` 的 `auth_required` 变成 `true`，Web UI 会自动出现「访问令牌」入口（顶栏 + 左下菜单）；留空时这个入口根本不渲染 —— 填了也没用的输入框只会让人困惑。令牌存在 `localStorage["lab.apiToken"]`，只保存在当前浏览器。
 
 > 为什么用 `Depends` 而不是 ASGI middleware：middleware 在路由匹配前执行，没法按路径区分，只能维护白名单——漏了 `/healthz` 容器会反复重启，漏了 `/metrics` 监控全瞎，漏了 `/` 打开页面先弹 401。「忘记给某个路由加保护」的爆炸半径远小于「白名单写错」。
 
@@ -493,6 +495,46 @@ curl -s -X POST http://127.0.0.1:8000/v1/ask \
 **35,836 tokens**（≈¥0.018）/ 重排前后 top-5 重合率 **50%**；`/v1/ask` 一次可答问题约 **1.1–1.3k tokens**、
 端到端 **2.2 s**，拒答路径 **0 token**。数字与取舍都写在 [`docs/decisions-w5.md`](docs/decisions-w5.md) 的 D2–D5。
 
+### 对话持久化（`/v1/chat/conversations`）
+
+`/v1/chat/completions` 本身是**无状态**的（不碰数据库，Postgres 没起也能聊），会话的保存是独立的第二次请求：
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| `GET` | `/v1/chat/conversations` | 列表（`id / title / model / message_count / preview / created_at / updated_at`），按 `updated_at` 倒序 |
+| `PUT` | `/v1/chat/conversations/{uuid}` | **全量覆盖**（不是增量 append），`id` 由客户端生成 |
+| `GET` | `/v1/chat/conversations/{uuid}` | 读全文 |
+| `PATCH` | `/v1/chat/conversations/{uuid}` | 只改标题 |
+| `DELETE` | `/v1/chat/conversations/{uuid}` | 删除（`chat_messages` 级联） |
+
+三条与 MVP 直觉不同的设计：
+
+- **`id` 由客户端给 uuid**。真实顺序是「先开口说话，说完才想起来该存」；服务端分配 id 就得 POST → PUT 两次往返。客户端 uuid 一步到位，而且天然幂等 —— 重试、多标签页、网络抖动都只会写同一行。
+- **全量覆盖而不是增量 append**。一次对话几十条消息，重写代价远小于维护增量打点；而且全量天然幂等。
+- **保存失败不能挡住对话**。前端把保存当成「尽力而为的第二次请求」，失败只 toast 一次，不阻断输入框。
+
+并发保护做在两端：前端有「飞行中指纹」守卫（同一个内容指纹在请求飞行期间不重复发），后端在 `save_conversation` 的事务开头取 `pg_advisory_xact_lock(hashtextextended(id, 0))`。选咨询锁而不是 `SELECT ... FOR UPDATE` 的原因是**会话第一次保存时还没有行可锁**；事务结束自动释放，不需要额外解锁路径。
+
+> 为什么不是 localStorage：会话要跨浏览器、要在 `/app/` 与将来的移动端之间共享，而且它本来就该和 `usage_events` 一样落在服务端。代价是 RAG 的 retrieval/问答部分依赖 Postgres —— 但对话页不依赖，这一点被刻意保住了。
+
+### 索引与精排的真实模型名（`GET /v1/index-info`）
+
+```json
+{
+  "embedding_provider": "local",
+  "embedding_model": "text-embedding-qwen3-embedding-0.6b",
+  "dim": 1024,
+  "rerank_enabled": true,
+  "rerank_provider": "local",
+  "rerank_model": "qwen.qwen3-reranker-4b"
+}
+```
+
+这个端点存在的理由：`EMBEDDING_PROVIDER=local` 时真正干活的是 `LOCAL_EMBEDDING_MODEL`，而 `EMBEDDING_MODEL` 仍然是 DashScope 的默认值 —— 照着配置回显会让界面长期显示一个**从来没被调用过**的模型名。修法不是在调用点打补丁，是把真名变成协议的一部分：`Embedder` 协议现在有 `model` / `provider` 两个属性，三个实现各自返回自己的；`RerankOutcome` 也有 `model`。`/v1/search` 的 `model` 在 `mode=bm25` 时返回 `null`（那次根本没向量化，回一个模型名是撒谎）。
+
+检索页只给**只读**信息条，不给 embedding 模型下拉 —— `chunks.embedding` 是 `vector(1024)`，存的是某一个模型的向量，请求时换模型会让 query 与库内向量不在同一空间，余弦距离照样给数、照样 200，但排序是噪声。「看起来正常的错答案」比报错恶劣。问答页则可以选**生成**用的模型（`POST /v1/ask` 的 `model` 字段），那一层换成不同 LLM 是安全的。
+
+
 ## 评测（W6）
 
 120 条人工标注的评测集（事实 40 / 多跳 30 / 表格 25 / 无答案 25），三层分开测：检索、生成、配置实验。
@@ -523,15 +565,15 @@ uv run python scripts/run_d4.py           # chunk_size × rerank × mode 12 组 
 ## 测试与质量门禁
 
 ```bash
-uv run pytest                    # 860 个测试（unit 669 / api 171 / integration 20）
+uv run pytest                    # 916 个测试（unit 689 / api 207 / integration 20）
 uv run pytest --cov -q           # 带覆盖率；低于 60% 直接失败
 bash scripts/check.sh            # ruff check + ruff format --check + mypy + pytest --cov（= CI 的 check job）
 bash scripts/smoke_w3.sh         # 真实调用 DeepSeek 的全链路冒烟（不打桩）
 ```
 
-- 覆盖率当前 **94%**（`src/lab` 4865 语句 / 270 未覆盖），门禁 `fail_under=60`。60 是防倒退的棘轮，不是质量刻度：定 90% 会逼出大量只调一行 getter 的假测试。
+- 覆盖率当前 **95%**（`src/lab` 5101 语句 / 275 未覆盖），门禁 `fail_under=60`。60 是防倒退的棘轮，不是质量刻度：定 90% 会逼出大量只调一行 getter 的假测试。
 - 测试按层分目录：`tests/unit`（不碰 HTTP）、`tests/api`（TestClient）、`tests/integration`（真实 httpx 传输层 + respx）。
-- 单层调试用 `uv run pytest tests/unit --no-cov`，否则 669 个测试会按整仓门槛判定而误红。
+- 单层调试用 `uv run pytest tests/unit --no-cov`，否则 689 个测试会按整仓门槛判定而误红。
 - HTTP 语义（超时映射、429/5xx 重试次数、SSE `[DONE]`、坏 JSON 修复）由 `tests/integration/test_http_semantics.py` 用 respx 覆盖，断言的是**真正发出去的请求体**，不是 mock 收到了什么。
 - **前端不在 pytest 里**：只有一个 `web/` 目录，检查靠 `pnpm exec tsc -b` + `pnpm exec oxlint` + `vite build`，没有单元测试（见 [`web/README.md`](web/README.md) 的「质量与局限」）。
 
@@ -573,6 +615,7 @@ bash scripts/smoke_w3.sh         # 真实调用 DeepSeek 的全链路冒烟（�
 | [`docs/rag-eval-report.md`](docs/rag-eval-report.md) | W6 评测总报告：五个数字、哪里行哪里不行、badcase 逐条定性、8 条已知局限 |
 | [`docs/decisions-w5.md`](docs/decisions-w5.md) | W5 的 D1–D6：分词与 BM25、RRF、rerank、引用与拒答、多轮，各带实测数字 |
 | [`docs/progress.md`](docs/progress.md) 的「W6.5 补」一节 | 自定义模型提供商：只写不读的密钥策略、provider id 即模型前缀、静默降级那次失败、两个真 bug |
+| [`docs/progress.md`](docs/progress.md) 的「W6.5 补 3」一节 | 对话落库（两张表 / 五个接口 / 并发保存 bug 的两端修法）、显示的模型名为什么是假的、为什么只有问答页能选模型、界面收口 |
 
 博客（复盘长文，写在仓库外的 `E:\learn\blog\`）：
 
@@ -591,7 +634,7 @@ bash scripts/smoke_w3.sh         # 真实调用 DeepSeek 的全链路冒烟（�
 ## 常用命令
 
 ```bash
-uv run pytest             # 860 个测试
+uv run pytest             # 916 个测试
 uv run pytest --cov       # 带覆盖率（门禁 60%）
 bash scripts/check.sh     # ruff + format + mypy + pytest --cov 一条命令
 bash scripts/db_smoke.sh  # 迁移 + 表结构 + HNSW + 余弦 + 级联
@@ -622,3 +665,5 @@ cd web && VITE_BASE=/app/ pnpm build
 | W6 | 评测周：120 条评测集 / 检索与生成指标 / 12 组配置实验 / 修 2 个真实痛点 | **完成（D1–D6）→ P1 v1.0 达成** |
 | W6.5 | Web UI：React 控制台重写 / 可选 Token 鉴权 / `/app` 静态挂载 / Docker 前端 stage / **流式对话记账** | **完成（D1–D6）** |
 | W6.5 补 | 自定义模型提供商：运行期登记 OpenAI 兼容网关 / `provider id` 即模型前缀 / 密钥只写不读 / 每请求模型路由 | **完成** |
+| W6.5 补 2 | 去掉 recharts：运行状态页两张图换成自绘 SVG，主 chunk 911 → 547 kB | **完成** |
+| W6.5 补 3 | 对话落库（2 表 + 5 接口 + 并发锁）/ 检索问答显示真实模型名 / 多对话管理搬进侧栏 / 输入区按参考界面重做 | **完成** |

@@ -2,13 +2,13 @@
 
 `llm-app-lab` 的浏览器控制台：React 19 + Vite 8 + Tailwind 4 + shadcn/ReUI。
 
-四个页面覆盖后端全部能力——**对话**（SSE 流式与非流式对照）、**检索**（上传入库 + 三模式检索）、**问答**（强制引用 + 三种拒答语义）、**运行状态**（用量账本 / 熔断 / 并发 / Prometheus 指标）。
+四个页面覆盖后端全部能力——**对话**（SSE 流式与非流式对照、多轮上下文、服务端会话持久化）、**检索**（上传入库 + 三模式检索 + 索引模型信息条）、**问答**（强制引用 + 三种拒答语义 + 可选回答模型）、**运行状态**（用量账本 / 熔断 / 并发 / Prometheus 指标）。
 
 后端把构建产物挂到 `/app/`，旧单文件调试页仍在 `/`（`src/lab/api/page.py`，被测试逐字节断言，不可改）。
 
 ## 状态
 
-自写 **38 文件 / 5,778 行**，第三方 **35 文件 / 3,782 行**（shadcn 组件 32 个 + ReUI Frame + hooks）。构建产物 **JS 893 kB（gzip 266 kB）/ CSS 124 kB（gzip 19 kB）**。
+自写 **51 文件 / 8,936 行**，第三方 **33 文件 / 3,861 行**（shadcn 组件 32 个 + ReUI Frame）。构建产物 **JS 565 kB（gzip 173 kB）/ CSS 123 kB（gzip 19 kB）**。
 
 - `tsc -b` 严格模式全绿（`strict` + `noUnusedLocals` + `verbatimModuleSyntax`）
 - `oxlint` 116 条规则：**6 warnings / 0 errors**，全部来自第三方文件（`ui/button`、`ui/tabs`、`ui/badge`、`ui/sidebar`、`reui/frame`、`hooks/use-mobile`）。这 6 条是基线，多一条即回归
@@ -68,9 +68,9 @@ VITE_BASE=/app/ pnpm build      # 产物在 dist/，由 Dockerfile 的 web stage
 
 | 选择 | 理由 | 代价 |
 |---|---|---|
-| **React 19 + Vite 8** | 后端已有静态挂载能力，Vite 构建一条命令 | 产物 893 kB 未拆包（recharts 与 shadcn 全在主 chunk），构建每次警告 >500 kB |
+| **React 19 + Vite 8** | 后端已有静态挂载能力，Vite 构建一条命令 | 产物 565 kB 仍未按页 `lazy()` 拆包，构建每次警告 >500 kB |
 | **不用 react-router** | 4 个平级页面且共享 session 状态；用 `useState<TabId>` 省掉 SPA fallback、state 序列化和侧栏高亮同步 | 刷新只能停在 `/app/`，`/app/ask` 这类深链接 404 |
-| **shadcn（源码级复制）而非组件库依赖** | 组件进仓库，可读可改，不跟版本升级打架 | 32 个组件 3,582 行算进自写比例；其中 9 个当前没有被引用 |
+| **shadcn（源码级复制）而非组件库依赖** | 组件进仓库，可读可改，不跟版本升级打架 | 32 个组件 3,861 行不计入自写行数；其中 8 个当前没有被引用 |
 | **ReUI `Frame` 作为唯一内容容器** | "一种容器家族"：全站卡片边距、圆角、分隔线一致 | 需要自由布局的页面（对话页）必须跳出这个容器 |
 | **Tailwind 4 + 语义 token** | 深浅色靠 token 自动反色，不写 `green-500` 这类硬编码 | 主题是纯中性灰阶，**没有 success / warning 语义色**，状态只能靠图标 + 文案区分 |
 | **oxlint 而非 ESLint** | 快，且 116 条规则够用 | 没有 type-aware 规则（要另装 `oxlint-tsgolint`） |
@@ -90,18 +90,24 @@ web/src/
 │   ├── theme.ts                # 主题状态（纯 TS，无组件）
 │   └── app-state.ts            # 全局健康状态 + 令牌上下文
 ├── components/
-│   ├── app-sidebar.tsx         # 侧栏（2 组 4 项）
-│   ├── top-bar.tsx             # 顶栏：连接状态 / 主题 / 令牌
+│   ├── app-sidebar.tsx         # 侧栏：品牌 / 开启新话题 / 4 个页面 / 话题列表 / 底部入口
+│   ├── nav-user.tsx            # 左下「模型提供商」入口 + 一句状态摘要
+│   ├── app-state-provider.tsx   # 健康检查 / 令牌 / 抽屉开关（含 authRequired）
+│   ├── top-bar.tsx             # 顶栏：连接状态 / 主题 / 令牌（authRequired 时才有）
 │   ├── panel.tsx               # Frame 的薄封装，统一面板密度
 │   ├── state.tsx               # 空 / 载 / 错三态（全部 in-region）
 │   ├── kpi-tile.tsx            # KPI 数字
-│   ├── token-sheet.tsx         # 令牌面板（Sheet）
+│   ├── page-header.tsx         # 页面标题
+│   ├── theme-provider.tsx      # 自己写的主题层（不用 next-themes 的 Provider）
+│   ├── theme-toggle.tsx        # 深浅色切换
+│   ├── themed-toaster.tsx      # sonner 的薄封装
 │   ├── ui/                     # 32 个 shadcn 组件（只装不改）
 │   └── reui/frame.tsx          # ReUI Frame（只装不改）
 └── features/
-    ├── chat/                   # chat-page + use-chat（SSE 状态机）
-    ├── rag/                    # 13 文件：上传 / 检索 / 问答 / 共享参数
-    └── ops/                    # 4 文件：KPI / 表格 / 图表 / 数据钩子
+    ├── chat/                   # 9 文件 2,322 行：对话页 + workspace 状态 + 会话列表 + 模型选择
+    ├── rag/                    # 15 文件 1,999 行：上传 / 检索 / 问答 / 共享参数 / 索引信息条
+    ├── ops/                    # 4 文件 763 行：KPI / 表格 / 图表 / 数据钩子
+    └── settings/               # 3 文件 849 行：设置抽屉（令牌 + 提供商两页）/ 提供商表单
 ```
 
 ## 关键实现
@@ -124,9 +130,13 @@ Usage 帧（`choices: []`）在 `[DONE]` 之前到达，是流式调用能进账
 - `internal_error` / `config_error` → 只显示「服务内部错误，已记录」+ 请求号，**不显示 `detail`**（里面可能有 SQL 片段）；
 - 非 JSON 的 502/503/504（Vite 代理或网关的 HTML 错误页）→ 归成「无法连接到后端服务」，而不是「内部错误」。**这一步是必要的**：最初把解析失败兜底成 `internal_error`，结果后端没起时页面显示「服务内部错误」，把真实原因盖住了。
 
-### 令牌
+### 令牌与设置抽屉
 
-存 `localStorage["lab.apiToken"]`，只在请求头带 `X-API-Token`。后端 `API_TOKEN` 留空 = 完全不校验，所以本地开发不用配。读写在 `try/catch` 里（隐私模式下 `localStorage` 会抛）。
+存 `localStorage["lab.apiToken"]`，只在请求头带 `X-API-Token`。读写在 `try/catch` 里（隐私模式下 `localStorage` 会抛）。
+
+`API_TOKEN` 留空时令牌入口**根本不渲染** —— `/healthz` 返回 `auth_required: false`，`AppStateProvider` 把它透到 `authRequired`，设置抽屉在这种情况下降级成单页（只剩「模型提供商」），连 tablist 都不画。理由：一个填了也没用的输入框，比没有这个输入框更让人困惑；反过来，配了 token 却不显示入口，用户 401 之后只能开 devtools 写 localStorage。
+
+抽屉支持直达某一页（`openSettings("token")` / `openSettings("providers")`），所以顶栏、左下菜单、各页面的「去配置」引导都指向同一个组件。
 
 ### 主题
 
@@ -152,11 +162,11 @@ VITE_BASE=/app/ pnpm build
 
 其它已知局限：
 
-- 打包 893 kB 未按页 `lazy()` 拆包；
-- 9 个 shadcn 组件装了没引用（`avatar`、`breadcrumb`、`card`、`checkbox`、`item`、`message`、`resizable`、`scroll-area`、`tabs`）；
+- 打包 565 kB 未按页 `lazy()` 拆包，构建仍警告 >500 kB；
+- 8 个 shadcn 组件装了没引用（`avatar`、`breadcrumb`、`card`、`checkbox`、`item`、`message`、`resizable`、`scroll-area`）；
 - 精排在本机环境永远 `applied=false`（本地 reranker 不返回 `logprobs`），所以「精排开关」只能对比「关 = `null` / 开 = `false` + 原因」；
-- 深色模式走 token 自动反色，没有针对深色单独调过对比度；
-- 390px 只验证了不横向滚动，没验证触控目标尺寸。
+- 390px 验证了不横向滚动与抽屉铺满，但没验证触控目标尺寸；
+- 对话列表与消息体在 `chat_conversations` / `chat_messages` 里，**没有分页**：列表一次最多 200 条，消息一次全量返回。会话数量到几千条时要加游标分页。
 
 ## 相关文档
 

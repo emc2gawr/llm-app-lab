@@ -740,11 +740,164 @@ recharts 会把首字符裁掉，刻度看起来像 `i0.000105`」。补偿两�
 `lazy()` 拆包（对话/检索/问答/运行状态四个页面），那是另一件事。
 
 
+## W6.5 补 3：对话落库 + 界面收口（2026-11-11）
+
+> 5 条 commit：`1c294b4`（检索/问答显示错的模型名）、`a0e07e9`（对话落库：两张表 + 五个接口）、`71440ad`（会话列表 + 模型可选项）、`0ea97b0`（界面收口第一轮）、`65391a3`（多对话管理搬进侧栏）。第 64 → 69 条。改动面 63 文件 +4,562 −387。
+
+用户这一轮提的是三件事，但真正花时间的是第三件被拆出来的那个前提：**界面上显示的模型名是假的**。
+
+### 一、对话为什么要落库
+
+W6.5 收口时对话页是纯前端的：消息只活在一个 `useState` 里，刷新即全丢。当时的理由是「对话是一次性的，不需要历史」，但这在最基本的用法上就站不住——**用户看不到自己刚才问过什么**。
+
+落库方案评估过两种：`localStorage` 与 Postgres。选 Postgres 的理由不是「更正规」，是「换机器还能看到自己问过什么」和「以后要搜历史」这两件事都做不了在浏览器里；代价是对话功能从此依赖数据库，所以**加了一条硬约束**：
+
+> **保存失败不能挡住对话。** `/v1/chat/completions` 本身完全不碰数据库（这是它能「Postgres 没起也能跑」的唯一原因），这一轮没有改那个性质。保存是**独立的第二次请求**，失败只 toast 一次，用户照常继续聊。
+
+### 二、两张表
+
+```
+chat_conversations(id uuid pk, title text, model varchar(128), created_at, updated_at)
+chat_messages(id bigserial pk, conversation_id uuid fk on delete cascade,
+              role varchar(16), content text, meta jsonb, created_at)
+```
+
+迁移 `alembic/versions/w5_0003_chat_conversations.py`（`down_revision = "w5_0002"`）。两个索引各自服务一个查询：`ix_chat_conversations_updated_at`（侧栏按最近更新倒序取前 N 条）、`ix_chat_messages_conversation_id_id`（读一通对话永远是 `where conversation_id = ? order by id`，复合索引让「定位 + 排序」一次走完）。
+
+**为什么不复用 `conversations` 表**（W5 给 `/v1/ask` 建的那张）：它的字段是 `question / answer / citations / session_id / turn_index / rewritten_question / intent / abstained`，`intent` 上的 CHECK 里 `chat` 表示的是「这轮是寒暄」，不是「这是自由对话」；而自由对话没有 question/answer 这样的成对结构——它有 system、有 tool 消息、有中止产生的半句话。硬塞进去会让两边的语义都变形。
+
+三个字段级决定：
+
+1. **`content` 允许空串。** 流式首字未到就被中止时会留下一条空助手消息，前端用 `meta.incomplete=true` 标出来。「这条消息存在但没有正文」和「这条消息不存在」是两件事，后者会让前端把中断位置记错。
+2. **`meta` 是 jsonb，后端不解释。** 它装的是前端 `TurnMeta` 的原样快照（模式、耗时、token、模型名、`incomplete`）。后端不摊平成列的理由：这个功能的目标是「刷新后还能看到那次对话当时的样子」，而「当时的样子」包含「这条是中断的半句话」这种纯展示细节；摊平会逼后端跟着前端字段一起变，而它没有立场关心这些。
+3. **`updated_at` 不用 `onupdate=func.now()`。** 保存是「删光重写」的一次显式事务，由那一步自己 set。ORM 的隐式钩子在 `session.execute(update(...))` 这条路上一律不生效，那种 bug 很难发现。
+
+### 三、五个接口
+
+| 方法 | 路径 | 做什么 |
+|---|---|---|
+| `GET` | `/v1/chat/conversations` | 列表：标题 / 时间 / 条数 / 最后一条预览前 80 字 |
+| `GET` | `/v1/chat/conversations/{id}` | 读全文（元信息 + 全部消息） |
+| `PUT` | `/v1/chat/conversations/{id}` | **全量覆盖**保存 |
+| `PATCH` | `/v1/chat/conversations/{id}` | 只改标题 |
+| `DELETE` | `/v1/chat/conversations/{id}` | 删会话（消息 CASCADE） |
+
+两条与「MVP 直觉」不同的设计：
+
+**`PUT` 的 id 由客户端给，不是服务端生成。** 对话页的真实顺序是「我先在本地开口说话，说完才想起来该存下来」。如果 id 必须服务端分配，前端就得先 POST 拿 id 再 PUT，多一次往返，而且「拿到 id 之前那几秒发生的事」要另想办法。uuid 由客户端生成则一步到位，服务端只是把它当主键；重复 PUT 同一个 id 就是覆盖，天然幂等。
+
+**保存是全量覆盖，不是增量 append。** 一次对话几十条消息，重写代价远小于维护「客户端已保存到第几条」这种增量游标；而且全量天然幂等，网络重试不会产生重复消息。
+
+**消息过滤规则**：`content.strip()` 为空且没有 `meta` 的消息丢弃（存下来只会在侧栏预览里显示成一片空白）；有 `meta` 的空正文消息保留（那是中止的半句话）。
+
+### 四、一个只有真跑起来才会发现的 bug：并发保存把消息写重了
+
+浏览器验收时点回一条历史会话，**消息全从 4 条变成 8 条，界面上那 4 条完整出现两遍**。
+
+证据是后端日志里每次保存都成对出现 PUT，相隔 3–8 ms。根因两层，缺一不可：
+
+- **前端**：`lastSavedRef` 只在 PUT **成功返回后**才写指纹，请求飞行期间任何一次重渲染都会让保存 effect 认为「这份内容还没存过」再发一条。
+- **后端**：`save_conversation()` 是「先 `delete()` 全部消息、再 insert」。两条并发 PUT 在 READ COMMITTED 下，T1 删+插并提交后，T2 的 DELETE 已看不到那 4 行（不在它的快照里），于是 T2 又插自己的 4 行 → 两条都留下。
+
+两端都修：
+
+1. 前端加 `pendingRef` 记「已在飞行中的指纹」，`finally` 与 `catch` 都清。`catch` 里必须清，留着会骗下一轮「已经存过了」而跳过，内容真丢。
+2. 后端在 `session.get()` **之前**取事务级咨询锁：`SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))`。选咨询锁而不是 `SELECT ... FOR UPDATE` 的理由：**会话第一次保存时还没有行可锁**；事务结束自动释放，不需要额外解锁路径。
+
+验证：同一 id **同时发 5 条一模一样的 PUT**（`&` + `wait`）→ 5 个全 200、库里仍是 4 条（不修会是 20 条）。
+
+### 五、界面上显示的模型名是假的
+
+用户的原话是「检索和问答不能看调用的模型，或者说看到的模型是错的」。读代码确认，是后者：
+
+`src/lab/api/rag_routes.py` 两处 `SearchResponse(model=settings.embedding_model, ...)` **硬编码**了配置里的默认值。而 `.env` 实配 `EMBEDDING_PROVIDER=local`，真正干活的是 `LocalEmbedder.from_settings()` 用的 `settings.local_embedding_model`。于是界面长期显示 `text-embedding-v3`，实际调的是 `text-embedding-qwen3-embedding-0.6b`。同一处硬编码还在 `src/lab/rag/indexing.py` 的 `_document_meta()` 里——**落库的文档元信息也是脏的**。
+
+根因不在调用点，在协议上：`Embedder` 协议（`src/lab/rag/embedding/base.py`）只有 `dim` / `api_calls` / `embed`，**没有 `model`**，端点拿不到真名只能回头读配置。
+
+修法是把「真名」变成协议的一部分：
+
+- `Embedder` 协议加 `model` 与 `provider` 两个属性，三个实现（DashScope / Local / Hash）各自返回自己实际在用的那个。**这两个属性只能来自对象本身**：调用方可以用 `make_embedder(settings, kind="hash")` 绕过配置，此时 `settings.embedding_provider` 是错的。
+- `SearchResponse.model` 改读 `embedder.model`；**`mode=bm25` 时返回 `null`** —— 那次根本没向量化，回一个模型名是撒谎。
+- `_document_meta()` 改读 embedder 对象。
+- 精排同理：`RerankOutcome` 与 `RerankCallable` 加 `model`，`pipeline.py` 新增 `rerank_model_name(settings)` 走 `_make_client(settings).model` 而不是拼配置字符串（`RERANK_PROVIDER=local` 时真正调用的是 `local_rerank_model`，同一个错）。
+- `AskResponse` 加 `embedding_model`，前端元信息行从「模型 `provider / model`」拆成三段：**索引 · 精排 · 生成**。
+
+新增 `GET /v1/index-info`（只读，回 embedding 模型 / 维度 / 精排是否开启与模型名）。为什么要单独一个端点：`/v1/search` 要真检索过一次才有 `model` 字段可用，而信息条需要在「一次都没搜过」时也能把配置说清楚。**刻意不挂 `SessionDep`**——纯配置回显，绑数据库会让「Postgres 没起」变成「看不了索引信息」。
+
+旧数据（已落库的错 meta）不追改：那些文档的向量是对的，只是元信息上写了错名字；重写要重跑全部 embedding，代价与收益不成比例。
+
+### 六、为什么只有问答页能选模型，检索页不能
+
+用户要求「让它可以选择模型」。能做的和不该做的要分开：
+
+**能做：问答页的生成模型可选。** `AskRequest` 加 `model`（可选，`provider/name` 全名），一路透传到 `client.complete(model=...)`。未知模型走已有的 `UnknownModelError` → 422 `unknown_model`，不静默降级。
+
+**不该做：请求级切换 embedding 模型。** `chunks.embedding` 是 `vector(1024)`，存的是某一个特定模型产出的向量。请求时换 embedding 模型，query 向量与库内向量就不在同一个空间里——余弦距离照样给数、接口照样 200、界面照样显示结果，**但排序是噪声**。「看起来正常的错答案」比报错恶劣得多。检索页因此只给**只读信息条**（索引模型 · 维度 · 精排模型 + 一句「换索引模型要重建全部向量」），不给下拉框。
+
+两个 localStorage key 也分开：`lab.selectedModel`（对话）与 `lab.askModel`（问答）。「聊天想用便宜的、问答想用准的」是两个独立决定，共用一个 key 会在对话页换模型时悄悄改掉问答页的选择。
+
+### 七、界面收口
+
+参考图是 LobeChat 的深色截图，用户圈了四处并逐条批注。最终方案（中间讨论过的几版都已作废，这里只记落地的）：
+
+**侧栏一列，自上而下**：品牌 → 「开启新话题」整行动作 → 页面导航（**不带分组标题**：4 个页面分成两组的标题比导航项本身还占地方）→ 「话题 N ▾」区块（按自然日分组，组头可折叠，条目按时间倒序）→ 底部「模型提供商」入口。
+
+**会话列表从对话页自己的一列搬进侧栏**。原来它在对话页里占 224px（`aside w-56`），与「页面导航」是两套坐标系。搬进来之后「话题」与「页面」终于在同一个导航体系里，对话区也从 756px 宽到整屏。代价是**「当前是哪通对话」必须提到侧栏与内容区共同的祖先上**——两者在 `App.tsx` 里是兄弟节点，`useState` 关不住。为此新增 `chat-workspace-context.ts`（契约 + hook）与 `chat-workspace-provider.tsx`（持有者），把 `useChat` / `useChatSessions` / `useModelCatalog` 三份状态拼成一个。
+
+**令牌页按需消失。** 用户要求「把填令牌功能去掉，和提供商配置页重合」，但直接删会自锁死：配了 `API_TOKEN` 之后 401，而界面里无处可填。做法是 `/healthz` 加 `auth_required`，`false` 时设置抽屉里**连 tab 栏都不渲染**（只剩一个 tab 的 tablist 是装饰品，用户会去点它），`true` 时才出现令牌页与顶栏「访问令牌」按钮。
+
+**输入框照参考图重做**：大圆角容器（`rounded-[1.75rem]`、淡填充、无边框，聚焦才描环）、textarea 在上、工具行在下（左边 `⋯` 收「非流式发送」，右边模型选择 + 实心圆形发送键）。空态改成居中 hero，示例变成输入框上方的三个 chip；草稿改成空串——默认预填一句会显示成「9 字」并让发送键亮着，用户会以为是自己打的字。
+
+**助手消息删掉头像与「模型名 + 几秒前」头部行**（用户两次要求）。一条回复只有一个来源，那行信息在整页里重复出现读起来像噪声；模型名与耗时本来就在底部元信息行。
+
+### 八、修掉的两个只有量过才知道的宽度问题
+
+| 现象 | 根因 | 修法 |
+|---|---|---|
+| 390px 下设置抽屉只铺 3/4 宽（292.7 = 390×0.75） | `ui/sheet.tsx` 内建 `data-[side=right]:w-3/4`，**属性选择器优先级高于普通类**，`className` 里的 `w-full` 被压掉；class 顺序不决定胜负 | 在**自己的组件里**写 `data-[side=right]:w-full!` 提权（尾置 `!`），不动 shadcn 源文件 |
+| 宽屏抽屉被钉死在 384px（`sm:max-w-lg` 一直没生效） | 同一个文件里还有 `data-[side=right]:sm:max-w-sm`，属性选择器 + sm 变体双重提权 | 改成 `data-[side=right]:sm:max-w-lg!`。实测 `[role="dialog"]` 从 384 → 512 |
+| 会话行标题被两个常驻图标按钮挤到只剩七八个字 | 224px 列里两个按钮占掉 21% 宽度 | 行收敛成「标题 + `⋯` 菜单」，时间与条数进菜单首行。实测标题拿到 184px，`scrollWidth === clientWidth` |
+
+### 九、最终验证
+
+| 项 | 结果 |
+|---|---|
+| `uv run pytest` | **916 passed**（unit 689 / api 207 / integration 20） |
+| 覆盖率 | **95%**（`src/lab` 5,101 语句 / 275 未覆盖），门禁 60% |
+| `ruff check` / `ruff format --check` / `mypy` | 全绿，177 文件 |
+| `pnpm exec tsc -b --force` | rc=0 |
+| `pnpm exec oxlint` | **6 warnings 0 errors**（85 文件 / 116 规则，第三方基线未变） |
+| `pnpm build` | `index-*.js` **565.36 kB**（gzip 172.67）+ CSS 123.33 kB |
+| `src/lab/api/page.py` | sha256 `852c2c4a…f192` 未变（红线） |
+| 前端自动化测试 | **0**（用户明确要求少写测试） |
+
+浏览器实测覆盖：1280 宽 / 390 窄 / 深浅两色 / `auth_required` 两态 / 会话新建-切换-改名-删除 / 检索页信息条 / 问答页模型下拉 / 运行状态页两张图。
+
+### 十、已知局限（本轮新增的）
+
+1. **主 chunk 565 kB 仍超 Vite 的 500 kB 警告阈值。** 消除要按页 `lazy()` 拆包，是另一件事。
+2. **8 个 ui 组件装了没用**：`avatar`、`breadcrumb`、`card`、`checkbox`、`item`、`message`、`resizable`、`scroll-area`（32 装 24 用）。`tabs` 这一轮用掉了（设置抽屉）。
+3. **对话保存没有乐观锁。** 两个标签页同时编辑同一通对话，后保存的覆盖先保存的。第二期要用 `updated_at` 做 409 检测。
+4. **会话列表没有搜索、置顶、归档、标签。**
+5. **落库的文档元信息里有旧的错模型名**（见 §五），不追改。
+6. **前端零自动化测试**（这条从 W6.5 一直留到现在）。
+
+---
+
 ---
 
 ## 每周复盘
 
 > 模板见 `02-12周学习路径与方法.md` 1.5 节。新的放最上面。
+
+## W6.5 补 3 周复盘（2026-11-11）
+- 本周交付：给对话页补上**持久化**（两张表 + 五个接口，`PUT` 由客户端给 uuid 做全量覆盖、重复调用天然幂等；硬约束是「保存失败不能挡住对话」，`/v1/chat/completions` 仍然完全不碰数据库）；修掉**界面上显示的模型名是假的**这个存在了整整一周的缺陷（根因不在调用点而在 `Embedder` 协议缺 `model` 属性，端点拿不到真名只能回头读配置）；问答页的生成模型可请求级选择，检索页只给只读信息条（换 embedding 模型会让 query 与库内向量不在同一空间，排序变成噪声却照样 200）；界面按参考图收口——多对话管理从对话页自己的一列搬进主导航侧栏、输入框改大圆角容器、令牌页按 `/healthz` 的 `auth_required` 决定要不要出现。916 测试 / 95% 覆盖率 / oxlint 6 warnings 0 errors。
+- 简历新增的一句话：为 LLM 控制台的对话加了服务端持久化——两张表五个接口、客户端生成 uuid 的幂等全量覆盖、事务级咨询锁串行化并发保存，并让「保存失败」只影响存档不影响对话本身；同时把「显示的模型名」从读配置改成读真正被调用的对象（`Embedder` 协议补 `model`/`provider`），消除了界面长期显示一个从未被调用过的模型名的问题。
+- 最大的卡点及解决方式：**并发保存把消息写重了**。点回历史会话，4 条消息变成 8 条、界面上完整出现两遍；后端日志里每次保存都成对出现 PUT，相隔 3–8 ms。根因两层：前端指纹只在 PUT 成功返回后才写（飞行期间任何重渲染都会再发一条），后端「先 delete 再 insert」在 READ COMMITTED 下两条并发事务互不可见对方刚插的行。两端都修：前端加飞行中指纹守卫，后端在 `session.get()` 之前取 `pg_advisory_xact_lock`（选咨询锁不选 `FOR UPDATE`，因为会话第一次保存时还没有行可锁）。验证方式是同一 id 同时发 5 条相同 PUT，库里必须仍是 4 条。
+- 一个 badcase / 失败模式：**界面上的模型名是假的，而且没人发现**。`SearchResponse(model=settings.embedding_model)` 硬编码读配置，而 `EMBEDDING_PROVIDER=local` 时真正干活的是 `local_embedding_model`——界面显示 `text-embedding-v3`，实际调 `text-embedding-qwen3-embedding-0.6b`，落库的文档元信息同样脏。这类错误「看起来完全正常」，只有去比对「配置里写的」与「对象上实际是哪个」才会暴露。修法不是在调用点打补丁，是把真名变成协议的一部分（`Embedder.model` / `provider` 两个属性，三个实现各自返回自己的），并让 `mode=bm25` 时返回 `null` 而不是编一个。
+- 一个量化数字：并发保存修复前 5 条并发 PUT 会产生 20 条消息、修后 4 条；前端包 565.36 kB（gzip 172.67），比 W6.5 收口的 911 kB 小 38%；后端 916 测试 / 95% 覆盖率（5,101 语句 / 275 未覆盖）。
+- 一个想清楚的事：**「看起来正常的错答案」比报错恶劣**。这一轮两次遇到同一个形状：静默把点名 provider 换成默认厂商（W6.5 补）、检索页能选 embedding 模型（看起来能用，实际排序是噪声）。判断标准不是「能不能实现」，而是「实现之后用户会不会在一个错误的认知里继续工作」。所以检索页只给只读信息条不给下拉，`mode=bm25` 时宁可回 `null` 也不回一个模型名。
+- 下周第一件事：W7 Agent 循环（`tool-agent` 新仓库）——先在本仓库 provider 层打通 `tools` 字段，或者直接在新仓库里自己拼 HTTP 请求绕开它（见交接文档的建议）。
 
 ## W6.5 周复盘（2026-11-10）
 - 本周交付：把单文件 1012 行的原生 JS 调试页重写成 React 19 + Vite 8 + Tailwind 4 + shadcn/ReUI 的四页 SPA（自写 5,778 行 / 38 文件），全链路类型化；手写 SSE 解析器处理心跳注释行、跨 TCP 分块帧、流内错误事件与 `[DONE]` 缺失四种边界；一套外壳同时承载运维看板与对话式界面；可选 `API_TOKEN` 鉴权（`Depends` 而不是 middleware）；`/app` 静态挂载 + Docker 前端 stage；**反查出后端三个字段级契约错误与一个账本漏洞（流式调用从未记账），后者连带改造 provider→router→client→api 四层透传 `on_usage`**。之后加了一层**每请求模型路由**：UI 里登记第三方 OpenAI 兼容网关，provider id 直接当模型前缀，密钥只写不读。860 测试 / 94% 覆盖率 / oxlint 6 warnings 0 errors 不变。
