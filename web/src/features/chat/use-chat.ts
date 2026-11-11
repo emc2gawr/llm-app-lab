@@ -42,6 +42,14 @@ export type TurnMeta = {
   chars?: number
   /** 这条回复没说完（用户中途停止，或请求失败时只到一半）。见 `ChatTurn.incomplete`。 */
   incomplete?: boolean
+  /**
+   * 这一轮开始的那一刻（`Date.now()` 的毫秒数）。
+   *
+   * 界面用它显示「几秒前」这种相对时间 —— 参考产品的助手消息头部就是这个
+   * 样子。选毫秒数而不是 ISO 字符串：`meta` 是原样存进 JSONB 的，数字更小，
+   * 也免掉「字符串解析失败」这一类坏情况。
+   */
+  at?: number
 }
 
 export type ChatTurn = {
@@ -154,6 +162,7 @@ export function useChat() {
       setState({ phase: "sending", mode: "stream" })
 
       const started = performance.now()
+      const firedAt = Date.now()
       let accumulated = ""
       let requestId: string | null = null
       let model: string | undefined
@@ -190,6 +199,7 @@ export function useChat() {
             chars: accumulated.length,
             model,
             usage,
+            at: firedAt,
           },
         })
         setState({ phase: "idle" })
@@ -213,6 +223,7 @@ export function useChat() {
                 model,
                 usage,
                 incomplete: true,
+                at: firedAt,
               },
             })
           }
@@ -234,6 +245,7 @@ export function useChat() {
               model,
               usage,
               incomplete: true,
+              at: firedAt,
             },
           })
         }
@@ -263,6 +275,7 @@ export function useChat() {
       setState({ phase: "sending", mode: "once" })
 
       const started = performance.now()
+      const firedAt = Date.now()
       try {
         const body = await chatCompletion(
           {
@@ -283,6 +296,7 @@ export function useChat() {
             model: body.model,
             provider: body.provider,
             usage: body.usage,
+            at: firedAt,
           },
         })
         setState({ phase: "idle" })

@@ -17,9 +17,13 @@
  * 为什么是"访问过才挂载"而不是"一开始全挂载"：避免没人看的页面也去发请求。
  * 运行状态页更特殊 —— 它不保活（见 `KEEP_ALIVE`），每次打开都是新数据。
  *
- * `RagWorkspaceProvider` 挂在所有页面之上：检索与问答是两个 tab，参数、
- * 检索词、命中结果、问答实例必须活在两页之上，否则点「同页上下文」跳过去
- * 就查不到东西、切回来答案也没了。
+ * 两个 Provider 挂的位置不同，因为它们的作用范围不同：
+ * - `RagWorkspaceProvider` 在内容区**内部**：检索与问答是两个 tab，参数、
+ *   检索词、命中结果、问答实例必须活在两页之上，否则点「同页上下文」跳过去
+ *   就查不到东西、切回来答案也没了。它只服务这两个页面，没必要罩住侧栏。
+ * - `ChatWorkspaceProvider` 在**最外层**（`SidebarProvider` 之上）：会话列表
+ *   在侧栏里、消息区在内容区里，两者是兄弟节点，「当前是哪通对话、要不要
+ *   新建」这个状态只能提到它们共同的祖先。见 `chat-workspace-context.ts`。
  */
 
 import { useCallback, useState } from "react"
@@ -30,6 +34,7 @@ import { SettingsSheet } from "@/features/settings/settings-sheet"
 import { TopBar } from "@/components/top-bar"
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar"
 import { TooltipProvider } from "@/components/ui/tooltip"
+import { ChatWorkspaceProvider } from "@/features/chat/chat-workspace-provider"
 import { ChatPage } from "@/features/chat/chat-page"
 import { OpsPage } from "@/features/ops/ops-page"
 import { AskPage } from "@/features/rag/ask-page"
@@ -75,56 +80,65 @@ export default function App() {
     selectTab("search")
   }, [selectTab])
 
+  // 侧栏里点话题 / 点「开启新话题」时切到对话页。
+  const openChatTab = useCallback(() => {
+    selectTab("chat")
+  }, [selectTab])
+
   return (
     <AppStateProvider>
       {/* TooltipProvider 必须包住整棵树：这一版 sidebar.tsx 的 SidebarProvider
           并没有内建它，而 SidebarMenuButton 只要传了 `tooltip` 就会渲染 Radix
           Tooltip —— 缺 Provider 会直接抛错、整页白屏。 */}
       <TooltipProvider>
-        {/* h-svh + overflow-hidden：把整个外壳的高度锁成视口高度。
-            不锁的话 SidebarProvider 只有 `min-h-svh`，内容一多就整页变高，
-            页面跟着滚动 —— 对话页的输入框就固定不住了（实测输入框会随
-            页面滚出视口）。锁住之后由内容区自己滚。 */}
-        <SidebarProvider className="h-svh overflow-hidden">
-          <AppSidebar activeTab={activeTab} onSelectTab={selectTab} />
-          <SidebarInset className="min-h-0 min-w-0 overflow-hidden">
-            <TopBar tab={tab} />
-            {/* min-w-0 必须有：否则内部的长表格会把整个 main 撑宽，
-                在 390px 下产生横向滚动。
-                min-h-0 + flex-1 让内容区拿到"视窗剩余高度"这个确定值：
-                对话页要把输入框钉在底部，它需要知道可用高度到底有多高。
-                普通页面内容更高时由这层自己滚（overflow-y-auto）。 */}
-            <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto p-3 md:p-4">
-              <RagWorkspaceProvider onOpenSearch={openSearchTab}>
-                {TABS.map((item) => {
-                  const Page = PAGES[item.id]
-                  const active = item.id === activeTab
-                  // 非保活页：只在当前 tab 时挂载，切走即卸载。
-                  if (!KEEP_ALIVE.has(item.id)) {
-                    return active ? <Page key={item.id} /> : null
-                  }
-                  // 保活页：访问过一次就长期留在树上，靠类名切换可见性。
-                  if (!mounted.includes(item.id)) {
-                    return null
-                  }
-                  return (
-                    <div
-                      key={item.id}
-                      className={
-                        active
-                          ? "flex min-h-0 min-w-0 flex-1 flex-col"
-                          : "hidden"
-                      }
-                    >
-                      <Page />
-                    </div>
-                  )
-                })}
-              </RagWorkspaceProvider>
-            </div>
-          </SidebarInset>
-          <SettingsSheet />
-        </SidebarProvider>
+        {/* ChatWorkspaceProvider 必须在 SidebarProvider 之上：侧栏里的
+            <ChatSessionNav> 与内容区里的 <ChatPage> 都要读它。 */}
+        <ChatWorkspaceProvider onOpenChat={openChatTab}>
+          {/* h-svh + overflow-hidden：把整个外壳的高度锁成视口高度。
+              不锁的话 SidebarProvider 只有 `min-h-svh`，内容一多就整页变高，
+              页面跟着滚动 —— 对话页的输入框就固定不住了（实测输入框会随
+              页面滚出视口）。锁住之后由内容区自己滚。 */}
+          <SidebarProvider className="h-svh overflow-hidden">
+            <AppSidebar activeTab={activeTab} onSelectTab={selectTab} />
+            <SidebarInset className="min-h-0 min-w-0 overflow-hidden">
+              <TopBar tab={tab} />
+              {/* min-w-0 必须有：否则内部的长表格会把整个 main 撑宽，
+                  在 390px 下产生横向滚动。
+                  min-h-0 + flex-1 让内容区拿到"视窗剩余高度"这个确定值：
+                  对话页要把输入框钉在底部，它需要知道可用高度到底有多高。
+                  普通页面内容更高时由这层自己滚（overflow-y-auto）。 */}
+              <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto p-3 md:p-4">
+                <RagWorkspaceProvider onOpenSearch={openSearchTab}>
+                  {TABS.map((item) => {
+                    const Page = PAGES[item.id]
+                    const active = item.id === activeTab
+                    // 非保活页：只在当前 tab 时挂载，切走即卸载。
+                    if (!KEEP_ALIVE.has(item.id)) {
+                      return active ? <Page key={item.id} /> : null
+                    }
+                    // 保活页：访问过一次就长期留在树上，靠类名切换可见性。
+                    if (!mounted.includes(item.id)) {
+                      return null
+                    }
+                    return (
+                      <div
+                        key={item.id}
+                        className={
+                          active
+                            ? "flex min-h-0 min-w-0 flex-1 flex-col"
+                            : "hidden"
+                        }
+                      >
+                        <Page />
+                      </div>
+                    )
+                  })}
+                </RagWorkspaceProvider>
+              </div>
+            </SidebarInset>
+            <SettingsSheet />
+          </SidebarProvider>
+        </ChatWorkspaceProvider>
       </TooltipProvider>
     </AppStateProvider>
   )

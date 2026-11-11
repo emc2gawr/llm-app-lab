@@ -104,6 +104,10 @@ function readMeta(raw: Record<string, unknown> | null): TurnMeta | undefined {
   if (raw.incomplete === true) {
     meta.incomplete = true
   }
+  const at = asNumber(raw.at)
+  if (at !== undefined) {
+    meta.at = at
+  }
   const usage = raw.usage
   if (usage && typeof usage === "object") {
     const record = usage as Record<string, unknown>
