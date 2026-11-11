@@ -158,7 +158,13 @@ class TextDelta:
 
 @dataclass(frozen=True)
 class UsageReported:
-    """一轮的用量。非流式轮与兜底流式轮都会发，累计值由调用方自己加。"""
+    """一轮的用量。非流式轮与兜底流式轮都会发，累计值由调用方自己加。
+
+    除了 token 与成本，还带 `provider` / `cached_tokens` / `latency_ms` 三项：
+    API 层要按「每次模型调用一条 UsageRecord」记账（`/admin/usage` 的
+    `by_model` 与 `cached_tokens` 统计全靠它）。这三项要是缺了，账本能记但会
+    静默记错 —— provider 空串、命中缓存的那轮成本算成没缓存、延迟是 0。
+    """
 
     step: int
     prompt_tokens: int
@@ -166,6 +172,9 @@ class UsageReported:
     total_tokens: int
     cost_usd: float
     model: str
+    provider: str = ""
+    cached_tokens: int = 0
+    latency_ms: int = 0
 
 
 @dataclass(frozen=True)
@@ -363,6 +372,9 @@ async def run_agent(
             total_tokens=response.usage.total_tokens,
             cost_usd=response.cost_usd,
             model=response.model,
+            provider=response.provider,
+            cached_tokens=response.usage.cached_tokens,
+            latency_ms=response.latency_ms,
         )
 
         # ---- 没有工具调用 = 模型给最终回答了。直接用，绝不重新生成。
@@ -491,6 +503,10 @@ async def run_agent(
                 total_tokens=stream_usage.usage.total_tokens,
                 cost_usd=stream_usage.cost_usd,
                 model=stream_usage.model,
+                provider=stream_usage.provider,
+                cached_tokens=stream_usage.usage.cached_tokens,
+                # 流式的 latency 是「首字到收尾」总时长，与非流式的单次调用语义对齐
+                latency_ms=int((time.perf_counter() - started) * 1000),
             )
 
     yield AgentFinished(

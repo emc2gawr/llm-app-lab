@@ -1,0 +1,665 @@
+"""W7-M4：`POST /v1/agent/chat` —— 带工具轨迹的对话流。
+
+为什么单独一个模块而不是扩 `main.py` 的 `chat_completions`：
+
+1. `main.py` 已经 735 行，`/v1/chat/completions` 那段 90 行的流式分支再插一套
+   Agent 分支会让它彻底读不动；
+2. 两者的**流式协议不同**。`/v1/chat/completions` 只发 `choices[].delta.content`；
+   Agent 还要发 `tool_call` / `tool_result` / `agent_finished` 这类自定义帧。
+   混在一个端点里，前端必须靠"这次有没有带 tools 字段"来猜会不会来工具帧 ——
+   猜错就是静默丢帧。分开之后**端点是能力声明**：连 `/v1/agent/chat`
+   就意味着"请准备好收工具帧"。
+
+## 为什么决策轮走非流式
+
+带 tools 的流式响应里，`tool_calls[].function.arguments` 是**按 index 分片增量到达**
+的半截 JSON：要先按 index 聚合、再拼字符串、最后才 `json.loads`。W7 的决策轮
+本来就不需要逐字输出（用户看不到"模型正在想调哪个工具"），所以直接非流式、
+一次拿全 —— 少一整套状态机，也少一类"流断了参数只到一半"的故障。
+最终回答那一轮才流式（见 `lab.agent.loop` 模块 docstring）。
+
+## 三道护栏在哪
+
+`max_steps` / 重复调用拦截 / 工具异常转文本都在 `lab.agent.loop.run_agent` 里，
+这个模块**不重复实现**，只负责把事件翻译成 SSE 帧。护栏放在循环里而不是路由里，
+是因为它们属于 Agent 的语义而不是 HTTP 的语义：换个入口（CLI、队列消费）也该一样。
+
+## 为什么不能复用 `main._sse_stream`
+
+那套结构是「同步生成器 + 线程池 `next()` + `wait_for(shield(task))` 发心跳」。
+Agent 这边上游是**异步生成器**，而且"慢"发生在两次 yield 之间（整整一次模型调用
+或一整批工具执行），不是"取下一块慢"。更关键的是 `wait_for` 超时会**取消**被等的
+协程 —— 对取一块文本无所谓（重试即可），对 Agent 就是"这一轮 token 花了、结果丢了"。
+所以这里用 `create_task` + `asyncio.wait(timeout=...)` 自己实现心跳，理由写在
+`_with_heartbeat` 里。
+
+## 依赖生命周期（实测过，别凭直觉改）
+
+`SessionDep` 是 `yield` 依赖。直觉上它会在"返回 `StreamingResponse` 之后就退出"，
+那样工具在流里再查库就会撞上已关闭的 session。用两个探针实测（
+`_webui_stage/ops/probe-m4-deps.py`）确认：**FastAPI 会把 yield 依赖的
+退出推迟到整个流结束之后**（事件顺序 `dep-open → 生成器 yield 全部帧 → dep-close`）。
+所以 `search_knowledge` / `get_chunk_context` 可以在流里安全查库。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import functools
+import time
+from collections.abc import AsyncIterator
+from typing import TYPE_CHECKING, Any
+
+from fastapi import Depends, FastAPI, Request
+from fastapi.responses import StreamingResponse
+from sqlalchemy import select
+
+from lab.agent.loop import (
+    AgentEvent,
+    AgentFinished,
+    StepStarted,
+    TextDelta,
+    ToolCallRequested,
+    ToolExecuted,
+    UsageReported,
+    run_agent,
+)
+from lab.agent.tools import ToolRegistry, ToolResult, build_default_registry
+from lab.api.auth import require_token
+from lab.api.deps import ClientDep, UsageLedgerDep
+from lab.api.errors import error_body
+from lab.api.middleware import new_request_id
+from lab.api.rag_deps import EmbedderDep, HybridSearcherDep, RerankerDep, SessionDep
+from lab.api.schemas import ChatCompletionRequest, UsageOut
+from lab.api.sse import (
+    PING_FRAME,
+    chunk_payload,
+    display_model,
+    sse_data,
+    usage_chunk_payload,
+)
+from lab.core.config import get_settings
+from lab.core.usage import UsageLedger, UsageRecord
+from lab.db.models import Chunk
+from lab.rag.hybrid import DEFAULT_RRF_K, validate_mode
+
+if TYPE_CHECKING:  # pragma: no cover - 仅类型标注用
+    from lab.core.client import LLMClient
+    from lab.rag.embedding.base import Embedder
+
+#: 心跳间隔。与 `/v1/chat/completions` 同值：网关一般 60s 掐空闲连接，15s 留余量。
+HEARTBEAT_INTERVAL_S = 15.0
+
+#: `search_knowledge` 的 top_k 上界，和 `/v1/search` 的 `MAX_TOP_K` 对齐。
+MAX_TOOL_TOP_K = 20
+
+#: 拼给模型的单条片段截断长度。5 条 × 400 字已经占掉 prompt 的大头；
+#: 需要细节时模型会自己用 `get_chunk_context` 去扩，不必一次塞满。
+SNIPPET_CHARS = 400
+
+
+def _request_id(request: Request) -> str:
+    """取中间件生成的 request_id；单测直接构造 Request 时兜底新生成一个。"""
+    return getattr(request.state, "request_id", None) or new_request_id()
+
+
+# --------------------------------------------------------------- RAG 工具实现
+
+
+async def _search_knowledge(
+    query: str,
+    mode: str,
+    top_k: int,
+    *,
+    session: Any,
+    embedder: Embedder,
+    hybrid_searcher: Any,
+    reranker: Any,
+) -> ToolResult:
+    """`search_knowledge` 的注入实现：调库函数，不做内部 HTTP 自调用。
+
+    为什么不能 `httpx.get("/v1/search")` 绕一圈：那会占掉本进程一个并发名额
+    （`ConcurrencyLimiter` 默认 8）去等自己。并发一高就变成"8 个请求互相等、
+    谁都不放闸"的死锁，而日志里看不出死锁，只看到一堆超时。
+
+    这里复用 `/v1/search` 同一组依赖，所以行为天然一致：`bm25` 模式不走向量
+    （省一次网络调用），其余模式先 `embed` 再检索，精排失败自动降级。
+    """
+    validate_mode(mode)  # 非法模式抛 ValueError，由 ToolRegistry.invoke 转成 ToolError
+    resolved_top_k = max(1, min(top_k, MAX_TOOL_TOP_K))
+    settings = get_settings()
+    # 粗排池必须 >= 精排输出，否则重排只是在已排好的前几条里洗牌。
+    pool = max(settings.rerank_candidates, resolved_top_k)
+    started = time.perf_counter()
+
+    if mode == "bm25":
+        # 纯关键词模式不需要查询向量，正好能在没配 embedding 的环境里单独跑。
+        raw_hits: list[Any] = list(
+            await hybrid_searcher(session, [], query, top_k=pool, mode=mode, rrf_k=DEFAULT_RRF_K)
+        )
+    else:
+        vectors = await embedder.embed([query])
+        if not vectors:
+            return ToolResult(ok=False, error="embedding 服务没有返回任何向量，检索失败")
+        raw_hits = list(
+            await hybrid_searcher(
+                session, vectors[0], query, top_k=pool, mode=mode, rrf_k=DEFAULT_RRF_K
+            )
+        )
+
+    outcome = await reranker(query, raw_hits, top_n=resolved_top_k)
+    hits = list(outcome.hits)
+    if not hits:
+        return ToolResult(
+            content="知识库里没有检索到相关片段。可以换个说法再查一次，或直接告诉用户没有相关资料。",
+            data={"count": 0, "mode": mode},
+            duration_ms=(time.perf_counter() - started) * 1000,
+        )
+
+    lines: list[str] = []
+    rows: list[dict[str, Any]] = []
+    for index, hit in enumerate(hits, start=1):
+        lines.append(
+            f"[{index}] {hit.filename} 第 {hit.page} 页\n{str(hit.content)[:SNIPPET_CHARS]}"
+        )
+        score = hit.rerank_score if hit.rerank_score is not None else hit.score
+        rows.append(
+            {
+                "chunk_id": int(hit.chunk_id),
+                "filename": str(hit.filename),
+                "page": int(hit.page),
+                "section": None if hit.section is None else str(hit.section),
+                "score": round(float(score), 6),
+            }
+        )
+
+    return ToolResult(
+        content="\n\n".join(lines),
+        data={
+            "count": len(rows),
+            "mode": mode,
+            "applied_rerank": outcome.applied,
+            # 精排静默降级必须透出来：否则"结果变差"和"精排压根没生效"分不清。
+            "rerank_reason": outcome.reason,
+            "hits": rows,
+        },
+        duration_ms=(time.perf_counter() - started) * 1000,
+    )
+
+
+async def _get_chunk_context(chunk_id: int, window: int, *, session: Any) -> ToolResult:
+    """`get_chunk_context` 的注入实现：按 `chunk_index` 取相邻片段。
+
+    `chunks` 表上有 `UniqueConstraint(doc_id, chunk_index)`，所以
+    「同一篇文档里索引落在 [i-window, i+window] 的切片」是一条确定性的 SQL，
+    不需要额外索引 —— 这正是当初把 `chunk_index` 独立成列的原因
+    （`models.py:155` 的注释："既是排序依据，也是上下文扩展的依据"）。
+
+    两次查询而不是一次 JOIN：第一次拿锚点的 `doc_id` / `chunk_index`（走主键，
+    必命中一条），第二次才按区间取 —— 拆开之后"片段不存在"和"附近是空的"
+    是两种不同的错误，能给模型不同的提示，而不是都回一句"查不到"。
+    """
+    resolved_window = max(0, min(window, 3))
+    anchor = (
+        await session.execute(select(Chunk.doc_id, Chunk.chunk_index).where(Chunk.id == chunk_id))
+    ).first()
+    if anchor is None:
+        return ToolResult(ok=False, error=f"片段 {chunk_id} 不存在（可能已经重建索引）")
+    doc_id = anchor[0]
+    index = int(anchor[1])
+
+    rows = (
+        await session.execute(
+            select(Chunk.chunk_index, Chunk.page, Chunk.content)
+            .where(
+                Chunk.doc_id == doc_id,
+                Chunk.chunk_index >= max(0, index - resolved_window),
+                Chunk.chunk_index <= index + resolved_window,
+            )
+            .order_by(Chunk.chunk_index)
+        )
+    ).all()
+    if not rows:
+        return ToolResult(ok=False, error=f"片段 {chunk_id} 附近没有可用内容")
+
+    return ToolResult(
+        content="\n\n".join(
+            f"第 {int(page)} 页〔片段 {int(idx)}〕\n{content}" for idx, page, content in rows
+        ),
+        data={
+            "doc_id": str(doc_id),
+            "chunk_index": index,
+            "window": resolved_window,
+            "count": len(rows),
+        },
+    )
+
+
+# ------------------------------------------------------------------ 心跳包装
+
+
+async def _anext[T](source: AsyncIterator[T]) -> T:
+    """`anext()` 的显式封装：让"结束靠异常"这件事只在这里发生。"""
+    return await source.__anext__()
+
+
+async def _with_heartbeat[T](
+    source: AsyncIterator[T],
+    *,
+    interval: float = HEARTBEAT_INTERVAL_S,
+) -> AsyncIterator[T | None]:
+    """给异步生成器套心跳：`interval` 秒没产出就 yield 一次 `None`（哨兵）。
+
+    **不能用 `asyncio.wait_for(anext(source), timeout)`**：`wait_for` 超时会
+    **取消**被等的协程。取一段文本被取消无所谓（重试即可），但 Agent 的慢步骤是
+    "正在线程池里等模型/工具返回"，取消它意味着这一轮 token 已经花掉而结果被丢掉。
+    所以用 `create_task` + `asyncio.wait(timeout=...)`：
+
+    - `asyncio.wait` 超时**不取消** task（这点和 `wait_for` 相反，也正是它唯一的用途）；
+    - 超时只代表"这次没等到"，由调用方发个 ping 继续等；
+    - 循环到 task 真正完成，再 `task.result()` 取结果。
+
+    上游事件都是 dataclass，永远不会是 `None`，所以哨兵不会撞。
+    """
+    task: asyncio.Task[T] = asyncio.create_task(_anext(source))
+    try:
+        while True:
+            done, _ = await asyncio.wait({task}, timeout=interval)
+            if not done:
+                yield None
+                continue
+            try:
+                item = task.result()
+            except StopAsyncIteration:
+                return
+            task = asyncio.create_task(_anext(source))
+            yield item
+    finally:
+        if not task.done():
+            task.cancel()
+            # 等取消落地：否则事件循环退出时会打印 "Task was destroyed but pending"。
+            with contextlib.suppress(asyncio.CancelledError, StopAsyncIteration):
+                await task
+        # `AsyncIterator` 协议里没有 `aclose`（只有 `AsyncGenerator` 有），
+        # 所以按角色能力取：拿得到就关，拿不到就算了。和 `main._close_iterator`
+        # 对同步生成器的处理保持一致。
+        close = getattr(source, "aclose", None)
+        if callable(close):
+            await close()
+
+
+# ------------------------------------------------------------------ 事件 → 帧
+
+
+def _step_frame(*, request_id: str, created: int, model: str, step: int) -> dict[str, Any]:
+    """`step_started`：一步开始。前端据此先把占位格子画出来。
+
+    没有这一帧的话，长步骤期间界面上什么都不会变，用户会以为卡住了。
+    """
+    return {
+        "type": "step_started",
+        "id": request_id,
+        "created": created,
+        "model": model,
+        "step": step,
+    }
+
+
+def _tool_call_frame(
+    *,
+    request_id: str,
+    created: int,
+    model: str,
+    step: int,
+    call_id: str,
+    name: str,
+    arguments: str,
+) -> dict[str, Any]:
+    """`tool_call`：模型请求调用某个工具。
+
+    字段语义对齐 AG-UI 的 `ToolCallStart`（`toolCallId` / `toolCallName`），
+    但保持 snake_case —— 本仓所有 JSON 都是 snake_case，为对齐外部规范混进
+    camelCase 只会让前端多一层映射，收益为零。
+
+    为什么只用单帧、不用 AG-UI 的 Start → Args 增量 → End 三帧：决策轮是非流式的，
+    参数在**一次响应里就齐了**，没有增量可发；三帧是为流式拼装设计的，套上只会
+    多两个空转帧。
+
+    `arguments` 原样透传 JSON 字符串：前端要展示"模型到底传了什么"，提前 parse
+    会让坏 JSON 在服务端就炸掉，而这里恰恰要让它显形（M1 已决定 provider 层
+    不解析 arguments，理由同此）。
+    """
+    return {
+        "type": "tool_call",
+        "id": request_id,
+        "created": created,
+        "model": model,
+        "step": step,
+        "tool_call_id": call_id,
+        "tool_name": name,
+        "arguments": arguments,
+    }
+
+
+def _tool_result_frame(
+    *,
+    request_id: str,
+    created: int,
+    model: str,
+    step: int,
+    call_id: str,
+    name: str,
+    ok: bool,
+    content: str,
+    error: str | None,
+    duration_ms: float,
+    blocked: bool,
+) -> dict[str, Any]:
+    """`tool_result`：这一次工具执行的结局。
+
+    `blocked=True` 单独标出来：被重复拦截**不是**工具执行失败，而是护栏生效。
+    前端该渲染成"已拦截"的中性提示，而不是红色的失败。
+    """
+    return {
+        "type": "tool_result",
+        "id": request_id,
+        "created": created,
+        "model": model,
+        "step": step,
+        "tool_call_id": call_id,
+        "tool_name": name,
+        "ok": ok,
+        "blocked": blocked,
+        "content": content,
+        "error": error,
+        "duration_ms": round(duration_ms, 2),
+    }
+
+
+def _finished_frame(
+    *, request_id: str, created: int, model: str, finished: AgentFinished
+) -> dict[str, Any]:
+    """`agent_finished`：整轮结束，带落库用的轨迹与汇总。
+
+    轨迹放在这一帧里而不是每帧各带一份，是因为前端只需在气泡下方渲染一棵折叠树：
+    拼到一半就渲染会让每次增量都重排一次 DOM。
+    """
+    return {
+        "type": "agent_finished",
+        "id": request_id,
+        "created": created,
+        "model": model,
+        "stop_reason": finished.stop_reason,
+        "steps": [step.to_dict() for step in finished.steps],
+        "total_tokens": finished.total_tokens,
+        "total_cost_usd": finished.total_cost_usd,
+    }
+
+
+async def _agent_sse(
+    *,
+    events: AsyncIterator[AgentEvent],
+    request: Request,
+    request_id: str,
+    created: int,
+    model: str,
+    ledger: UsageLedger | None,
+    interval: float = HEARTBEAT_INTERVAL_S,
+) -> AsyncIterator[str]:
+    """把 `run_agent` 的事件流翻译成 SSE 帧。
+
+    记账策略：**每次模型调用一条 `UsageRecord`**，`route` 固定 `/v1/agent/chat`。
+    一个 Agent 请求会调 2–4 次模型，逐条记的好处是 `model` / `provider` /
+    `latency_ms` / `cost_usd` 每一项都对得上真实调用（中途降级换了 provider
+    也不会记错）。`/admin/usage` 的 `requests` 因此会大于 HTTP 请求数 —— 这是
+    刻意的：账本记的本来就是**模型调用**次数，不是接口访问次数。
+
+    注意这里没有 `yield ... in finally`：异步生成器在 `finally` 里 yield，
+    会在被 `aclose()` 时抛 `RuntimeError: async generator ignored GeneratorExit`。
+    收尾帧走正常路径发出，异常路径自己发完错误帧再补 `[DONE]`。
+    """
+    prompt_total = 0
+    completion_total = 0
+    usage_model = model
+    finished_event: AgentFinished | None = None
+
+    try:
+        async for item in _with_heartbeat(events, interval=interval):
+            if item is None:
+                # 只发 SSE 注释行：客户端按规范忽略，网关却能看到字节在流动。
+                yield PING_FRAME
+                continue
+            if await request.is_disconnected():
+                return
+
+            if isinstance(item, StepStarted):
+                yield sse_data(
+                    _step_frame(request_id=request_id, created=created, model=model, step=item.step)
+                )
+            elif isinstance(item, TextDelta):
+                yield sse_data(
+                    chunk_payload(
+                        request_id=request_id, created=created, model=model, text=item.text
+                    )
+                )
+            elif isinstance(item, ToolCallRequested):
+                yield sse_data(
+                    _tool_call_frame(
+                        request_id=request_id,
+                        created=created,
+                        model=model,
+                        step=item.step,
+                        call_id=item.call_id,
+                        name=item.name,
+                        arguments=item.arguments,
+                    )
+                )
+            elif isinstance(item, ToolExecuted):
+                yield sse_data(
+                    _tool_result_frame(
+                        request_id=request_id,
+                        created=created,
+                        model=model,
+                        step=item.step,
+                        call_id=item.call_id,
+                        name=item.name,
+                        ok=item.ok,
+                        content=item.content,
+                        error=item.error,
+                        duration_ms=item.duration_ms,
+                        blocked=item.blocked,
+                    )
+                )
+            elif isinstance(item, UsageReported):
+                prompt_total += item.prompt_tokens
+                completion_total += item.completion_tokens
+                usage_model = item.model or usage_model
+                if ledger is not None:
+                    ledger.record(
+                        UsageRecord(
+                            request_id=request_id,
+                            route="/v1/agent/chat",
+                            model=item.model,
+                            provider=item.provider,
+                            prompt_tokens=item.prompt_tokens,
+                            completion_tokens=item.completion_tokens,
+                            cached_tokens=item.cached_tokens,
+                            cost_usd=item.cost_usd,
+                            latency_ms=item.latency_ms,
+                        )
+                    )
+                yield sse_data(
+                    {
+                        "type": "usage",
+                        "id": request_id,
+                        "created": created,
+                        "model": model,
+                        "step": item.step,
+                        "usage": UsageOut(
+                            prompt_tokens=item.prompt_tokens,
+                            completion_tokens=item.completion_tokens,
+                            total_tokens=item.total_tokens,
+                            cost_usd=item.cost_usd,
+                        ).model_dump(),
+                    }
+                )
+            elif isinstance(item, AgentFinished):
+                finished_event = item
+                yield sse_data(
+                    _finished_frame(
+                        request_id=request_id, created=created, model=model, finished=item
+                    )
+                )
+    except Exception as exc:  # noqa: BLE001 - 响应头已发，只能走流内错误协议
+        # 和 `/v1/chat/completions` 同一个理由：状态码早发出去了，改不了。
+        yield sse_data(
+            error_body(
+                getattr(exc, "code", "internal_error"),
+                getattr(exc, "message", str(exc)),
+                getattr(exc, "detail", None),
+                request_id=request_id,
+            )
+        )
+        yield "data: [DONE]\n\n"
+        return
+
+    # 收尾：先发 usage 帧再发 [DONE] —— 顺序反了客户端会提前收尾不读了。
+    # 只在整轮跑完（而不是客户端断开）时发：断开时对端已经不读了。
+    if finished_event is not None:
+        yield sse_data(
+            usage_chunk_payload(
+                request_id=request_id,
+                created=created,
+                model=display_model(usage_model),
+                usage=UsageOut(
+                    prompt_tokens=prompt_total,
+                    completion_tokens=completion_total,
+                    total_tokens=prompt_total + completion_total,
+                    cost_usd=finished_event.total_cost_usd,
+                ),
+            )
+        )
+    yield "data: [DONE]\n\n"
+
+
+# ------------------------------------------------------------------- 路由注册
+
+
+def register_agent_routes(app: FastAPI) -> None:
+    """把 Agent 端点注册到应用上。
+
+    独立成 `register_*_routes(app)` 而不是在 `create_app()` 里写闭包，和
+    `rag_routes` / `chat_routes` / `provider_routes` 一致：`main.py` 已 735 行，
+    再往里塞就没人愿意读了。
+    """
+
+    @app.post(
+        "/v1/agent/chat",
+        tags=["agent"],
+        summary="带工具调用的对话（SSE，含工具轨迹帧）",
+        dependencies=[Depends(require_token)],
+    )
+    async def agent_chat(
+        payload: ChatCompletionRequest,
+        request: Request,
+        client: ClientDep,
+        ledger: UsageLedgerDep,
+        session: SessionDep,
+        embedder: EmbedderDep,
+        hybrid_searcher: HybridSearcherDep,
+        reranker: RerankerDep,
+    ) -> StreamingResponse:
+        """跑一轮带工具的对话，流式返回。
+
+        请求体直接复用 `ChatCompletionRequest`（和 `/v1/chat/completions` 同构）：
+        多一套 schema 只会让前后端在"到底哪几个字段能传"上分叉。角色仍限
+        `system` / `user` / `assistant` —— `tool` 消息是循环**内部**产生的，
+        客户端不该也不能伪造它们。
+
+        响应在没有工具调用时**退化**成一个普通 OpenAI 流（只有正文 chunk），
+        所以只认老协议的客户端也能用，只是看不到工具轨迹。
+
+        `temperature` 沿用请求里的值（默认 0.7）。想让工具选择更稳定就显式传 0：
+        决策轮也用同一个温度，这是单参数的取舍 —— 给决策轮和答案轮分别设温度
+        需要改 `run_agent` 签名，W7 认为不值得。
+        """
+        return await _build_response(
+            payload=payload,
+            request=request,
+            client=client,
+            ledger=ledger,
+            session=session,
+            embedder=embedder,
+            hybrid_searcher=hybrid_searcher,
+            reranker=reranker,
+        )
+
+
+async def _build_response(
+    *,
+    payload: ChatCompletionRequest,
+    request: Request,
+    client: LLMClient,
+    ledger: UsageLedger,
+    session: Any,
+    embedder: Embedder,
+    hybrid_searcher: Any,
+    reranker: Any,
+) -> StreamingResponse:
+    """装配工具 → 跑循环 → 包成 `StreamingResponse`。
+
+    抽成独立函数是为了能被单测直接调（不必造完整的 `Request` 依赖树）。
+    """
+    request_id = _request_id(request)
+    created = int(time.time())
+    display = display_model(payload.model or client.default_model)
+
+    # 工具注册表**每请求一份**：两个 RAG 工具要闭包捕获本次的 session 与检索依赖，
+    # 做成模块级单例就会把上一个请求的 session 漏给下一个请求（连接池踩踏）。
+    # 成本可忽略：7 个闭包 + 一张 dict。
+    registry: ToolRegistry = build_default_registry(
+        usage_ledger=ledger,
+        circuit_breaker=getattr(client, "cooldown", None),
+        search_knowledge=functools.partial(
+            _search_knowledge,
+            session=session,
+            embedder=embedder,
+            hybrid_searcher=hybrid_searcher,
+            reranker=reranker,
+        ),
+        get_chunk_context=functools.partial(_get_chunk_context, session=session),
+    )
+
+    events = run_agent(
+        client=client,
+        registry=registry,
+        messages=[message.model_dump() for message in payload.messages],
+        model=payload.model,
+        temperature=payload.temperature,
+        max_tokens=payload.max_tokens,
+    )
+    return StreamingResponse(
+        _agent_sse(
+            events=events,
+            request=request,
+            request_id=request_id,
+            created=created,
+            model=display,
+            ledger=ledger,
+        ),
+        media_type="text/event-stream",
+        headers={
+            # 逐块转发，别让浏览器/代理缓存整条流
+            "Cache-Control": "no-cache",
+            # Nginx 默认缓冲响应；这个头让它边收边转（生产部署的关键）
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+__all__ = [
+    "HEARTBEAT_INTERVAL_S",
+    "MAX_TOOL_TOP_K",
+    "register_agent_routes",
+]

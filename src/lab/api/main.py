@@ -42,6 +42,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, create_model
 from starlette.concurrency import run_in_threadpool
 from starlette.types import Receive, Scope, Send
 
+from lab.api.agent_routes import register_agent_routes
 from lab.api.ask_routes import register_ask_routes
 from lab.api.auth import require_token
 from lab.api.chat_routes import register_chat_routes
@@ -53,15 +54,19 @@ from lab.api.provider_routes import register_provider_routes
 from lab.api.rag_routes import register_rag_routes
 from lab.api.schemas import (
     AssistantMessage,
-    ChatCompletionChunk,
     ChatCompletionRequest,
     ChatCompletionResponse,
     Choice,
-    ChunkChoice,
-    DeltaMessage,
     ExtractRequest,
     ExtractResponse,
     UsageOut,
+)
+from lab.api.sse import (
+    KEEPALIVE_INTERVAL_S,
+    chunk_payload,
+    display_model,
+    sse_data,
+    usage_chunk_payload,
 )
 from lab.core.config import get_settings
 from lab.core.errors import AppError
@@ -84,10 +89,6 @@ EXTRACT_SYSTEM_PROMPT = (
 # 继续重试只会烧钱并拖长响应时间。
 EXTRACT_MAX_ATTEMPTS = 3
 
-# 默认 15 秒没有新 chunk 就发一次 SSE 注释心跳。
-# 这个值要小于常见反代（Nginx/网关）的 read timeout，通常它默认 60s。
-KEEPALIVE_INTERVAL_S = 15.0
-
 
 class _DisconnectCheck(Protocol):
     """`_sse_stream` 只需要判断客户端是否断开，单元测试可传假对象。"""
@@ -103,11 +104,6 @@ def _new_request_id() -> str:
 def _current_request_id(request: Request) -> str:
     """取中间件生成的 request_id，并保证响应体 id 与响应头 X-Request-ID 一致。"""
     return getattr(request.state, "request_id", None) or _new_request_id()
-
-
-def _display_model(requested_model: str) -> str:
-    """把 `deepseek/deepseek-flash` 变成 OpenAI 风格的 `deepseek-flash`。"""
-    return requested_model.split("/", 1)[1] if "/" in requested_model else requested_model
 
 
 def _record_usage(
@@ -319,38 +315,6 @@ class ClosingStreamingResponse(StreamingResponse):
             _close_iterator(self._upstream)
 
 
-def _sse_data(payload: dict[str, Any]) -> str:
-    """按 SSE 协议拼一帧：`data: <json>\\n\\n`（空行是帧结束符）。"""
-    return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
-
-
-def _chunk_payload(*, request_id: str, created: int, model: str, text: str) -> dict[str, Any]:
-    """构造 OpenAI 兼容的 `chat.completion.chunk`。"""
-    chunk = ChatCompletionChunk(
-        id=request_id,
-        created=created,
-        model=model,
-        choices=[ChunkChoice(delta=DeltaMessage(content=text))],
-    )
-    return chunk.model_dump()
-
-
-def _usage_chunk_payload(*, request_id: str, created: int, model: str, usage: UsageOut) -> dict:
-    """构造带 usage 的收尾帧：`choices` 为空数组，只有 `usage`。
-
-    这是 OpenAI 流式协议里表示"这一轮用量"的既定写法。放在 `[DONE]` 之前发，
-    客户端既可以把它当普通帧忽略，也可以拿它填 token 与成本 —— 两种都合法。
-    """
-    chunk = ChatCompletionChunk(
-        id=request_id,
-        created=created,
-        model=model,
-        choices=[],
-        usage=usage,
-    )
-    return chunk.model_dump()
-
-
 async def _sse_stream(
     request: _DisconnectCheck,
     iterator: Iterator[str],
@@ -363,6 +327,7 @@ async def _sse_stream(
     usage_sink: list[StreamUsage] | None = None,
     ledger: UsageLedger | None = None,
     started_at: float | None = None,
+    route: str = "/v1/chat/completions",
 ) -> AsyncIterator[str]:
     """把同步的 `LLMClient.stream()` 适配成 SSE 异步生成器。
 
@@ -375,6 +340,10 @@ async def _sse_stream(
     `usage_sink` 是上游流式收尾时写入用量的列表（由 `client.stream(on_usage=...)` 填）。
     流正常走完时，本函数把用量拼成最后一帧发出去并记账；客户端中途断开、
     或上游根本没给 usage 时，这一帧就不发 —— 宁可不报，也不估算。
+
+    `route` 是记账时用的路由名。W7 之前这里硬编码 `/v1/chat/completions`；
+    加了 `/v1/agent/chat` 之后必须由调用方给，否则 Agent 的流式用量会全记到
+    聊天路由名下 —— 按路由看成本时两个功能的账混在一起，**而且不会报错**。
     """
     next_task: asyncio.Task[str | None] | None = None
     started = started_at if started_at is not None else time.perf_counter()
@@ -384,8 +353,8 @@ async def _sse_stream(
             if pending is not None:
                 if await request.is_disconnected():
                     return
-                yield _sse_data(
-                    _chunk_payload(
+                yield sse_data(
+                    chunk_payload(
                         request_id=request_id,
                         created=created,
                         model=model,
@@ -413,9 +382,9 @@ async def _sse_stream(
         # 收尾：先发 usage 帧再发 [DONE]，顺序反了客户端就提前收尾不读了。
         if usage_sink:
             stream_usage = usage_sink[-1]
-            accounted_model = _display_model(stream_usage.model)
-            yield _sse_data(
-                _usage_chunk_payload(
+            accounted_model = display_model(stream_usage.model)
+            yield sse_data(
+                usage_chunk_payload(
                     request_id=request_id,
                     created=created,
                     model=model,
@@ -431,7 +400,7 @@ async def _sse_stream(
                 ledger.record(
                     UsageRecord(
                         request_id=request_id,
-                        route="/v1/chat/completions",
+                        route=route,
                         model=accounted_model,
                         provider=stream_usage.provider,
                         prompt_tokens=stream_usage.usage.prompt_tokens,
@@ -447,7 +416,7 @@ async def _sse_stream(
     except AppError as exc:
         # 响应头已经发出，改不了 HTTP 状态码了；只能发一个 SSE error 事件。
         # 这是和普通接口最大的区别：流式错误必须用“流内协议”告诉客户端。
-        yield _sse_data(
+        yield sse_data(
             error_body(
                 exc.code,
                 exc.message,
@@ -515,6 +484,8 @@ def create_app(
     register_provider_routes(app)
     # W6.5 补 3：对话页的多会话读写。
     register_chat_routes(app)
+    # W7-D4：带工具调用的 Agent 端点（SSE，多下发工具轨迹帧）。
+    register_agent_routes(app)
 
     @app.get("/", response_class=HTMLResponse, include_in_schema=False)
     def index() -> str:
@@ -693,7 +664,7 @@ def create_app(
                 first,
                 request_id=request_id,
                 created=int(time.time()),
-                model=_display_model(payload.model or client.default_model),
+                model=display_model(payload.model or client.default_model),
                 usage_sink=captured_usage,
                 ledger=ledger,
                 started_at=started_at,
