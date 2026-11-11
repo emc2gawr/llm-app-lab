@@ -21,7 +21,9 @@ import { useAppState } from "@/lib/app-state"
 import {
   ApiError,
   chatCompletion,
+  streamAgent,
   streamChat,
+  type AgentStopReason,
   type ChatMessage,
   type Usage,
 } from "@/lib/api"
@@ -30,9 +32,39 @@ import {
 export const MAX_HISTORY_ROUNDS = 20
 const MAX_HISTORY_MESSAGES = MAX_HISTORY_ROUNDS * 2
 
+/**
+ * 一次工具调用 + 它的结果，摊平成一条。
+ *
+ * 后端的 `StepTrace` 是**按轮分组**的（一步里可能有多个并行工具调用），
+ * 但 SSE 帧是**扁平的**：`tool_call` / `tool_result` 各一帧，各自带
+ * `tool_call_id`。前端按 `tool_call_id` 把两者合成一条，界面上就是一个工具
+ * 一次折叠行 —— 轮次（`step`）只用来排序和分组显示，不参与配对。
+ */
+export type ToolStep = {
+  step: number
+  toolCallId: string
+  toolName: string
+  /** 模型给的原始 JSON 字符串，不解析 —— 折叠区展示的就是模型的原话。 */
+  arguments: string
+  /** 结果还没回来时是 false。流式过程中会短暂出现。 */
+  settled: boolean
+  ok: boolean
+  /** 护栏拦下的重复调用。不是失败：工具压根没执行。 */
+  blocked: boolean
+  content: string
+  error: string | null
+  durationMs: number
+}
+
 /** 一条助手消息的调用元信息。两条路径都可能有 usage，流式拿不到时为空。 */
 export type TurnMeta = {
-  mode: "stream" | "once"
+  /**
+   * `stream` = `/v1/chat/completions`；`once` = 非流式；`agent` = 带工具的
+   * `/v1/agent/chat`。三者分开而不是复用 `stream`，是因为界面上要能一眼看出
+   * 「这条回答是 Agent 自己调工具查出来的」还是「纯模型背出来的」—— 这两者
+   * 的可信度不一样，混在一起就把区别抹掉了。
+   */
+  mode: "stream" | "once" | "agent"
   requestId: string | null
   latencyMs: number
   model?: string
@@ -43,6 +75,21 @@ export type TurnMeta = {
   /** 这条回复没说完（用户中途停止，或请求失败时只到一半）。见 `ChatTurn.incomplete`。 */
   incomplete?: boolean
   /**
+   * Agent 这一轮的工具轨迹。**只在 `mode === "agent"` 且真的调过工具时才有**。
+   *
+   * 为什么不单独存一张表：轨迹是这条消息的一部分（换一条消息就没有意义），
+   * 而 `chat_messages.meta` 是 JSONB、后端不解释它 —— 天生适合放这种
+   * 「前端自己定义形状、后端只保管」的数据。代价是后端查询看不见工具名，
+   * 所以真要做「按工具统计成功率」时得从这里扫，那是 W8 的事。
+   */
+  steps?: ToolStep[]
+  /**
+   * 护栏为什么停下。`final` 之外的两个都意味着**答案是被截断的**：
+   * `max_steps` 步数用尽、`token_budget` 预算用尽。三者要分开存，否则
+   * 界面上「跑满步数的答案」和「正常结束的答案」长得一模一样。
+   */
+  stopReason?: AgentStopReason
+  /**
    * 这一轮开始的那一刻（`Date.now()` 的毫秒数）。
    *
    * 界面用它显示「几秒前」这种相对时间 —— 参考产品的助手消息头部就是这个
@@ -50,6 +97,25 @@ export type TurnMeta = {
    * 也免掉「字符串解析失败」这一类坏情况。
    */
   at?: number
+}
+
+/**
+ * 一轮请求进行中的可变草稿。
+ *
+ * 存在的理由：`sendStream` 与 `sendAgent` 的**开头和收尾完全一样**（建
+ * controller、追加两条消息、成功后写 meta、失败时收拾空气泡），只有中间
+ * 「怎么读流」不同。把这些字段收进一个对象，两个路径就能共用同一份收尾与
+ * 失败处理 —— 否则「空回复要删掉气泡」这类规则只会在其中一条路径上被改对。
+ */
+type TurnDraft = {
+  started: number
+  firedAt: number
+  accumulated: string
+  requestId: string | null
+  model?: string
+  usage?: Usage
+  steps: ToolStep[]
+  stopReason?: AgentStopReason
 }
 
 export type ChatTurn = {
@@ -142,6 +208,57 @@ export function useChat() {
     [commit]
   )
 
+  /**
+   * 收尾与失败收拾，两条发送路径共用。
+   *
+   * 规则只有一条但有四个出口：**没收到任何正文就别留空气泡**。留着它，界面上
+   * 会永远挂着一个「正在输入…」的转圈 —— 这正是交接文档 §12.3 第 5 条禁止的
+   * 「无限转圈」。收到了一部分就留着并标 `incomplete`，用户看得见断在哪。
+   */
+  const settle = useCallback(
+    (
+      assistantId: string,
+      draft: TurnDraft,
+      error: unknown,
+      fallback: string,
+      mode: TurnMeta["mode"] = "stream"
+    ): ApiError => {
+      const apiError = asApiError(error, fallback)
+      if (draft.accumulated.length === 0) {
+        drop(assistantId)
+      } else {
+        patch(assistantId, {
+          meta: {
+            // 保留调用方给的 mode：Agent 失败时若降级成 `stream`，
+            // 「这条是 Agent 答的」这个事实就丢了，而它正是用户要看的。
+            mode,
+            requestId: draft.requestId,
+            latencyMs: Math.round(performance.now() - draft.started),
+            chars: draft.accumulated.length,
+            model: draft.model,
+            usage: draft.usage,
+            incomplete: true,
+            at: draft.firedAt,
+            // 轨迹也一起留着 —— 失败时「它调了什么、卡在哪」才是关键信息。
+            steps: draft.steps.length > 0 ? [...draft.steps] : undefined,
+            stopReason: draft.stopReason,
+          },
+        })
+      }
+      if (apiError.code === "aborted") {
+        // 用户主动停止不是故障：不弹错误框，也不污染后端健康状态。
+        setState({ phase: "idle" })
+        return apiError
+      }
+      if (apiError.code === "network_error") {
+        reportHealth({ ok: false, error: apiError })
+      }
+      setState({ phase: "error", error: apiError })
+      return apiError
+    },
+    [drop, patch, reportHealth]
+  )
+
   const sendStream = useCallback(
     async (text: string, requestedModel?: string) => {
       const prompt = text.trim()
@@ -161,12 +278,13 @@ export function useChat() {
       append({ id: assistantId, role: "assistant", content: "" })
       setState({ phase: "sending", mode: "stream" })
 
-      const started = performance.now()
-      const firedAt = Date.now()
-      let accumulated = ""
-      let requestId: string | null = null
-      let model: string | undefined
-      let usage: Usage | undefined
+      const draft: TurnDraft = {
+        started: performance.now(),
+        firedAt: Date.now(),
+        accumulated: "",
+        requestId: null,
+        steps: [],
+      }
 
       try {
         await streamChat({
@@ -175,87 +293,182 @@ export function useChat() {
           model: requestedModel || null,
           signal: controller.signal,
           onStart: (id) => {
-            requestId = id
+            draft.requestId = id
             // 响应头一到就切到 streaming，状态条从「请求中」变「流式接收中」。
             setState({ phase: "streaming", requestId: id })
           },
           onDelta: (delta) => {
-            accumulated += delta
-            patch(assistantId, { content: accumulated })
+            draft.accumulated += delta
+            patch(assistantId, { content: draft.accumulated })
           },
           onModel: (next) => {
-            model = next
+            draft.model = next
           },
           onUsage: (next) => {
-            usage = next
+            draft.usage = next
           },
         })
 
         patch(assistantId, {
           meta: {
             mode: "stream",
-            requestId,
-            latencyMs: Math.round(performance.now() - started),
-            chars: accumulated.length,
-            model,
-            usage,
-            at: firedAt,
+            requestId: draft.requestId,
+            latencyMs: Math.round(performance.now() - draft.started),
+            chars: draft.accumulated.length,
+            model: draft.model,
+            usage: draft.usage,
+            at: draft.firedAt,
           },
         })
         setState({ phase: "idle" })
         reportHealth({ ok: true })
       } catch (error) {
-        const apiError = asApiError(error, "流式对话失败")
-        if (apiError.code === "aborted") {
-          if (accumulated.length === 0) {
-            // 一个 token 都没收到就中止了：把这条空气泡删掉，
-            // 否则界面上会永远挂着一个「等待首字…」的转圈。
-            drop(assistantId)
-          } else {
-            // 已经收到部分文本：保留下来并标记来源，不当作失败。
-            // 但它没说完，标成 incomplete 就别让它进下一轮的上下文。
-            patch(assistantId, {
-              meta: {
-                mode: "stream",
-                requestId,
-                latencyMs: Math.round(performance.now() - started),
-                chars: accumulated.length,
-                model,
-                usage,
-                incomplete: true,
-                at: firedAt,
-              },
-            })
-          }
-          setState({ phase: "idle" })
-          return
-        }
-        // 失败路径和「主动停止」一样要收拾掉空气泡：否则页面上会同时出现
-        // 错误框和一个永远转圈的「等待首字…」—— 那正是 §12.3 第 5 条禁止的
-        // 「无限转圈」。已经收到部分文本的话保留下来，用户看得见断在哪。
-        if (accumulated.length === 0) {
-          drop(assistantId)
-        } else {
-          patch(assistantId, {
-            meta: {
-              mode: "stream",
-              requestId,
-              latencyMs: Math.round(performance.now() - started),
-              chars: accumulated.length,
-              model,
-              usage,
-              incomplete: true,
-              at: firedAt,
-            },
-          })
-        }
-        if (apiError.code === "network_error") {
-          reportHealth({ ok: false, error: apiError })
-        }
-        setState({ phase: "error", error: apiError })
+        settle(assistantId, draft, error, "流式对话失败")
       }
     },
-    [append, drop, patch, reportHealth]
+    [append, patch, reportHealth, settle]
+  )
+
+  /**
+   * 带工具的流式对话（`/v1/agent/chat`）。
+   *
+   * 与 `sendStream` 的差别：除了正文，还会收到 `tool_call` / `tool_result` /
+   * `agent_finished` 三种带 `type` 的帧。**轨迹在流里就一路 patch 进 meta**，
+   * 不是等结束才写一次 —— 一个跑 3 步的 Agent 要十几秒，中途界面上什么都不
+   * 变的话用户会以为卡死了。折叠区收起时那一行摘要（「已调用 2 个工具 · …」）
+   * 正是靠这个实时更新的。
+   *
+   * 工具轨迹与正文分开累积：`tool_result` 里的 `content` 是**喂给模型的原始
+   * 文本**（可能含整段文档片段），不会出现在回答正文里；把两者混在一起会让
+   * 界面把「查到的资料」当成「模型的回答」显示出来。
+   */
+  const sendAgent = useCallback(
+    async (text: string, requestedModel?: string) => {
+      const prompt = text.trim()
+      if (!prompt) {
+        return
+      }
+
+      const history = buildHistory(turnsRef.current)
+
+      controllerRef.current?.abort()
+      const controller = new AbortController()
+      controllerRef.current = controller
+
+      append({ id: nextId(), role: "user", content: prompt })
+      const assistantId = nextId()
+      append({ id: assistantId, role: "assistant", content: "" })
+      setState({ phase: "sending", mode: "stream" })
+
+      const draft: TurnDraft = {
+        started: performance.now(),
+        firedAt: Date.now(),
+        accumulated: "",
+        requestId: null,
+        steps: [],
+      }
+
+      /**
+       * 把当前轨迹拍一份快照写进 meta。
+       *
+       * 必须复制数组（`[...draft.steps]`）：`patch` 只是把 meta 对象塞进
+       * React state，如果直接存同一个数组引用，后续 `push` 会让「上一帧的
+       * meta」也跟着变，React 的浅比较就发现不了变化 —— 折叠区不刷新。
+       */
+      const flushSteps = () => {
+        patch(assistantId, {
+          meta: {
+            mode: "agent",
+            requestId: draft.requestId,
+            latencyMs: Math.round(performance.now() - draft.started),
+            chars: draft.accumulated.length,
+            model: draft.model,
+            usage: draft.usage,
+            at: draft.firedAt,
+            steps: [...draft.steps],
+            stopReason: draft.stopReason,
+          },
+        })
+      }
+
+      try {
+        await streamAgent({
+          messages: [...history, { role: "user", content: prompt }],
+          model: requestedModel || null,
+          signal: controller.signal,
+          onStart: (id) => {
+            draft.requestId = id
+            setState({ phase: "streaming", requestId: id })
+          },
+          onDelta: (delta) => {
+            draft.accumulated += delta
+            patch(assistantId, { content: draft.accumulated })
+          },
+          onModel: (next) => {
+            draft.model = next
+          },
+          onUsage: (next) => {
+            draft.usage = next
+          },
+          onToolCall: (call) => {
+            draft.steps.push({
+              step: call.step,
+              toolCallId: call.toolCallId,
+              toolName: call.toolName,
+              arguments: call.arguments,
+              settled: false,
+              ok: true,
+              blocked: false,
+              content: "",
+              error: null,
+              durationMs: 0,
+            })
+            flushSteps()
+          },
+          onToolResult: (result) => {
+            // 按 `tool_call_id` 回填，而不是按顺序配对：并行工具调用回来的
+            // 顺序不保证与发出顺序一致（后端 `for call in tool_calls` 是顺序
+            // 执行，但降级到并行实现时就不是了）。按 id 配对不用改这里。
+            const index = draft.steps.findIndex(
+              (item) => item.toolCallId === result.toolCallId
+            )
+            const entry = {
+              step: result.step,
+              toolCallId: result.toolCallId,
+              toolName: result.toolName,
+              arguments: index >= 0 ? draft.steps[index].arguments : "",
+              settled: true,
+              ok: result.ok,
+              blocked: result.blocked,
+              content: result.content,
+              error: result.error,
+              durationMs: result.durationMs,
+            }
+            if (index >= 0) {
+              draft.steps[index] = entry
+            } else {
+              // 没见过这个 id 的 `tool_call` 帧（理论上不会发生）。留着记录，
+              // 比悄悄丢掉好 —— 丢掉之后界面会显示「调用了 1 个工具」但实际
+              // 有 2 条结果，数字对不上且无从查起。
+              draft.steps.push(entry)
+            }
+            flushSteps()
+          },
+          onFinished: (finished) => {
+            draft.stopReason = finished.stopReason
+          },
+        })
+
+        flushSteps()
+        setState({ phase: "idle" })
+        reportHealth({ ok: true })
+      } catch (error) {
+        // 失败时也带上轨迹与 mode：用户最想知道的恰恰是「它调了哪些工具、
+        // 卡在哪一步」。丢掉等于把唯一有用的排查信息扔掉。
+        settle(assistantId, draft, error, "Agent 对话失败", "agent")
+      }
+    },
+    [append, patch, reportHealth, settle]
   )
 
   const sendOnce = useCallback(
@@ -369,6 +582,7 @@ export function useChat() {
     busy: state.phase === "sending" || state.phase === "streaming",
     streaming: state.phase === "streaming",
     sendStream,
+    sendAgent,
     sendOnce,
     stop,
     clear,

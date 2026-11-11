@@ -59,6 +59,7 @@ export function ChatWorkspaceProvider({
     turns,
     busy,
     sendStream,
+    sendAgent,
     sendOnce,
     stop,
     rewindTo,
@@ -68,6 +69,13 @@ export function ChatWorkspaceProvider({
   const catalog = useModelCatalog(MODEL_STORAGE_KEY)
 
   const [draft, setDraft] = useState(DEFAULT_DRAFT)
+  /**
+   * 工具（Agent）模式开关，默认关。
+   *
+   * 见 context 里的说明：不持久化是刻意的成本默认值。放在这里而不是
+   * `useChat()` 里，因为它描述的是「用户这次想怎么问」，不是「这一轮在干嘛」。
+   */
+  const [agentEnabled, setAgentEnabled] = useState(false)
   /** 当前会话 id。空对话（还没发出第一条）时为 null。 */
   const [activeId, setActiveId] = useState<string | null>(null)
   /**
@@ -122,24 +130,35 @@ export function ChatWorkspaceProvider({
   const trimmed = draft.trim()
   const canSend = trimmed.length > 0 && !busy
 
-  /** 底层发送：不读草稿，直接发给定文本。三个入口共用。 */
+  /**
+   * 底层发送：不读草稿，直接发给定文本。三个入口共用。
+   *
+   * `agent` 由调用方显式传入而不是在这里读 `agentEnabled`：重试（`retryStream`）
+   * 时必须沿用**原来那条消息**的方式重跑。如果在这里现读开关，用户改了开关
+   * 再点重试，就会用另一种方式重跑同一句提问，两次结果不可比 —— 而这正是
+   * 「重试」这个按钮存在的意义。
+   */
   const fireStream = useCallback(
-    (text: string) => {
+    (text: string, agent: boolean) => {
       ensureConversation()
-      void sendStream(text, catalog.selected)
+      if (agent) {
+        void sendAgent(text, catalog.selected)
+      } else {
+        void sendStream(text, catalog.selected)
+      }
       onOpenChat()
     },
-    [ensureConversation, sendStream, catalog.selected, onOpenChat]
+    [ensureConversation, sendAgent, sendStream, catalog.selected, onOpenChat]
   )
 
   const submitStream = useCallback(() => {
     if (!trimmed || busy) {
       return
     }
-    fireStream(trimmed)
+    fireStream(trimmed, agentEnabled)
     // 发出去就清空输入框：聊天产品的输入框是「待发」区域，不是历史记录。
     setDraft("")
-  }, [trimmed, busy, fireStream])
+  }, [trimmed, busy, fireStream, agentEnabled])
 
   const submitOnce = useCallback(() => {
     if (!trimmed || busy) {
@@ -164,13 +183,13 @@ export function ChatWorkspaceProvider({
    * 重试时草稿是空的（上一次发送就清掉了），走 `submitStream` 会什么都不做。
    */
   const retryStream = useCallback(
-    (text: string) => {
+    (text: string, agent = agentEnabled) => {
       if (busy) {
         return
       }
-      fireStream(text)
+      fireStream(text, agent)
     },
-    [busy, fireStream]
+    [busy, fireStream, agentEnabled]
   )
 
   /** 新建一通空对话：消息清空、id 归零、下次发送时再分配新 id。 */
@@ -252,6 +271,8 @@ export function ChatWorkspaceProvider({
       selectedModel: catalog.selected,
       setSelectedModel: catalog.setSelected,
       catalog: catalog.state,
+      agentEnabled,
+      setAgentEnabled,
       submitStream,
       submitOnce,
       retryStream,
@@ -277,6 +298,8 @@ export function ChatWorkspaceProvider({
       catalog.selected,
       catalog.setSelected,
       catalog.state,
+      agentEnabled,
+      setAgentEnabled,
       submitStream,
       submitOnce,
       retryStream,

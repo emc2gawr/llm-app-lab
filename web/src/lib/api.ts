@@ -1002,10 +1002,14 @@ type StreamChatOptions = ChatRequest & {
 }
 
 /**
- * 流式对话。手写 SSE 解析，不用 `EventSource`——EventSource 只能发 GET，
- * 而这个接口是 POST + JSON body。
+ * 手写 SSE 解析的公共部分：`/v1/chat/completions` 与 `/v1/agent/chat` 共用。
  *
- * 协议细节（都是后端 `_sse_stream` 的真实行为，别凭印象写）：
+ * 为什么抽成一层而不是各写一份：SSE 的坑全在**边界**上 —— 帧分隔符被
+ * `read()` 从中间切断、心跳注释行、`[DONE]`、错误体混在正常帧里。两份实现
+ * 迟早会在其中一条上改对、另一条留旧 bug，而症状是「以为在流式输出、其实
+ * 少了几帧」这种最难查的静默错误。窄接口只留一件事：`onFrame(frame)`。
+ *
+ * 协议细节（都是后端 `sse.py` / `agent_routes.py` 的真实行为，别凭印象改）：
  * - 每帧 `data: <json>\n\n`，空行是帧结束符；
  * - 每隔 15s 有 `: ping\n\n` 心跳**注释行**，必须以 `:` 开头跳过，
  *   否则 `JSON.parse("ping")` 会抛错；
@@ -1013,12 +1017,21 @@ type StreamChatOptions = ChatRequest & {
  * - 出错时 HTTP 状态码早就发出去了，改不了，所以错误以
  *   `data: {"error":{...}}` 的形式出现在流里——这是唯一能报错的方式。
  */
-export async function streamChat(options: StreamChatOptions): Promise<string> {
-  const { onStart, onDelta, onModel, onUsage, onDone, signal, ...payload } = options
+async function runSse(
+  endpoint: string,
+  payload: Record<string, unknown>,
+  options: {
+    signal?: AbortSignal
+    onStart?: (requestId: string | null) => void
+    /** 每个 `data:` 帧解析成功后回调。`[DONE]` 与错误体不会传进来。 */
+    onFrame: (frame: Record<string, unknown>) => void
+  }
+): Promise<void> {
+  const { onStart, onFrame, signal } = options
 
   let response: Response
   try {
-    response = await fetch("/v1/chat/completions", {
+    response = await fetch(endpoint, {
       method: "POST",
       headers: { "Content-Type": "application/json", ...authHeaders() },
       body: JSON.stringify({ ...payload, stream: true }),
@@ -1045,9 +1058,7 @@ export async function streamChat(options: StreamChatOptions): Promise<string> {
   const reader = response.body.getReader()
   const decoder = new TextDecoder()
   let buffer = ""
-  let fullText = ""
   let streamError: ApiError | null = null
-  let modelReported = false
 
   const handleFrame = (rawFrame: string): boolean => {
     // 一帧可能包含多行，但后端只发一行 `data: ...`；保留多行拼接逻辑更稳。
@@ -1088,20 +1099,8 @@ export async function streamChat(options: StreamChatOptions): Promise<string> {
       return true
     }
 
-    const chunk = parsed as ChatCompletionChunk
-    // 模型名只在第一个 chunk 报一次；后面对比没意义，不必回调多次。
-    if (!modelReported && typeof chunk.model === "string" && chunk.model.length > 0) {
-      modelReported = true
-      onModel?.(chunk.model)
-    }
-    // 收尾帧只带 usage、`choices` 是空数组，先取用量再取文本。
-    if (chunk.usage) {
-      onUsage?.(chunk.usage)
-    }
-    const text = chunk.choices?.[0]?.delta?.content
-    if (typeof text === "string" && text.length > 0) {
-      fullText += text
-      onDelta(text)
+    if (typeof parsed === "object" && parsed !== null) {
+      onFrame(parsed as Record<string, unknown>)
     }
     return false
   }
@@ -1120,11 +1119,10 @@ export async function streamChat(options: StreamChatOptions): Promise<string> {
         const frame = buffer.slice(0, boundary)
         buffer = buffer.slice(boundary + 2)
         if (handleFrame(frame)) {
-          onDone?.(fullText)
           if (streamError) {
             throw streamError
           }
-          return fullText
+          return
         }
         boundary = buffer.indexOf("\n\n")
       }
@@ -1150,11 +1148,209 @@ export async function streamChat(options: StreamChatOptions): Promise<string> {
   if (streamError) {
     throw streamError
   }
+}
+
+/**
+ * 流式对话（纯文本，不带工具）。
+ *
+ * 只认 OpenAI 协议：正文在 `choices[0].delta.content`，用量在收尾帧的
+ * `usage`。`/v1/agent/chat` 也发同样的正文帧，所以这两个端点对「只看文字」
+ * 的客户端是可互换的 —— 那是 agent 端点的降级兼容，不是巧合。
+ */
+export async function streamChat(options: StreamChatOptions): Promise<string> {
+  const { onStart, onDelta, onModel, onUsage, onDone, signal, ...payload } = options
+
+  let fullText = ""
+  let modelReported = false
+
+  await runSse("/v1/chat/completions", payload, {
+    signal,
+    onStart,
+    onFrame: (frame) => {
+      const chunk = frame as ChatCompletionChunk
+      // 模型名只在第一个 chunk 报一次；后面对比没意义，不必回调多次。
+      if (!modelReported && typeof chunk.model === "string" && chunk.model.length > 0) {
+        modelReported = true
+        onModel?.(chunk.model)
+      }
+      // 收尾帧只带 usage、`choices` 是空数组，先取用量再取文本。
+      if (chunk.usage) {
+        onUsage?.(chunk.usage)
+      }
+      const text = chunk.choices?.[0]?.delta?.content
+      if (typeof text === "string" && text.length > 0) {
+        fullText += text
+        onDelta(text)
+      }
+    },
+  })
 
   onDone?.(fullText)
   return fullText
 }
 
+// ---------------------------------------------------------------------------
+// Agent 流式对话（带工具轨迹帧）
+// ---------------------------------------------------------------------------
+
+/**
+ * 一次工具调用。字段语义对齐 AG-UI 的 `ToolCallStart`（`toolCallId` /
+ * `toolCallName`），但保持后端的 snake_case —— 中间多一层驼峰转换只会让
+ * 「帧里是什么」和「代码里叫什么」对不上，排查时得两边翻。
+ */
+export type AgentToolCall = {
+  step: number
+  toolCallId: string
+  toolName: string
+  /** 模型给的原始 JSON 字符串。**不在这一层解析** —— 展示的是模型的原话。 */
+  arguments: string
+}
+
+/** 一次工具执行结果。`blocked` 是护栏拦下的重复调用，不是失败。 */
+export type AgentToolResult = {
+  step: number
+  toolCallId: string
+  toolName: string
+  ok: boolean
+  blocked: boolean
+  content: string
+  error: string | null
+  durationMs: number
+}
+
+/** 护栏为什么停下。`final` 之外的两个都意味着答案是被截断的。 */
+export type AgentStopReason = "final" | "max_steps" | "token_budget"
+
+export type AgentFinished = {
+  stopReason: AgentStopReason
+  totalTokens: number
+  totalCostUsd: number
+}
+
+type StreamAgentOptions = ChatRequest & {
+  signal?: AbortSignal
+  onStart?: (requestId: string | null) => void
+  onDelta: (text: string) => void
+  onModel?: (model: string) => void
+  onUsage?: (usage: Usage) => void
+  onToolCall?: (event: AgentToolCall) => void
+  onToolResult?: (event: AgentToolResult) => void
+  onFinished?: (event: AgentFinished) => void
+}
+
+function readString(record: Record<string, unknown>, key: string): string {
+  const value = record[key]
+  return typeof value === "string" ? value : ""
+}
+
+function readNumber(record: Record<string, unknown>, key: string): number {
+  const value = record[key]
+  return typeof value === "number" && Number.isFinite(value) ? value : 0
+}
+
+function readToolCall(record: Record<string, unknown>): AgentToolCall {
+  return {
+    step: readNumber(record, "step"),
+    toolCallId: readString(record, "tool_call_id"),
+    toolName: readString(record, "tool_name"),
+    arguments: readString(record, "arguments"),
+  }
+}
+
+function readToolResult(record: Record<string, unknown>): AgentToolResult {
+  const error = record.error
+  return {
+    step: readNumber(record, "step"),
+    toolCallId: readString(record, "tool_call_id"),
+    toolName: readString(record, "tool_name"),
+    ok: record.ok === true,
+    blocked: record.blocked === true,
+    content: readString(record, "content"),
+    error: typeof error === "string" ? error : null,
+    durationMs: readNumber(record, "duration_ms"),
+  }
+}
+
+function readFinished(record: Record<string, unknown>): AgentFinished {
+  const reason = readString(record, "stop_reason")
+  const stopReason: AgentStopReason =
+    reason === "max_steps" || reason === "token_budget" ? reason : "final"
+  return {
+    stopReason,
+    totalTokens: readNumber(record, "total_tokens"),
+    totalCostUsd: readNumber(record, "total_cost_usd"),
+  }
+}
+
+/**
+ * 流式对话 + 工具调用（`POST /v1/agent/chat`）。
+ *
+ * 与 `streamChat` 的差别只有一个：这个端点在正文帧之外**多下发几种带
+ * `type` 的帧**（`tool_call` / `tool_result` / `agent_finished`），正文仍然走
+ * `choices[0].delta.content`。所以分派顺序必须是「先看 type，再看 OpenAI
+ * 字段」—— 反过来会把工具帧当成空正文悄悄丢掉，页面看起来一切正常，只是
+ * 永远不显示它调了什么。
+ *
+ * 这也是 `streamChat` 不能直接复用的原因：那边只读 `choices`，未知帧一律
+ * 被忽略。而静默丢弃恰恰是这类项目最难发现的一类 bug。
+ */
+export async function streamAgent(options: StreamAgentOptions): Promise<string> {
+  const {
+    onStart,
+    onDelta,
+    onModel,
+    onUsage,
+    onToolCall,
+    onToolResult,
+    onFinished,
+    signal,
+    ...payload
+  } = options
+
+  let fullText = ""
+  let modelReported = false
+
+  await runSse("/v1/agent/chat", payload, {
+    signal,
+    onStart,
+    onFrame: (frame) => {
+      const type = typeof frame.type === "string" ? frame.type : ""
+      if (type === "tool_call") {
+        onToolCall?.(readToolCall(frame))
+        return
+      }
+      if (type === "tool_result") {
+        onToolResult?.(readToolResult(frame))
+        return
+      }
+      if (type === "agent_finished") {
+        onFinished?.(readFinished(frame))
+        return
+      }
+      if (type === "step_started") {
+        // 目前界面只按工具调用计步，这一帧不单独渲染。留着分支是为了
+        // 让「哪些帧已知」在代码里是显式的，而不是靠兜底吞掉。
+        return
+      }
+
+      const chunk = frame as ChatCompletionChunk
+      if (!modelReported && typeof chunk.model === "string" && chunk.model.length > 0) {
+        modelReported = true
+        onModel?.(chunk.model)
+      }
+      if (chunk.usage) {
+        onUsage?.(chunk.usage)
+      }
+      const text = chunk.choices?.[0]?.delta?.content
+      if (typeof text === "string" && text.length > 0) {
+        fullText += text
+        onDelta(text)
+      }
+    },
+  })
+
+  return fullText
+}
 // ---------------------------------------------------------------------------
 // 小工具
 // ---------------------------------------------------------------------------

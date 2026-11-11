@@ -40,6 +40,7 @@ import {
   EllipsisIcon,
   RotateCcwIcon,
   SquareIcon,
+  WrenchIcon,
   ZapIcon,
 } from "lucide-react"
 
@@ -56,6 +57,7 @@ import { Spinner } from "@/components/ui/spinner"
 import { Textarea } from "@/components/ui/textarea"
 import { useChatWorkspace } from "@/features/chat/chat-workspace-context"
 import { ModelPicker } from "@/features/chat/model-picker"
+import { ToolSteps } from "@/features/chat/tool-steps"
 import type { ChatTurn, TurnMeta } from "@/features/chat/use-chat"
 import { useAppState } from "@/lib/app-state"
 import { formatInt, formatMs, formatUsd } from "@/lib/format"
@@ -87,6 +89,8 @@ export function ChatPage() {
     stop,
     rewindTo,
     activeTitle,
+    agentEnabled,
+    setAgentEnabled,
   } = useChatWorkspace()
 
   const listRef = useRef<HTMLDivElement | null>(null)
@@ -156,8 +160,12 @@ export function ChatPage() {
                   if (!previous || previous.role !== "user") {
                     return
                   }
+                  // 沿用这条消息**原来的**方式重跑，而不是读当前开关：
+                  // 用户改了开关再点重试时，用另一种方式重跑同一句提问会让
+                  // 两次结果不可比 —— 而「可比」正是重试按钮的意义。
+                  const wasAgent = turns[index]?.meta?.mode === "agent"
                   rewindTo(index - 1)
-                  retryStream(previous.content)
+                  retryStream(previous.content, wasAgent)
                 }}
                 previousUser={
                   turns[index - 1]?.role === "user"
@@ -254,6 +262,33 @@ export function ChatPage() {
                     </DropdownMenuItem>
                   </DropdownMenuContent>
                 </DropdownMenu>
+
+                {/* 工具模式开关。
+                    放在 ⋯ 与模型选择器之间的空档里：它是「这次怎么问」的
+                    一个额外决定，既不该和发送键抢主位，也不该藏进菜单
+                    （藏进去用户永远想不起来有它）。
+                    开着时用 primary 观感，让状态一眼可辨 —— 这个开关会让
+                    每次提问多花几倍 token，不能让它悄悄开着。 */}
+                <Button
+                  type="button"
+                  variant={agentEnabled ? "secondary" : "ghost"}
+                  size="sm"
+                  className={cn(
+                    "h-7 gap-1 rounded-full px-2 text-xs",
+                    agentEnabled ? "text-foreground" : "text-muted-foreground"
+                  )}
+                  aria-pressed={agentEnabled}
+                  aria-label={agentEnabled ? "关闭工具调用" : "开启工具调用"}
+                  title={
+                    agentEnabled
+                      ? "工具调用已开启：模型会自己决定查知识库 / 算数 / 查工单"
+                      : "开启后模型可以调用工具（检索知识库、计算、查工单等）"
+                  }
+                  onClick={() => setAgentEnabled(!agentEnabled)}
+                >
+                  <WrenchIcon className="size-3.5" />
+                  工具
+                </Button>
 
                 {/* 模型选择贴在发送键左边（参考图的位置），用 ghost 观感，
                     让它看起来像输入框的一部分而不是一个表单控件。 */}
@@ -363,8 +398,14 @@ function TurnRow({
   // 元信息行里，时间对「刚发的一条」也没有判断价值。参考图是给多智能体
   // 场景设计的（每条消息可能来自不同 agent），这里没有那个问题。
   const awaitingFirstToken = turn.content.length === 0
+  // 轨迹只来自 Agent 路径。`steps` 为空（或不在 agent 模式下）时组件本身
+  // 返回 null，所以这里不必再判断 mode。
+  const steps = turn.meta?.steps ?? []
   return (
     <div className="flex min-w-0 flex-col gap-2">
+      {/* 轨迹在正文**上方**：过程发生在答案之前，顺序上更自然；而收起时只有
+          一行，不会把正文推下去。展开后才占版面 —— 那是用户的主动选择。 */}
+      <ToolSteps steps={steps} stopReason={turn.meta?.stopReason} />
       {awaitingFirstToken ? (
         <p className="flex items-center gap-1.5 text-muted-foreground text-sm">
           <Spinner className="size-3" />
@@ -430,7 +471,17 @@ function CopyAction({ text }: { text: string }) {
 
 /** 一行小灰字：方式 / 耗时 / 输出量 / 用量 / 模型。 */
 function MetaLine({ meta }: { meta: TurnMeta }) {
-  const parts: string[] = [meta.mode === "stream" ? "流式" : "非流式"]
+  const parts: string[] = [
+    meta.mode === "agent" ? "Agent" : meta.mode === "stream" ? "流式" : "非流式",
+  ]
+  // 被护栏截断的答案必须标出来。`ToolSteps` 的摘要行里也有一份，但那一行
+  // 只在展开过折叠区时可见 —— 元信息行是常驻的，缺了它用户会把截断的答案
+  // 当成完整答案。
+  if (meta.stopReason === "max_steps") {
+    parts.push("步数用尽")
+  } else if (meta.stopReason === "token_budget") {
+    parts.push("预算用尽")
+  }
   if (meta.incomplete) {
     // 半句话照常留在界面上（用户看得见断在哪），但要说明它没说完，
     // 而且它不会进下一轮的上下文 —— 见 use-chat.ts 的 buildHistory()。

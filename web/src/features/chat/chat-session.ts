@@ -10,8 +10,8 @@
  * 做一遍防御式读取 —— 库里的 JSON 可能来自旧版本前端，字段少几个不该让整页崩。
  */
 
-import type { ConversationDetail } from "@/lib/api"
-import type { ChatTurn, TurnMeta } from "@/features/chat/use-chat"
+import type { AgentStopReason, ConversationDetail } from "@/lib/api"
+import type { ChatTurn, ToolStep, TurnMeta } from "@/features/chat/use-chat"
 
 /** 标题用首条提问的前这么多字。侧栏一行放得下，再长也没意义。 */
 const TITLE_CHARS = 30
@@ -73,6 +73,56 @@ function asNumber(value: unknown): number | undefined {
 }
 
 /**
+ * 库里读出来的单条工具轨迹 → `ToolStep`。
+ *
+ * 这是**最容易被忘掉的一处**：`meta` 存进 JSONB 时是强转过去的（见文件尾部
+ * `toSavePayload`），写的时候 TypeScript 一声不响；读的时候如果不在白名单里
+ * 加一个字段，刷新页面后轨迹就静默消失了 —— 界面上只是「折叠区不见了」，
+ * 既不报错也没日志。所以新增任何落库字段都必须同时改这里。
+ */
+function readStep(raw: unknown): ToolStep | undefined {
+  if (!raw || typeof raw !== "object") {
+    return undefined
+  }
+  const record = raw as Record<string, unknown>
+  const toolCallId = asString(record.toolCallId)
+  const toolName = asString(record.toolName)
+  // 这两个缺任意一个，这条轨迹就没法显示也没法配对，直接当没有。
+  if (!toolCallId || !toolName) {
+    return undefined
+  }
+  return {
+    step: asNumber(record.step) ?? 0,
+    toolCallId,
+    toolName,
+    arguments: asString(record.arguments) ?? "",
+    settled: record.settled === true,
+    ok: record.ok === true,
+    blocked: record.blocked === true,
+    content: asString(record.content) ?? "",
+    error: asString(record.error) ?? null,
+    durationMs: asNumber(record.durationMs) ?? 0,
+  }
+}
+
+function readSteps(raw: unknown): ToolStep[] | undefined {
+  if (!Array.isArray(raw)) {
+    return undefined
+  }
+  const steps = raw
+    .map((item) => readStep(item))
+    .filter((item): item is ToolStep => item !== undefined)
+  return steps.length > 0 ? steps : undefined
+}
+
+function readStopReason(raw: unknown): AgentStopReason | undefined {
+  if (raw === "final" || raw === "max_steps" || raw === "token_budget") {
+    return raw
+  }
+  return undefined
+}
+
+/**
  * 库里读出来的 `meta` → `TurnMeta`。
  *
  * 字段缺一个就当没有（`undefined`），不补默认值也不抛错：这条消息的正文本来
@@ -85,7 +135,9 @@ function readMeta(raw: Record<string, unknown> | null): TurnMeta | undefined {
     return undefined
   }
   const meta: TurnMeta = {
-    mode: raw.mode === "once" ? "once" : "stream",
+    // 三态是互斥的，用"认得出才算"的写法：库里出现一个没见过的 mode 时
+    // 退化成 `stream` 而不是崩掉 —— 那只是元信息行少一个词。
+    mode: raw.mode === "agent" ? "agent" : raw.mode === "once" ? "once" : "stream",
     requestId: asString(raw.requestId) ?? null,
     latencyMs: asNumber(raw.latencyMs) ?? 0,
   }
@@ -107,6 +159,14 @@ function readMeta(raw: Record<string, unknown> | null): TurnMeta | undefined {
   const at = asNumber(raw.at)
   if (at !== undefined) {
     meta.at = at
+  }
+  const steps = readSteps(raw.steps)
+  if (steps) {
+    meta.steps = steps
+  }
+  const stopReason = readStopReason(raw.stopReason)
+  if (stopReason) {
+    meta.stopReason = stopReason
   }
   const usage = raw.usage
   if (usage && typeof usage === "object") {

@@ -44,6 +44,19 @@ export type ChatWorkspaceValue = {
   /** 当前选中的模型 id；空串 = 走默认部署。 */
   selectedModel: string
   setSelectedModel: (next: string) => void
+  /**
+   * 工具（Agent）模式开关。
+   *
+   * 状态放在 workspace 而不是 `useChat()` 里：它要在**两处**同时被读到 ——
+   * 输入框工具栏（渲染开关本身）、发送动作（决定走哪个端点），而
+   * `useChat()` 只管一轮请求的生命周期，不持有「用户的偏好」。
+   *
+   * 不做持久化（不写 localStorage）：Agent 模式每问一次要多花几倍 token，
+   * 而用户下次打开页面时多半是在问一件不需要工具的小事。默认关、每次显式开，
+   * 是成本更可控的默认值。
+   */
+  agentEnabled: boolean
+  setAgentEnabled: (next: boolean) => void
   /** 模型目录的三态，给 `ModelPicker` 用。 */
   catalog: ModelCatalogState
   /** 发草稿内容（流式）。 */
@@ -55,8 +68,11 @@ export type ChatWorkspaceValue = {
    *
    * 只给「重试」用：那时光标在历史消息上，输入框草稿是空的（发送后已清空），
    * 走 `submitStream()` 会什么都不发。
+   *
+   * `agent` 显式传，不读当前开关：重试必须沿用这条消息**原来的**方式，
+   * 否则用户改了开关再点重试，两次结果就不可比了。不传时退回当前开关值。
    */
-  retryStream: (text: string) => void
+  retryStream: (text: string, agent?: boolean) => void
   stop: () => void
   /** 撤回最后若干条消息，用于「重试」。 */
   rewindTo: (count: number) => void
