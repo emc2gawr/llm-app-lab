@@ -184,6 +184,33 @@ async def test_repeat_detection_only_counts_consecutive_calls() -> None:
     assert not any(REPEAT_HINT in event.content for event in executed)
 
 
+async def test_repeat_hint_survives_failed_tool_result() -> None:
+    """第 2 次同参调用如果**失败**，提示必须加进 `error`，不能加进 `content`。
+
+    `ToolResult.to_tool_message()` 在 `ok=False` 时走 `ToolError: {error}` 分支，
+    `content` 整个被忽略。如果提示一律往 `content` 里加，模型看到的就只剩
+    「写操作未开放」，看不到「这是重复调用」，于是它继续原样重试 ——
+    提示形同在代码里写了但没生效，而且没有任何测试会发现。
+    """
+    blocked = ToolCall(id="call_1", name="create_ticket", arguments='{"title": "导出失败"}')
+    provider = MockProvider(
+        settings=_settings(),
+        content="写操作没开放，请手动创建。",
+        tool_call_rounds=[[blocked], [blocked]],
+    )
+    client = _client(provider)
+
+    events = await _collect(client, build_default_registry())
+
+    executed = [event for event in events if isinstance(event, ToolExecuted)]
+    assert len(executed) == 2
+    assert [event.ok for event in executed] == [False, False]
+    # 第 1 次没有提示；第 2 次两条信息都在，且都在 `to_tool_message()` 取的那个字段上。
+    assert REPEAT_HINT not in executed[0].content
+    assert "写操作未开放" in executed[1].content
+    assert REPEAT_HINT in executed[1].content
+
+
 async def test_max_steps_forces_streamed_summary() -> None:
     """跑满步数时必须补一轮「摘掉 tools」的流式总结。
 
