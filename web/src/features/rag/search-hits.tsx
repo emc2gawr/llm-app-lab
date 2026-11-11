@@ -34,8 +34,17 @@ export function SearchMeta({ data }: { data: SearchResponse }) {
       <Badge variant="outline" className="tabular-nums">
         {formatMs(data.took_ms)}
       </Badge>
+      {/*
+        `model` 为 null 的唯一情况是 mode=bm25：那次请求根本没有向量化。
+        显示一个模型名是在说谎，所以这里显式说「未向量化」。
+        这个值来自 embedder 对象而不是配置 —— `EMBEDDING_PROVIDER=local` 时
+        真正干活的是 local_embedding_model，照配置回显会长期显示一个从没被
+        调用过的名字。
+      */}
       <span className="text-muted-foreground">
-        {data.provider} / {data.model}
+        {data.model === null
+          ? "未向量化（纯关键词）"
+          : `索引 ${data.provider} / ${data.model} · ${formatInt(data.dim)} 维`}
       </span>
     </div>
   )
@@ -66,6 +75,14 @@ export function RerankNote({ rerank }: { rerank: SearchResponse["rerank"] }) {
   return (
     <div className="flex flex-wrap items-center gap-1.5 text-xs">
       <Badge variant="secondary">精排已生效</Badge>
+      {/*
+        模型名来自重排客户端对象（`RerankOutcome.model`），不是配置：
+        `RERANK_PROVIDER=local` 时真正被调用的是 local_rerank_model，
+        照配置显示会长期显示一个从没被调用过的名字。
+      */}
+      {rerank.model ? (
+        <span className="font-mono text-muted-foreground">{rerank.model}</span>
+      ) : null}
       <span className="text-muted-foreground tabular-nums">
         候选 {formatInt(rerank.candidates)} 条 · {formatMs(rerank.took_ms)}
       </span>

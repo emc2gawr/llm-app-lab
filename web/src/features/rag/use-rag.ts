@@ -197,6 +197,10 @@ export type AskState =
 /**
  * 带引用的问答。
  *
+ * `model` 参数只影响**生成**：检索用的 embedding 模型在入库时就定了，
+ * 不在这个请求里（见 `GET /v1/index-info`）。前端把它单独传进来而不是塞进
+ * `RagParams`，是因为检索页也要用 `RagParams`，而检索页没有生成段。
+ *
  * `sessionId` 的三个约定（照抄 `page.py:974-981` 的客户端契约）：
  * - 每轮请求都带上它，为空时后端按单轮处理；
  * - 成功回来后 `sessionId = body.session_id || 旧值` —— 后端会在第一轮生成；
@@ -215,7 +219,7 @@ export function useAsk() {
   }, [])
 
   const run = useCallback(
-    async (question: string, params: RagParams) => {
+    async (question: string, params: RagParams, model = "") => {
       const trimmed = question.trim()
       if (!trimmed) {
         return
@@ -233,6 +237,10 @@ export function useAsk() {
             mode: params.mode,
             rerank: params.rerank,
             session_id: sessionId,
+            // 空串 → 不传，后端用默认部署。第三参是「生成段用谁」，
+            // 与 params 里的检索参数不是一类东西：检索参数两页共享，
+            // 生成模型是问答页自己的选择。
+            model: model || null,
           },
           controller.signal
         )

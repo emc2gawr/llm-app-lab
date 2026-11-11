@@ -8,7 +8,8 @@
 
 import { useCallback, useMemo, useState } from "react"
 
-import type { SearchMode } from "@/lib/api"
+import { ASK_MODEL_STORAGE_KEY, type SearchMode } from "@/lib/api"
+import { useModelCatalog } from "@/features/chat/use-model-catalog"
 import { DEFAULT_ASK_QUESTION } from "@/features/rag/ask-samples"
 import {
   RagWorkspaceContext,
@@ -40,6 +41,9 @@ export function RagWorkspaceProvider({
   const search = useSearch()
   const ask = useAsk()
   const [question, setQuestion] = useState(DEFAULT_ASK_QUESTION)
+  // 模型目录与「当前选中」放一起：目录要跟着设置抽屉开关重新拉
+  // （用户可能刚在里面加了 provider），这个时机只有 hook 里知道。
+  const askCatalog = useModelCatalog(ASK_MODEL_STORAGE_KEY)
 
   const searchSimilar = useCallback(
     (nextQuery: string, mode: SearchMode) => {
@@ -71,9 +75,22 @@ export function RagWorkspaceProvider({
       ask,
       question,
       setQuestion,
+      askModel: askCatalog.selected,
+      setAskModel: askCatalog.setSelected,
+      askModelCatalog: askCatalog.state,
       searchSimilar,
     }),
-    [params, query, search, ask, question, searchSimilar]
+    [
+      params,
+      query,
+      search,
+      ask,
+      question,
+      askCatalog.selected,
+      askCatalog.setSelected,
+      askCatalog.state,
+      searchSimilar,
+    ]
   )
 
   return (

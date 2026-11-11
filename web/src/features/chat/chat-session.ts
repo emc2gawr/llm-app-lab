@@ -1,0 +1,176 @@
+/**
+ * 对话页与「会话存档」之间的两个纯函数：存进去怎么摊平，读出来怎么复原。
+ *
+ * 单独一个文件、只放纯函数，是因为这两件事都值得单独读一遍：
+ * - `toSavePayload`：界面上的 `turns` → 后端 `PUT` 的请求体；
+ * - `fromDetail`：后端 `GET` 的响应 → 界面上的 `turns`。
+ *
+ * 中间那层 `meta` 是**前端自己定义的形状**（`TurnMeta`）被原样存进
+ * `chat_messages.meta`（JSONB）。后端不解释它，只保管。所以恢复时必须自己
+ * 做一遍防御式读取 —— 库里的 JSON 可能来自旧版本前端，字段少几个不该让整页崩。
+ */
+
+import type { ConversationDetail } from "@/lib/api"
+import type { ChatTurn, TurnMeta } from "@/features/chat/use-chat"
+
+/** 标题用首条提问的前这么多字。侧栏一行放得下，再长也没意义。 */
+const TITLE_CHARS = 30
+
+/**
+ * 生成会话 id（uuid v4）。
+ *
+ * 为什么要有兜底：`crypto.randomUUID()` **只在安全上下文可用**（https 或
+ * localhost）。这个应用常见的一种跑法是「后端监听 0.0.0.0，用手机连局域网
+ * IP 打开」—— 那是 http + 非 localhost，`crypto.randomUUID` 直接是 undefined，
+ * 点「新建对话」会抛 `TypeError`。用它自己的 `getRandomValues` 手搓一个 v4，
+ * 再退一步用 Math.random（uuid 在这里只是主键，不是安全令牌）。
+ */
+export function newConversationId(): string {
+  const webCrypto = globalThis.crypto
+  if (webCrypto && typeof webCrypto.randomUUID === "function") {
+    return webCrypto.randomUUID()
+  }
+  const bytes = new Uint8Array(16)
+  if (webCrypto && typeof webCrypto.getRandomValues === "function") {
+    webCrypto.getRandomValues(bytes)
+  } else {
+    for (let index = 0; index < bytes.length; index += 1) {
+      bytes[index] = Math.floor(Math.random() * 256)
+    }
+  }
+  // 版本位与变体位，见 RFC 4122 §4.4。
+  bytes[6] = (bytes[6] & 0x0f) | 0x40
+  bytes[8] = (bytes[8] & 0x3f) | 0x80
+  const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("")
+  return [
+    hex.slice(0, 8),
+    hex.slice(8, 12),
+    hex.slice(12, 16),
+    hex.slice(16, 20),
+    hex.slice(20),
+  ].join("-")
+}
+
+/** 侧栏标题：首条用户提问的前 30 字；一句话都没有时给个中性占位。 */
+export function titleFromTurns(turns: ChatTurn[]): string {
+  const first = turns.find((turn) => turn.role === "user")
+  if (!first) {
+    return ""
+  }
+  const text = first.content.replace(/\s+/g, " ").trim()
+  if (text.length <= TITLE_CHARS) {
+    return text
+  }
+  return `${text.slice(0, TITLE_CHARS)}…`
+}
+
+function asString(value: unknown): string | undefined {
+  return typeof value === "string" && value.length > 0 ? value : undefined
+}
+
+function asNumber(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) ? value : undefined
+}
+
+/**
+ * 库里读出来的 `meta` → `TurnMeta`。
+ *
+ * 字段缺一个就当没有（`undefined`），不补默认值也不抛错：这条消息的正文本来
+ * 就已经在列表里了，为了一个统计数字把整通对话读不出来是不划算的。
+ * 唯一的例外是 `mode` 和 `latencyMs` —— 它们决定元信息行排版（`流式` / `非流式`
+ * 与耗时是必显项），缺了就填最保守的值。
+ */
+function readMeta(raw: Record<string, unknown> | null): TurnMeta | undefined {
+  if (!raw) {
+    return undefined
+  }
+  const meta: TurnMeta = {
+    mode: raw.mode === "once" ? "once" : "stream",
+    requestId: asString(raw.requestId) ?? null,
+    latencyMs: asNumber(raw.latencyMs) ?? 0,
+  }
+  const model = asString(raw.model)
+  if (model) {
+    meta.model = model
+  }
+  const provider = asString(raw.provider)
+  if (provider) {
+    meta.provider = provider
+  }
+  const chars = asNumber(raw.chars)
+  if (chars !== undefined) {
+    meta.chars = chars
+  }
+  if (raw.incomplete === true) {
+    meta.incomplete = true
+  }
+  const usage = raw.usage
+  if (usage && typeof usage === "object") {
+    const record = usage as Record<string, unknown>
+    const promptTokens = asNumber(record.prompt_tokens)
+    const completionTokens = asNumber(record.completion_tokens)
+    const totalTokens = asNumber(record.total_tokens)
+    if (
+      promptTokens !== undefined &&
+      completionTokens !== undefined &&
+      totalTokens !== undefined
+    ) {
+      meta.usage = {
+        prompt_tokens: promptTokens,
+        completion_tokens: completionTokens,
+        total_tokens: totalTokens,
+        cost_usd: asNumber(record.cost_usd) ?? 0,
+      }
+    }
+  }
+  return meta
+}
+
+/** 后端 `/v1/chat/conversations/{id}` → 界面上的消息列表。 */
+export function fromDetail(detail: ConversationDetail): ChatTurn[] {
+  return detail.messages.map((message) => {
+    const turn: ChatTurn = {
+      // 消息 id 只用来当 React key，本地再生成一次即可 —— 用它自己的
+      // 数据库自增 id 会让「重新载入同一通对话」产生与上一份不同的 key 集合，
+      // 白白让所有气泡重挂一遍。
+      id: `saved-${message.id}-${newConversationId().slice(0, 8)}`,
+      role: message.role,
+      content: message.content,
+    }
+    const meta = readMeta(message.meta)
+    if (meta) {
+      turn.meta = meta
+    }
+    return turn
+  })
+}
+
+/**
+ * 界面上的 `turns` → `PUT` 的请求体。
+ *
+ * 空正文的消息**要留着**：那是用户中途停止时的那半句，`meta.incomplete` 记着
+ * 它没说完。后端也按「有正文或有 meta 就留」过滤，两边一致 —— 但真正把它
+ * 排除出上下文的是 `use-chat.ts` 的 `buildHistory()`，不是这里。
+ */
+export function toSavePayload(
+  turns: ChatTurn[],
+  options: { title: string; model: string | null }
+): {
+  title: string
+  model: string | null
+  messages: {
+    role: "user" | "assistant"
+    content: string
+    meta: Record<string, unknown> | null
+  }[]
+} {
+  return {
+    title: options.title,
+    model: options.model,
+    messages: turns.map((turn) => ({
+      role: turn.role,
+      content: turn.content,
+      meta: turn.meta ? (turn.meta as unknown as Record<string, unknown>) : null,
+    })),
+  }
+}

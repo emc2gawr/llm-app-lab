@@ -13,16 +13,23 @@
  */
 
 import { PageHeader } from "@/components/page-header"
+import { IndexInfoBar } from "@/features/rag/index-info"
 import { SearchSection } from "@/features/rag/search-section"
 import { UploadSection } from "@/features/rag/upload-section"
+import { useIndexInfo } from "@/features/rag/use-index-info"
 import { useRagWorkspace } from "@/features/rag/rag-workspace-context"
 
 export function RagPage() {
   const { params, setParams, query, setQuery, search } = useRagWorkspace()
+  // 这一页没有「换索引模型」的开关，只有一条说明。信息条就是那个说明的
+  // 落点：用户看到问答页能选模型、这里不能，第一反应是「漏了」。
+  const indexInfo = useIndexInfo()
 
   return (
     <div className="flex flex-col gap-4">
       <PageHeader title="检索" />
+
+      <IndexInfoBar state={indexInfo.state} />
 
       <UploadSection />
 

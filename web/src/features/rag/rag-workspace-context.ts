@@ -29,6 +29,7 @@
 import { createContext, useContext } from "react"
 
 import type { SearchMode } from "@/lib/api"
+import type { ModelCatalogState } from "@/features/chat/use-model-catalog"
 import type { RagParams, useAsk, useSearch } from "@/features/rag/use-rag"
 
 export type RagWorkspaceValue = {
@@ -41,6 +42,20 @@ export type RagWorkspaceValue = {
   /** 问答页输入框里的问题，也要跨 tab 保住。 */
   question: string
   setQuestion: (next: string) => void
+  /**
+   * 问答页「生成段」用的模型（空串 = 后端默认部署）。
+   *
+   * 为什么提到这一层而不是留在 AskSection：`useAsk()` 的实例在这一层
+   * （理由见上面第 4 条），`run(question, params, model)` 的第三个参数必须
+   * 与实例同源，否则「切走再切回来」时模型选择与答案会来自两次不同的选择。
+   *
+   * 与对话页的模型分开存（`lab.askModel` vs `lab.selectedModel`）：
+   * 「聊天想用便宜的」「问答想用准的」是两个独立决定。
+   */
+  askModel: string
+  setAskModel: (next: string) => void
+  /** 模型目录三态，给选择器渲染「加载中 / 只有默认 / 全部」。 */
+  askModelCatalog: ModelCatalogState
   /** 问答页「同页上下文」：换检索词、切模式、跳到检索页重查。 */
   searchSimilar: (query: string, mode: SearchMode) => void
 }

@@ -11,15 +11,30 @@
 
 import { PageHeader } from "@/components/page-header"
 import { AskSection } from "@/features/rag/ask-section"
+import { IndexInfoBar } from "@/features/rag/index-info"
+import { useIndexInfo } from "@/features/rag/use-index-info"
 import { useRagWorkspace } from "@/features/rag/rag-workspace-context"
 
 export function AskPage() {
-  const { params, setParams, ask, question, setQuestion, searchSimilar } =
-    useRagWorkspace()
+  const {
+    params,
+    setParams,
+    ask,
+    question,
+    setQuestion,
+    askModel,
+    setAskModel,
+    askModelCatalog,
+    searchSimilar,
+  } = useRagWorkspace()
+  // 这一页能换「生成模型」，但不能换「索引模型」——信息条把后半句说清楚。
+  const indexInfo = useIndexInfo()
 
   return (
     <div className="flex flex-col gap-4">
       <PageHeader title="问答" />
+
+      <IndexInfoBar state={indexInfo.state} />
 
       <AskSection
         params={params}
@@ -27,6 +42,9 @@ export function AskPage() {
         ask={ask}
         question={question}
         onQuestionChange={setQuestion}
+        askModel={askModel}
+        onAskModelChange={setAskModel}
+        askModelCatalog={askModelCatalog}
         onSearchSimilar={searchSimilar}
       />
     </div>

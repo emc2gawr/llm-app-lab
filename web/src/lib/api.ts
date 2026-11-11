@@ -28,6 +28,7 @@ export type ErrorCode =
   | "unauthorized"
   | "config_error"
   | "unknown_model"
+  | "conversation_not_found"
   | "provider_error"
   | "provider_server_error"
   | "provider_connection"
@@ -147,6 +148,14 @@ export type SearchHit = {
 
 export type RerankInfo = {
   applied: boolean
+  /**
+   * 实际调用的重排模型名；没生效时为 null。
+   *
+   * 为什么要有这个字段：`RERANK_PROVIDER=local` 时真正干活的是
+   * `local_rerank_model`，界面上照着配置显示 `qwen3-rerank` 会长期显示一个
+   * 从来没被调用过的名字。后端从客户端对象上取这个名字并回传，前端只负责显示。
+   */
+  model: string | null
   candidates: number
   took_ms: number
   tokens: number
@@ -157,7 +166,13 @@ export type RerankInfo = {
 export type SearchResponse = {
   query: string
   top_k: number
-  model: string
+  /**
+   * embedding 模型名；`mode=bm25` 时为 null。
+   *
+   * 纯关键词模式根本没调用 embedding，那时候回一个模型名是在说谎 ——
+   * 界面上要能区分「这次没向量化」和「向量化用了这个模型」。
+   */
+  model: string | null
   provider: string
   mode: SearchMode
   dim: number
@@ -189,8 +204,16 @@ export type AskResponse = {
   uncited: boolean
   no_evidence: boolean
   usage: Usage
+  /** 生成段用的模型（真正被调用的那个，已去掉 provider 前缀）。 */
   model: string
   provider: string
+  /**
+   * 检索段用的 embedding 模型；`mode=bm25` 时为 null（那次没有向量化）。
+   *
+   * 与上面的 `model` 是两个不同的模型：`model` 是「谁写的这段回答」，
+   * 这个是「这段话是拿谁算出来的向量去检索的」。合成一个字段就再也分不清了。
+   */
+  embedding_model: string | null
   mode: SearchMode
   /**
    * 精排元信息。
@@ -399,33 +422,63 @@ export function hasApiToken(): boolean {
   return getApiToken().length > 0
 }
 
-const MODEL_STORAGE_KEY = "lab.selectedModel"
+export const MODEL_STORAGE_KEY = "lab.selectedModel"
+
+/**
+ * 问答页的模型选择。
+ *
+ * 与对话页分开存（`lab.selectedModel`）不是洁癖：两个页面的模型是**两个不同
+ * 决定**——「聊天我想用便宜的」和「问答我想用准的」完全可以不一样。共用一个
+ * key 的话，在对话页换个模型会把问答页的选择一起改掉，而用户在问答页看不到
+ * 那个控件被改过。
+ */
+export const ASK_MODEL_STORAGE_KEY = "lab.askModel"
 
 /**
  * 上次选的模型。存本地而不是服务端：这是「这台机器上我习惯用哪个」的偏好，
  * 不是需要跨设备同步的配置，也不该进 usage 账本。
+ *
+ * 三个函数都吞异常：`localStorage` 在隐私模式 / 禁用 cookie 的浏览器里会抛，
+ * 那时只当「本次会话没选模型」，不能因此让整页崩掉。
  */
-export function getStoredModel(): string {
+export function readStoredModel(key: string): string {
   try {
-    return window.localStorage.getItem(MODEL_STORAGE_KEY) ?? ""
+    return window.localStorage.getItem(key) ?? ""
   } catch {
     return ""
   }
 }
 
-export function setStoredModel(model: string): void {
+export function writeStoredModel(key: string, model: string): void {
   try {
     const trimmed = model.trim()
     if (trimmed) {
-      window.localStorage.setItem(MODEL_STORAGE_KEY, trimmed)
+      window.localStorage.setItem(key, trimmed)
     } else {
-      window.localStorage.removeItem(MODEL_STORAGE_KEY)
+      window.localStorage.removeItem(key)
     }
   } catch {
     // 同 token：写不进去就只当本次会话没选模型。
   }
 }
 
+/** 对话页的选择。 */
+export function getStoredModel(): string {
+  return readStoredModel(MODEL_STORAGE_KEY)
+}
+
+export function setStoredModel(model: string): void {
+  writeStoredModel(MODEL_STORAGE_KEY, model)
+}
+
+/** 问答页的选择。 */
+export function getStoredAskModel(): string {
+  return readStoredModel(ASK_MODEL_STORAGE_KEY)
+}
+
+export function setStoredAskModel(model: string): void {
+  writeStoredModel(ASK_MODEL_STORAGE_KEY, model)
+}
 function authHeaders(): Record<string, string> {
   const token = getApiToken()
   // 没配就不发这个头：让后端正常回 401，UI 才知道"该去设置"。
@@ -437,7 +490,7 @@ function authHeaders(): Record<string, string> {
 // ---------------------------------------------------------------------------
 
 type RequestOptions = {
-  method?: "GET" | "POST" | "PATCH" | "DELETE"
+  method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE"
   query?: Record<string, string | number | boolean | null | undefined>
   body?: unknown
   signal?: AbortSignal
@@ -603,11 +656,30 @@ export type DiscoverModelsResponse = {
   error: string | null
 }
 
+/** 索引与精排当前用的是哪个模型。只读——换索引模型要重建全部向量。 */
+export type IndexInfoResponse = {
+  embedding_provider: string
+  embedding_model: string
+  dim: number
+  rerank_enabled: boolean
+  rerank_provider: string | null
+  rerank_model: string | null
+}
+
 /** 内置（`.env` 指定的那个）+ 全部自定义 provider 的模型，给选择器用。 */
 export function fetchModels(signal?: AbortSignal): Promise<ModelListResponse> {
   return request<ModelListResponse>("/v1/models", { signal })
 }
 
+/**
+ * 索引与精排的当前配置。
+ *
+ * 为什么不复用 `/v1/search` 响应里的 `model` / `dim`：那几个字段只有在「真的
+ * 检索了一次」之后才有值，而检索页在空状态下也要能说清楚「你现在的向量是谁算的」。
+ */
+export function fetchIndexInfo(signal?: AbortSignal): Promise<IndexInfoResponse> {
+  return request<IndexInfoResponse>("/v1/index-info", { signal })
+}
 export function fetchProviders(
   signal?: AbortSignal
 ): Promise<ProviderListResponse> {
@@ -666,6 +738,111 @@ type ChatRequest = {
   model?: string | null
   temperature?: number
   max_tokens?: number | null
+}
+
+// ---------------------------------------------------------------------------
+// 对话多会话（W6.5 补 3）
+// ---------------------------------------------------------------------------
+
+/**
+ * 列表里的一行。
+ *
+ * `preview` 是最后一条消息的前 80 字：侧栏要显示「这通对话说到哪了」，
+ * 但为了 80 个字去为每一行单独拉一次全文，会把「打开侧栏」变成 N 次请求。
+ */
+export type ConversationSummary = {
+  id: string
+  title: string
+  model: string | null
+  message_count: number
+  preview: string
+  created_at: string
+  updated_at: string
+}
+
+export type ConversationList = {
+  conversations: ConversationSummary[]
+}
+
+export type ConversationMessage = {
+  id: number
+  role: "user" | "assistant"
+  content: string
+  meta: Record<string, unknown> | null
+}
+
+export type ConversationDetail = {
+  id: string
+  title: string
+  model: string | null
+  created_at: string
+  updated_at: string
+  messages: ConversationMessage[]
+}
+
+export type ConversationSaveInput = {
+  title: string
+  model: string | null
+  messages: {
+    role: "user" | "assistant"
+    content: string
+    meta: Record<string, unknown> | null
+  }[]
+}
+
+/** 列表。`limit` 由后端夹在 [1, 500]。 */
+export function fetchConversations(
+  signal?: AbortSignal
+): Promise<ConversationList> {
+  return request<ConversationList>("/v1/chat/conversations", { signal })
+}
+
+export function fetchConversation(
+  conversationId: string,
+  signal?: AbortSignal
+): Promise<ConversationDetail> {
+  return request<ConversationDetail>(
+    `/v1/chat/conversations/${encodeURIComponent(conversationId)}`,
+    { signal }
+  )
+}
+
+/**
+ * 全量覆盖保存。同一个 id 重复调用就是覆盖，所以重试用不着额外去重。
+ *
+ * id 由调用方生成（`crypto.randomUUID()`），不是服务端分配 —— 见后端
+ * `chat_routes.py` 的头注释：否则「先聊两句再保存」就得多一次往返。
+ */
+export function saveConversation(
+  conversationId: string,
+  payload: ConversationSaveInput,
+  signal?: AbortSignal
+): Promise<ConversationSummary> {
+  return request<ConversationSummary>(
+    `/v1/chat/conversations/${encodeURIComponent(conversationId)}`,
+    { method: "PUT", body: payload, signal }
+  )
+}
+
+export function renameConversation(
+  conversationId: string,
+  title: string,
+  signal?: AbortSignal
+): Promise<ConversationSummary> {
+  return request<ConversationSummary>(
+    `/v1/chat/conversations/${encodeURIComponent(conversationId)}`,
+    { method: "PATCH", body: { title }, signal }
+  )
+}
+
+export function deleteConversation(
+  conversationId: string,
+  signal?: AbortSignal
+): Promise<{ deleted: string }> {
+  return request<{ deleted: string }>(
+    `/v1/chat/conversations/${encodeURIComponent(conversationId)}`,
+    { method: "DELETE", signal }
+  )
 }
 
 /** 非流式对话。 */
@@ -768,6 +945,13 @@ type AskRequest = {
   mode?: SearchMode
   rerank?: boolean
   session_id?: string | null
+  /**
+   * 生成段用的模型（`provider/name` 全名）；不传用默认部署。
+   *
+   * 只影响**生成**：检索用的 embedding 模型不能按请求切换，库里的向量是入库时
+   * 那个模型算的，请求时换模型只会得到噪声排序（见 `GET /v1/index-info`）。
+   */
+  model?: string | null
 }
 
 export function ask(

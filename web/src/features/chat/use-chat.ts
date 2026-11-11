@@ -314,6 +314,22 @@ export function useChat() {
   }, [commit])
 
   /**
+   * 整体替换消息列表。两个调用点：切到另一通历史对话、新建一通空对话。
+   *
+   * 不走 `append`/`patch` 是因为那两者都是「在现有列表上叠加」的语义，
+   * 而这里的语义是「换一份」。也顺手 abort：如果正在流式收字，那是上一通
+   * 对话的回复，落到新对话里就成了串台。
+   */
+  const replaceTurns = useCallback(
+    (next: ChatTurn[]) => {
+      controllerRef.current?.abort()
+      commit(next)
+      setState({ phase: "idle" })
+    },
+    [commit]
+  )
+
+  /**
    * 只保留前 `count` 条消息，后面的丢掉。
    *
    * 唯一用途是**重试**：重试要把那条用户消息重新发一次，如果只是再 append
@@ -343,6 +359,7 @@ export function useChat() {
     stop,
     clear,
     rewindTo,
+    replaceTurns,
   }
 }
 

@@ -24,6 +24,8 @@ import {
   TriangleAlertIcon,
 } from "lucide-react"
 
+import { ModelPicker } from "@/features/chat/model-picker"
+import type { ModelCatalogState } from "@/features/chat/use-model-catalog"
 import { RagParamsBar } from "@/features/rag/rag-params"
 import { ASK_SAMPLES } from "@/features/rag/ask-samples"
 import { modeLabel } from "@/features/rag/rag-labels"
@@ -47,6 +49,9 @@ export function AskSection({
   ask,
   question,
   onQuestionChange,
+  askModel,
+  onAskModelChange,
+  askModelCatalog,
   onSearchSimilar,
 }: {
   params: RagParams
@@ -59,6 +64,17 @@ export function AskSection({
   ask: ReturnType<typeof useAsk>
   question: string
   onQuestionChange: (next: string) => void
+  /**
+   * 生成段用的模型（空串 = 后端默认部署）。
+   *
+   * 只能选「用哪个模型写字」，不能选 embedding 模型 —— 库里的向量是入库时
+   * 那个模型算的，请求时换模型会让 query 与库里的向量不在同一个空间，
+   * 余弦距离照样给数、照样 200，但排序是噪声。见 `GET /v1/index-info`。
+   */
+  askModel: string
+  onAskModelChange: (next: string) => void
+  /** 模型目录三态（加载中要禁用选择器）。 */
+  askModelCatalog: ModelCatalogState
   /** 「同页上下文」：切到检索页，用该片段再查一次。 */
   onSearchSimilar: (query: string, mode: SearchMode) => void
 }) {
@@ -76,7 +92,7 @@ export function AskSection({
   function handleSubmit(event: React.FormEvent) {
     event.preventDefault()
     if (canSubmit) {
-      void run(question, params)
+      void run(question, params, askModel)
     }
   }
 
@@ -101,6 +117,15 @@ export function AskSection({
           value={params}
           onChange={onParamsChange}
           disabled={loading}
+          modelSlot={
+            <ModelPicker
+              catalog={askModelCatalog}
+              selected={askModel}
+              onSelect={onAskModelChange}
+              label="选择回答模型"
+              className="w-44"
+            />
+          }
         />
 
         <form onSubmit={handleSubmit} className="flex flex-col gap-2">
@@ -153,7 +178,7 @@ export function AskSection({
         {state.phase === "error" ? (
           <StateError
             error={state.error}
-            onRetry={() => void run(question, params)}
+            onRetry={() => void run(question, params, askModel)}
             onOpenToken={() => setSettingsOpen(true)}
           />
         ) : null}
@@ -294,7 +319,31 @@ function AnswerMeta({ data }: { data: AskResponse }) {
   const items: Array<{ label: string; value: string; mono?: boolean }> = [
     { label: "耗时", value: formatMs(data.took_ms) },
     { label: "模式", value: modeLabel(data.mode) },
-    { label: "模型", value: `${data.provider} / ${data.model}`, mono: true },
+    // 三段模型分开显示：检索用的 embedding、精排、生成是三件事，合成
+    // 一个「模型」字段就再也分不清「这个答案是谁写的」和「这段文字是拿谁
+    // 算出来的向量检索到的」。
+    {
+      label: "索引",
+      value:
+        data.mode === "bm25"
+          ? "未向量化（纯关键词）"
+          : (data.embedding_model ?? "未回传"),
+      mono: data.mode !== "bm25",
+    },
+    {
+      label: "精排",
+      value: data.rerank
+        ? data.rerank.applied
+          ? (data.rerank.model ?? "已生效")
+          : "未生效"
+        : "关闭",
+      mono: Boolean(data.rerank?.applied && data.rerank.model),
+    },
+    {
+      label: "生成",
+      value: `${data.provider} / ${data.model}`,
+      mono: true,
+    },
     { label: "输入 token", value: formatInt(data.usage.prompt_tokens) },
     { label: "输出 token", value: formatInt(data.usage.completion_tokens) },
     { label: "总 token", value: formatInt(data.usage.total_tokens) },

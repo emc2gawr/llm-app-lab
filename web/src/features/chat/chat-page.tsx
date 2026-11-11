@@ -16,6 +16,15 @@
  * 1. `: ping` 心跳注释行必须跳过 —— `JSON.parse("ping")` 会抛；
  * 2. 请求号只在响应头 `X-Request-ID` 里，响应体全是 chunk；
  * 3. 中途停止要 `AbortController`，并保留已经收到的文本。
+ *
+ * **多会话（W6.5 补 3）**：左侧常驻一列会话，右侧还是原来那个聊天区。
+ * 三条设计约束：
+ * 1. **存档是尽力而为的**。`/v1/chat/completions` 从来不碰数据库，这页也不
+ *    因为多了「保存」就变成「Postgres 没起就不能聊天」。所以保存挂在
+ *    「空闲且有内容」这个条件上，失败只 toast 一次、照常继续聊。
+ * 2. **保存是全量覆盖**，不是增量。一次对话几十条，重写远比重放便宜，
+ *    而且天然幂等（同 id 重复 PUT 就是覆盖）。
+ * 3. **会话 id 由前端生成**。不然「先聊两句、再决定保存」就得多一次往返。
  */
 
 import { useEffect, useRef, useState } from "react"
@@ -23,6 +32,8 @@ import {
   ArrowUpIcon,
   CheckIcon,
   CopyIcon,
+  HistoryIcon,
+  PlusIcon,
   RotateCcwIcon,
   SquareIcon,
 } from "lucide-react"
@@ -31,20 +42,18 @@ import { StateError } from "@/components/state"
 import { Bubble, BubbleContent } from "@/components/ui/bubble"
 import { Button } from "@/components/ui/button"
 import { Spinner } from "@/components/ui/spinner"
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select"
 import { Textarea } from "@/components/ui/textarea"
-import { useChat, type ChatTurn, type TurnMeta } from "@/features/chat/use-chat"
+import { ChatSessionList, ChatSessionSheet } from "@/features/chat/chat-session-list"
 import {
-  DEFAULT_MODEL_VALUE,
-  useModelCatalog,
-} from "@/features/chat/use-model-catalog"
+  newConversationId,
+  titleFromTurns,
+} from "@/features/chat/chat-session"
+import { ModelPicker } from "@/features/chat/model-picker"
+import { useChat, type ChatTurn, type TurnMeta } from "@/features/chat/use-chat"
+import { useChatSessions } from "@/features/chat/use-chat-sessions"
+import { useModelCatalog } from "@/features/chat/use-model-catalog"
 import { useAppState } from "@/lib/app-state"
+import { MODEL_STORAGE_KEY, type ConversationSummary } from "@/lib/api"
 import { formatInt, formatMs, formatUsd } from "@/lib/format"
 import { cn } from "cn"
 
@@ -59,11 +68,26 @@ const EXAMPLES = [
 
 export function ChatPage() {
   const { setSettingsOpen } = useAppState()
-  const { state, turns, busy, sendStream, sendOnce, stop, clear, rewindTo } = useChat()
+  const {
+    state,
+    turns,
+    busy,
+    sendStream,
+    sendOnce,
+    stop,
+    rewindTo,
+    replaceTurns,
+  } = useChat()
   // 模型清单来自 /v1/models；拉不到不影响发消息（不选就走默认部署）。
-  const catalog = useModelCatalog()
+  const catalog = useModelCatalog(MODEL_STORAGE_KEY)
+  const sessions = useChatSessions()
   const [prompt, setPrompt] = useState(DEFAULT_PROMPT)
   const listRef = useRef<HTMLDivElement | null>(null)
+  /** 当前会话 id。空对话（还没发出第一条）时为 null。 */
+  const [activeId, setActiveId] = useState<string | null>(null)
+  /** 当前会话标题。用户改过名之后就别再拿首条提问覆盖它。 */
+  const titleRef = useRef("")
+  const [sheetOpen, setSheetOpen] = useState(false)
 
   // 新内容到达时贴住底部。这里只写 DOM（scrollTop），不 setState，
   // 所以不受 set-state-in-effect 那条 lint 影响。
@@ -74,6 +98,45 @@ export function ChatPage() {
     }
   }, [turns])
 
+  /**
+   * 空闲且有内容就存一次。
+   *
+   * 依赖 `busy` 而不是只依赖 `turns`：流式过程中 `turns` 每收到一个字就变一次，
+   * 按 `turns` 存会变成每帧一个 PUT。等它停下来再存。
+   *
+   * 内容没变时 `sessions.save` 自己会跳过（内部比对指纹），所以这个 effect
+   * 可以放心地在「切模型」「重试」这类不改变内容的操作后重复触发。
+   *
+   * **会话 id 在发送时分配**（见 `ensureConversation`），不在这里分配 ——
+   * 在 effect 里 `setActiveId` 会多触发一轮渲染，那条 lint
+   * （`react(set-state-in-effect)`）是硬规则，基线只有 6 条 warning 且都在
+   * 第三方文件里，多一条就是回归。
+   */
+  useEffect(() => {
+    if (busy || turns.length === 0 || activeId === null) {
+      return
+    }
+    const title = titleRef.current || titleFromTurns(turns)
+    titleRef.current = title
+    void sessions.save(activeId, turns, { title, model: catalog.selected || null })
+  }, [busy, turns, activeId, catalog.selected, sessions])
+
+  /**
+   * 第一次发送时分配会话 id。
+   *
+   * 放在发送事件里而不是渲染期/effect 里：一是那条 lint，二是语义上「有人
+   * 真的要发消息了才需要 id」——只打开页面、一个字都没发的人不该在库里留下
+   * 一条空会话。
+   */
+  function ensureConversation(): string {
+    if (activeId !== null) {
+      return activeId
+    }
+    const id = newConversationId()
+    setActiveId(id)
+    return id
+  }
+
   const selectedModel = catalog.selected
   const canSend = prompt.trim().length > 0 && !busy
   const sendingStream = state.phase === "sending" && state.mode === "stream"
@@ -83,6 +146,7 @@ export function ChatPage() {
     if (!canSend) {
       return
     }
+    ensureConversation()
     void sendStream(prompt, selectedModel)
     // 发出去就清空输入框：聊天产品的输入框是"待发"区域，不是历史记录。
     setPrompt("")
@@ -101,156 +165,257 @@ export function ChatPage() {
     }
   }
 
-  return (
-    <div className="flex min-h-0 flex-1 flex-col">
-      {/* 顶栏已经写着「对话」，视觉上不再重复标题；但页面对读屏软件要有 h1 */}
-      <h1 className="sr-only">对话</h1>
+  /** 新建一通空对话：消息清空、id 归零、下次发送时再分配新 id。 */
+  function startNewConversation() {
+    replaceTurns([])
+    setActiveId(null)
+    titleRef.current = ""
+    sessions.forgetFingerprint()
+    setPrompt(DEFAULT_PROMPT)
+    setSheetOpen(false)
+  }
 
-      {/* 只在有内容时出现「清空」 */}
-      {turns.length > 0 ? (
-        <div className="flex justify-end pb-1">
-          <Button variant="ghost" size="sm" onClick={clear} disabled={busy}>
-            清空
+  /** 切到另一通历史对话。读失败就什么都不做（页面保留当前内容）。 */
+  async function openConversation(session: ConversationSummary) {
+    setSheetOpen(false)
+    if (session.id === activeId) {
+      return
+    }
+    const loaded = await sessions.load(session.id)
+    if (loaded === null) {
+      return
+    }
+    replaceTurns(loaded)
+    setActiveId(session.id)
+    // 用列表里的标题而不是首条提问：用户可能已经改过名。
+    titleRef.current = session.title
+    // 刚读进来的内容不该立刻被写回去（会白白顶高 updated_at、打乱列表顺序）。
+    sessions.forgetFingerprint()
+  }
+
+  function handleDeleteSession(conversationId: string) {
+    void sessions.remove(conversationId).then((ok) => {
+      if (ok && conversationId === activeId) {
+        // 删掉的正是当前这通：回到空对话，免得对着一个已经不存在的 id 继续聊
+        // （那样每次保存都会 404）。
+        startNewConversation()
+      }
+    })
+  }
+
+  function handleRenameSession(conversationId: string, title: string) {
+    void sessions.rename(conversationId, title).then((ok) => {
+      if (ok && conversationId === activeId) {
+        titleRef.current = title
+      }
+    })
+  }
+
+  const sessionList = (
+    <ChatSessionList
+      state={sessions.state}
+      activeId={activeId}
+      loadingId={sessions.loadingId}
+      savingId={sessions.savingId}
+      onSelect={(conversationId) => {
+        const found = findSession(sessions.state, conversationId)
+        if (found) {
+          void openConversation(found)
+        }
+      }}
+      onCreate={startNewConversation}
+      onRename={handleRenameSession}
+      onDelete={handleDeleteSession}
+      onRetry={sessions.refresh}
+      className="min-h-0 flex-1"
+    />
+  )
+
+  return (
+    <div className="flex min-h-0 flex-1 gap-3">
+      {/* 宽屏常驻列。窄屏收进 Sheet —— 390px 下再分一列出来，
+          对话区只剩一百多像素，没法读。 */}
+      <aside className="hidden w-56 shrink-0 flex-col md:flex">{sessionList}</aside>
+
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+        {/* 顶栏已经写着「对话」，视觉上不再重复标题；但页面对读屏软件要有 h1 */}
+        <h1 className="sr-only">对话</h1>
+
+        <div className="flex items-center justify-between gap-2 pb-1">
+          <Button
+            variant="ghost"
+            size="sm"
+            className="text-muted-foreground md:hidden"
+            onClick={() => setSheetOpen(true)}
+          >
+            <HistoryIcon />
+            会话
+          </Button>
+          <span className="hidden md:inline" />
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={startNewConversation}
+            disabled={busy || turns.length === 0}
+          >
+            <PlusIcon />
+            新建对话
           </Button>
         </div>
-      ) : null}
 
-      {/* 对话区：唯一会滚动的地方，内容居中一列 */}
-      <div ref={listRef} className="min-h-0 flex-1 overflow-y-auto">
-        <div className="mx-auto flex w-full max-w-3xl flex-col gap-6 py-4">
-          {turns.length === 0 ? (
-            <p className="py-16 text-center text-muted-foreground text-sm">
-              开始新的对话
-            </p>
-          ) : (
-            turns.map((turn, index) => (
-              <TurnRow
-                key={turn.id}
-                turn={turn}
-                isLast={index === turns.length - 1}
-                onRetry={() => {
-                  // 重试 = 撤回这一轮再重发一遍。先截断到那条提问之前：
-                  // 否则同一句话会在列表里出现两次，失败留下的空回复也会卡在中间。
-                  const previous = turns[index - 1]
-                  if (!previous || previous.role !== "user") {
-                    return
-                  }
-                  rewindTo(index - 1)
-                  void sendStream(previous.content, selectedModel)
-                }}
-                previousUser={
-                  turns[index - 1]?.role === "user"
-                    ? turns[index - 1].content
-                    : null
-                }
-              />
-            ))
-          )}
-        </div>
-      </div>
-
-      {/* 输入区：常驻底部 */}
-      <div className="shrink-0 pt-2">
-        <div className="mx-auto w-full max-w-3xl">
-          {state.phase === "error" ? (
-            <div className="pb-2">
-              <StateError
-                error={state.error}
-                onRetry={submitStream}
-                onOpenToken={() => setSettingsOpen(true)}
-              />
-            </div>
-          ) : null}
-
-          {turns.length === 0 ? (
-            <div className="flex flex-wrap items-center gap-1.5 pb-2">
-              {EXAMPLES.map((text) => (
-                <Button
-                  key={text}
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  className="text-muted-foreground"
-                  onClick={() => setPrompt(text)}
-                >
-                  {text}
-                </Button>
-              ))}
-            </div>
-          ) : null}
-
-          <form onSubmit={handleSubmit}>
-            <div
-              className={cn(
-                "rounded-2xl border bg-background p-2 shadow-xs",
-                "transition-colors focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/20"
-              )}
-            >
-              <Textarea
-                value={prompt}
-                onChange={(event) => setPrompt(event.target.value)}
-                placeholder="输入消息，⌘/Ctrl + Enter 发送"
-                rows={1}
-                disabled={busy}
-                aria-label="提示词"
-                onKeyDown={handleKeyDown}
-                className={cn(
-                  "max-h-40 min-h-11 resize-none border-0 bg-transparent px-2 py-2",
-                  "shadow-none focus-visible:border-transparent focus-visible:ring-0"
-                )}
-              />
-              <div className="flex items-center gap-1.5 px-1 pt-1">
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  disabled={!canSend}
-                  title="一次性返回，含 token 与成本"
-                  onClick={() => {
-                    void sendOnce(prompt, selectedModel)
-                    setPrompt("")
+        {/* 对话区：唯一会滚动的地方，内容居中一列 */}
+        <div ref={listRef} className="min-h-0 flex-1 overflow-y-auto">
+          <div className="mx-auto flex w-full max-w-3xl flex-col gap-6 py-4">
+            {turns.length === 0 ? (
+              <p className="py-16 text-center text-muted-foreground text-sm">
+                开始新的对话
+              </p>
+            ) : (
+              turns.map((turn, index) => (
+                <TurnRow
+                  key={turn.id}
+                  turn={turn}
+                  isLast={index === turns.length - 1}
+                  onRetry={() => {
+                    // 重试 = 撤回这一轮再重发一遍。先截断到那条提问之前：
+                    // 否则同一句话会在列表里出现两次，失败留下的空回复也会卡在中间。
+                    const previous = turns[index - 1]
+                    if (!previous || previous.role !== "user") {
+                      return
+                    }
+                    rewindTo(index - 1)
+                    void sendStream(previous.content, selectedModel)
                   }}
-                >
-                  {sendingOnce ? <Spinner /> : null}
-                  非流式
-                </Button>
-                <ModelPicker
-                  catalog={catalog.state}
-                  selected={selectedModel}
-                  onSelect={catalog.setSelected}
+                  previousUser={
+                    turns[index - 1]?.role === "user"
+                      ? turns[index - 1].content
+                      : null
+                  }
                 />
-                <span className="ml-auto text-muted-foreground text-xs tabular-nums">
-                  {prompt.trim().length > 0 ? `${prompt.trim().length} 字` : ""}
-                </span>
-                {busy ? (
+              ))
+            )}
+          </div>
+        </div>
+
+        {/* 输入区：常驻底部 */}
+        <div className="shrink-0 pt-2">
+          <div className="mx-auto w-full max-w-3xl">
+            {state.phase === "error" ? (
+              <div className="pb-2">
+                <StateError
+                  error={state.error}
+                  onRetry={submitStream}
+                  onOpenToken={() => setSettingsOpen(true)}
+                />
+              </div>
+            ) : null}
+
+            {turns.length === 0 ? (
+              <div className="flex flex-wrap items-center gap-1.5 pb-2">
+                {EXAMPLES.map((text) => (
+                  <Button
+                    key={text}
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="text-muted-foreground"
+                    onClick={() => setPrompt(text)}
+                  >
+                    {text}
+                  </Button>
+                ))}
+              </div>
+            ) : null}
+
+            <form onSubmit={handleSubmit}>
+              <div
+                className={cn(
+                  "rounded-2xl border bg-background p-2 shadow-xs",
+                  "transition-colors focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/20"
+                )}
+              >
+                <Textarea
+                  value={prompt}
+                  onChange={(event) => setPrompt(event.target.value)}
+                  placeholder="输入消息，⌘/Ctrl + Enter 发送"
+                  rows={1}
+                  disabled={busy}
+                  aria-label="提示词"
+                  onKeyDown={handleKeyDown}
+                  className={cn(
+                    "max-h-40 min-h-11 resize-none border-0 bg-transparent px-2 py-2",
+                    "shadow-none focus-visible:border-transparent focus-visible:ring-0"
+                  )}
+                />
+                <div className="flex items-center gap-1.5 px-1 pt-1">
                   <Button
                     type="button"
-                    variant="secondary"
-                    size="icon-sm"
-                    onClick={stop}
-                    aria-label="停止"
-                    title="停止"
-                  >
-                    <SquareIcon />
-                  </Button>
-                ) : (
-                  <Button
-                    type="submit"
-                    size="icon-sm"
+                    variant="ghost"
+                    size="sm"
                     disabled={!canSend}
-                    aria-label="发送"
-                    title="发送"
+                    title="一次性返回，含 token 与成本"
+                    onClick={() => {
+                      ensureConversation()
+                      void sendOnce(prompt, selectedModel)
+                      setPrompt("")
+                    }}
                   >
-                    {sendingStream ? <Spinner /> : <ArrowUpIcon />}
+                    {sendingOnce ? <Spinner /> : null}
+                    非流式
                   </Button>
-                )}
+                  <ModelPicker
+                    catalog={catalog.state}
+                    selected={selectedModel}
+                    onSelect={catalog.setSelected}
+                  />
+                  <span className="ml-auto text-muted-foreground text-xs tabular-nums">
+                    {prompt.trim().length > 0 ? `${prompt.trim().length} 字` : ""}
+                  </span>
+                  {busy ? (
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="icon-sm"
+                      onClick={stop}
+                      aria-label="停止"
+                      title="停止"
+                    >
+                      <SquareIcon />
+                    </Button>
+                  ) : (
+                    <Button
+                      type="submit"
+                      size="icon-sm"
+                      disabled={!canSend}
+                      aria-label="发送"
+                      title="发送"
+                    >
+                      {sendingStream ? <Spinner /> : <ArrowUpIcon />}
+                    </Button>
+                  )}
+                </div>
               </div>
-            </div>
-          </form>
+            </form>
+          </div>
         </div>
       </div>
+
+      <ChatSessionSheet open={sheetOpen} onOpenChange={setSheetOpen}>
+        {sessionList}
+      </ChatSessionSheet>
     </div>
   )
+}
+
+/** 从列表状态里按 id 找一条。列表还没就绪时返回 null（点击无效但不会崩）。 */
+function findSession(
+  state: ReturnType<typeof useChatSessions>["state"],
+  conversationId: string
+): ConversationSummary | null {
+  if (state.phase !== "ready") {
+    return null
+  }
+  return state.sessions.find((item) => item.id === conversationId) ?? null
 }
 
 function TurnRow({
@@ -366,57 +531,5 @@ function MetaLine({ meta }: { meta: TurnMeta }) {
     <p className="text-muted-foreground text-xs tabular-nums">
       {parts.join(" · ")}
     </p>
-  )
-}
-
-/**
- * 模型选择器。三种状态都在同一个尺寸里：加载中是禁用态的文字，
- * 失败时只有「默认模型」一项可选（对话照常能发），成功时列出全部模型。
- *
- * 为什么不在这里做「分组 + 搜索」：模型少的时候搜索框比列表还占地方，
- * 而 `Select` 自带键盘导航与类型前跳。真到几十个再加。
- */
-function ModelPicker({
-  catalog,
-  selected,
-  onSelect,
-}: {
-  catalog: ReturnType<typeof useModelCatalog>["state"]
-  selected: string
-  onSelect: (next: string) => void
-}) {
-  const disabled = catalog.phase === "loading"
-  // 选中项可能已经从清单里消失（provider 被删了），此时 Select 会显示空白。
-  // 用哨兵值兜住，保证任何时候都有一个合法值。
-  const value = selected && catalog.phase === "ready" &&
-    catalog.models.some((item) => item.id === selected)
-    ? selected
-    : DEFAULT_MODEL_VALUE
-
-  return (
-    <Select
-      value={value}
-      onValueChange={onSelect}
-      disabled={disabled}
-    >
-      <SelectTrigger
-        size="sm"
-        className="max-w-44"
-        aria-label="选择模型"
-        title="选择模型"
-      >
-        <SelectValue />
-      </SelectTrigger>
-      <SelectContent>
-        <SelectItem value={DEFAULT_MODEL_VALUE}>默认模型</SelectItem>
-        {catalog.phase === "ready"
-          ? catalog.models.map((item) => (
-              <SelectItem key={item.id} value={item.id}>
-                {item.id}
-              </SelectItem>
-            ))
-          : null}
-      </SelectContent>
-    </Select>
   )
 }

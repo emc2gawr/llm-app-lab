@@ -4,6 +4,10 @@
  * 抽成一个组件的原因不是省代码，是**保证两个区块的语义一致**：
  * 检索的 top_k 和问答的 top_k 是同一个后端参数，两处渲染成不同的默认值
  * 或不同的模式顺序，用户会以为它们是两个不同的东西。
+ *
+ * 生成模型用 `modelSlot`（ReactNode）而不是在这里自己渲染选择器：检索页
+ * 根本没有生成段，让这个组件知道「模型目录」「对话页的选择」那些概念，
+ * 只会让它依赖一堆与参数栏无关的状态。问答页传一个 `ModelPicker` 进来即可。
  */
 
 import { Input } from "@/components/ui/input"
@@ -31,11 +35,14 @@ export function RagParamsBar({
   value,
   onChange,
   disabled,
+  modelSlot,
   className,
 }: {
   value: RagParams
   onChange: (next: RagParams) => void
   disabled?: boolean
+  /** 生成模型选择器；只有问答页会传（检索页没有生成段）。 */
+  modelSlot?: React.ReactNode
   className?: string
 }) {
   return (
@@ -96,6 +103,15 @@ export function RagParamsBar({
           <span className="text-xs">{value.rerank ? "开" : "关"}</span>
         </div>
       </div>
+
+      {modelSlot ? (
+        <div className="flex flex-col gap-1">
+          <Label htmlFor="rag-model" className="text-muted-foreground text-xs">
+            回答模型
+          </Label>
+          <div className="flex h-8 items-center">{modelSlot}</div>
+        </div>
+      ) : null}
     </div>
   )
 }
