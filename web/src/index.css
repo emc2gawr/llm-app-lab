@@ -102,11 +102,16 @@
     --border: oklch(1 0 0 / 10%);
     --input: oklch(1 0 0 / 15%);
     --ring: oklch(0.556 0 0);
-    --chart-1: oklch(0.87 0 0);
-    --chart-2: oklch(0.556 0 0);
-    --chart-3: oklch(0.439 0 0);
-    --chart-4: oklch(0.371 0 0);
-    --chart-5: oklch(0.269 0 0);
+    /* 深色下把图表灰阶镜像成「深底向浅」。
+     * 两段原本写同一套阶梯（0.87…0.269），在深色卡片 oklch(0.205) 上
+     * chart-4 只有 1.73:1、chart-5 只有 1.18:1，低于图形元素要求的 3:1，
+     * 曲线末端会融进背景。镜像后五档实测 17.18 / 12.09 / 8.94 / 6.21 / 4.54。
+     * 浅色段不动。 */
+    --chart-1: oklch(0.985 0 0);
+    --chart-2: oklch(0.87 0 0);
+    --chart-3: oklch(0.78 0 0);
+    --chart-4: oklch(0.68 0 0);
+    --chart-5: oklch(0.6 0 0);
     --sidebar: oklch(0.205 0 0);
     --sidebar-foreground: oklch(0.985 0 0);
     --sidebar-primary: oklch(0.488 0.243 264.376);
