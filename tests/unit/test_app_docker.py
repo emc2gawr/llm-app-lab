@@ -91,6 +91,38 @@ def test_output_joins_stdout_and_stderr_and_strips() -> None:
 # ---------------------------------------------------------------- docker_cli / daemon
 
 
+def test_docker_cli_resolves_an_absolute_path(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`docker_cli()` 必须返回绝对路径，不能直接回 `"docker"`。
+
+    返回相对名在 Linux 上碰巧能跑（PATH 里有），在 Windows 上取决于
+    `subprocess` 拿到的 PATH 形态 —— 一度出现过「本机能跑、换台机器就
+    `FileNotFoundError`」。用 `shutil.which` 提前解析掉这层不确定性。
+    这里顺便钉住「没装返回 None」——调用方都靠 `is None` 判分支。
+    """
+    monkeypatch.setattr(dk.shutil, "which", lambda _name: "/usr/local/bin/docker")
+    assert dk.docker_cli() == "/usr/local/bin/docker"
+
+    monkeypatch.setattr(dk.shutil, "which", lambda _name: None)
+    assert dk.docker_cli() is None
+
+
+def test_docker_cli_looks_up_the_docker_executable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """查的名字必须是 `docker` —— 写成 `docker.exe` 在 Linux 上就永远找不到。"""
+    seen: list[str] = []
+
+    def fake_which(name: str) -> str | None:
+        seen.append(name)
+        return None
+
+    monkeypatch.setattr(dk.shutil, "which", fake_which)
+    dk.docker_cli()
+    assert seen == ["docker"]
+
+
 def test_daemon_running_is_false_when_cli_missing(monkeypatch: pytest.MonkeyPatch) -> None:
     """没装 docker 时不该去跑任何命令 —— 那是 `FileNotFoundError` 而不是「未就绪」。"""
     monkeypatch.setattr(dk, "docker_cli", lambda: None)

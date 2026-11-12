@@ -255,6 +255,41 @@ def test_database_url_prefers_the_real_env_var(
     assert mg._database_url() == "postgresql+psycopg://env:env@h:1/e"
 
 
+def test_database_url_falls_back_when_dotenv_has_no_database_url(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """`.env` 存在、但压根没写 `DATABASE_URL` 时退到默认值。
+
+    这是最常见的一种手改结果：用户从模板里删掉一行，或者模板版本较老。
+    不能因为「文件读到了」就当成「配置读到了」而返回空串 —— 那会让
+    `create_engine("")` 抛一个和真实原因无关的异常。
+    """
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    env = tmp_path / ".env"
+    env.write_text("LLM_API_KEY=sk-x\nEMBEDDING_PROVIDER=hash\n", encoding="utf-8")
+    monkeypatch.setattr(mg.paths, "env_file", lambda: env)
+
+    assert mg._database_url() == "postgresql+psycopg://llm:llm_dev_pw@127.0.0.1:5432/llm"
+
+
+def test_database_url_skips_comments_and_broken_lines(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """`.env` 里的注释行、没有等号的行不能让解析器误判。"""
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    env = tmp_path / ".env"
+    env.write_text(
+        "# DATABASE_URL=postgresql+psycopg://commented:out@h:1/wrong\n"
+        "这一行没有等号\n"
+        "\n"
+        "DATABASE_URL=postgresql+psycopg://real:one@h:2/right\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(mg.paths, "env_file", lambda: env)
+
+    assert mg._database_url() == "postgresql+psycopg://real:one@h:2/right"
+
+
 def test_database_url_ignores_quotes_and_blank_values(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

@@ -42,7 +42,27 @@ def isolated(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     monkeypatch.setattr(dr.paths, "web_assets_dir", lambda: tmp_path / "web")
     monkeypatch.setattr(dr.paths, "compose_file", lambda: tmp_path / "compose.yaml")
     monkeypatch.setattr(dr.paths, "migrations_dir", lambda: tmp_path / "alembic")
+    # Docker 的默认值钉成「不可用」：开发机上 Docker Desktop 通常在跑，
+    # 不钉的话「Docker 不可用 -> 跳过」那条分支在本地永远测不到，
+    # 而 CI 上又没有 Docker —— 于是本地绿、CI 红（这个组合已经发生过一次）。
+    # 想测 Docker 路径的用例自己 setattr 成 True。
+    monkeypatch.setattr(dr.docker_mod, "docker_cli", lambda: None)
+    monkeypatch.setattr(dr.docker_mod, "daemon_running", lambda: False)
     return tmp_path
+
+
+def test_isolated_fixture_does_not_depend_on_the_host_docker(
+    isolated: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """fixture 必须把 Docker 钉成「不可用」。
+
+    这条用例本身不测业务，它守的是 fixture 的默认值。没有它的话，谁哪天
+    把默认值改回「看真机」，那个「本地绿、CI 红」的坑会重新出现，
+    而原因（fixture 漏 mock）和现象（一条数据库连接用例挂了）隔着两层。
+    """
+    assert dr.docker_mod.docker_cli() is None
+    assert dr.docker_mod.daemon_running() is False
 
 
 # ---------------------------------------------------------------- CheckResult / Report
@@ -306,6 +326,7 @@ def test_database_connection_reports_state_message(
     compose = isolated / "compose.yaml"
     compose.write_text("name: llm-gateway\n", encoding="utf-8")
     monkeypatch.setattr(dr.docker_mod, "docker_cli", lambda: "/usr/bin/docker")
+    monkeypatch.setattr(dr.docker_mod, "daemon_running", lambda: True)
     monkeypatch.setattr(dr.docker_mod, "container_id", lambda *_a, **_k: "abc")
     monkeypatch.setattr(
         dr.migrations_mod,
@@ -662,6 +683,7 @@ def test_database_connection_is_skipped_without_a_container(
     """
     (isolated / "compose.yaml").write_text("name: llm-gateway\n", encoding="utf-8")
     monkeypatch.setattr(dr.docker_mod, "docker_cli", lambda: "/usr/bin/docker")
+    monkeypatch.setattr(dr.docker_mod, "daemon_running", lambda: True)
     monkeypatch.setattr(dr.docker_mod, "container_id", lambda *_a, **_k: None)
 
     result = dr._check_database_connection()
@@ -675,6 +697,7 @@ def test_database_connection_ok_when_state_reachable(
 ) -> None:
     (isolated / "compose.yaml").write_text("name: llm-gateway\n", encoding="utf-8")
     monkeypatch.setattr(dr.docker_mod, "docker_cli", lambda: "/usr/bin/docker")
+    monkeypatch.setattr(dr.docker_mod, "daemon_running", lambda: True)
     monkeypatch.setattr(dr.docker_mod, "container_id", lambda *_a, **_k: "abc")
     monkeypatch.setattr(
         dr.migrations_mod,
