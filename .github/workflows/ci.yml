@@ -40,11 +40,14 @@ jobs:
       - name: 安装依赖
         run: uv sync --frozen
 
+      # 范围与 scripts/check.sh 一致（含 alembic/ 与 scripts/）：
+      # 只查 src tests 时，scripts/ 里的格式问题在 CI 上不可见，
+      # 会出现「本地绿 → pre-commit 又改一遍」的错配。
       - name: ruff check
-        run: uv run ruff check src tests
+        run: uv run ruff check src tests alembic scripts
 
       - name: ruff format --check
-        run: uv run ruff format --check src tests
+        run: uv run ruff format --check src tests alembic scripts
 
       - name: mypy
         run: uv run mypy src tests
@@ -243,3 +246,18 @@ jobs:
           echo "$asset -> $code_asset"
           [ "$code_asset" = "200" ] \
             || { echo "::error::index.html 引用的 JS 资源 404 —— 文件确实没打进去"; exit 1; }
+
+      # compose.yaml 和 alembic/ 也在 wheel 里（`lab/deploy/`）。缺了它们的表现
+      # 比缺前端隐蔽：服务照常启动、页面照常打开，只是 `lab serve` 会说
+      # 「跳过数据库」、`lab doctor` 说「读不到迁移脚本」—— 用户会以为是
+      # 自己配错了，而不是包打漏了。
+      #
+      # 这段逻辑放在 scripts/verify_packaged_assets.py 里，不写在这儿：
+      # YAML 的 `run: |` 会给每行加缩进，bash heredoc 的结束标记必须顶格，
+      # 两者叠加时 heredoc 匹配不到结束标记，会静默吃到文件结尾 ——
+      # 看起来跑过了，其实一行没跑。
+      - name: 部署资产随包分发（lab serve / doctor 依赖它们）
+        run: |
+          set -euo pipefail
+          cd /tmp
+          /tmp/wheel-venv/bin/python ${{ github.workspace }}/scripts/verify_packaged_assets.py             --expect-installed
