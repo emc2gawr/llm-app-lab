@@ -39,6 +39,11 @@
    最慢的 `search_knowledge` 也就 28.6–90.4 ms，30 s 是给真故障留的，
    不是紧预算。超时按「工具调用」计，不按「一步」计：一步里可能并行打了
    多个工具，一个卡住不该连累其他工具的结果。
+
+   这是**默认值**：工具自己在 `ToolSpec.timeout_s` 上声明了上限就用它自己的
+   （W8-B1 加的）。接进来的 MCP 工具要起子进程、连远端，30 秒经常不够；
+   把全局值调大到 3 分钟又会让 `calculate` 卡住时白等 3 分钟。两边都不是
+   想要的，所以让工具自己声明。
 """
 
 from __future__ import annotations
@@ -322,6 +327,18 @@ def _apply_repeat_hint(result: ToolResult) -> ToolResult:
     return result.model_copy(update={"error": f"{result.error or ''}\n\n{REPEAT_HINT}"})
 
 
+def _format_timeout(timeout_s: float) -> str:
+    """超时秒数的人类可读写法。
+
+    小于 1 秒必须保留小数：`ToolSpec.timeout_s` 允许工具自己声明很短的预算，
+    写死 `:.0f` 会印出「工具执行超时（0 秒未返回）」—— 用户看到 0 秒会以为
+    是程序错了，而不是这个工具本来就只给了 0.5 秒。
+    """
+    if timeout_s < 1:
+        return f"{timeout_s:.2f}".rstrip("0").rstrip(".")
+    return f"{timeout_s:.0f}"
+
+
 def _tool_timeout_result(name: str, timeout_s: float) -> ToolResult:
     """超时后的工具结果：转成模型可读文本，而不是抛异常。
 
@@ -332,7 +349,7 @@ def _tool_timeout_result(name: str, timeout_s: float) -> ToolResult:
     return ToolResult(
         ok=False,
         error=(
-            f"工具执行超时（{timeout_s:.0f} 秒未返回），已放弃：{name}。"
+            f"工具执行超时（{_format_timeout(timeout_s)} 秒未返回），已放弃：{name}。"
             "不要用同样的参数重试，改用其它工具或直接用已有信息作答。"
         ),
         data={"tool": name, "timeout": True},
@@ -347,6 +364,11 @@ async def _invoke_with_timeout(
 ) -> ToolResult:
     """执行工具，超过 `timeout_s` 就放弃并返回可读错误。
 
+    `timeout_s` 是**调用方给的默认值**；工具自己在 `ToolSpec.timeout_s` 上声明了
+    上限的话，用它自己的。取法走 `registry.timeout_for()`，它对未知工具名不抛异常
+    （原因见那个函数的 docstring）：模型瞎编工具名是**正常输入**，那条路径要
+    走到 `invoke()` 里「没有名为 X 的工具。可用工具：…」的分支，不能在这里就炸。
+
     这里的 `wait_for` 是能真正取消上游的 —— `registry.invoke` 是纯
     `async def`，handler 内部没有 `to_thread`。这和 `agent_routes` 里
     「心跳不能对 `to_thread` 用 `wait_for`」是两回事，别照抄那处的结论。
@@ -355,10 +377,11 @@ async def _invoke_with_timeout(
     `BaseException`（`except Exception` 抓不住 `CancelledError`，但
     `BaseException` 能），超时会静默失效。工具实现里不要那么写。
     """
+    budget = registry.timeout_for(name, timeout_s)
     try:
-        return await asyncio.wait_for(registry.invoke(name, arguments), timeout=timeout_s)
+        return await asyncio.wait_for(registry.invoke(name, arguments), timeout=budget)
     except TimeoutError:
-        return _tool_timeout_result(name, timeout_s)
+        return _tool_timeout_result(name, budget)
 
 
 # ------------------------------------------------------------------------ 主循环

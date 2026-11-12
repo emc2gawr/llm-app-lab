@@ -71,13 +71,24 @@ ToolHandler = Callable[..., Awaitable[ToolResult]]
 
 @dataclass(frozen=True)
 class ToolSpec:
-    """一个工具的完整定义。`parameters` 就是发给上游 `tools[0].function` 里那部分。"""
+    """一个工具的完整定义。`parameters` 就是发给上游 `tools[0].function` 里那部分。
+
+    `timeout_s` 是**这个工具自己的墙钟上限**，`None` 表示用循环的默认值
+    （`loop.DEFAULT_TOOL_TIMEOUT_S = 30`）。
+
+    为什么超时要挂在工具上、而不是只留一个全局值：工具之间的耗时差了两个数量级。
+    `calculate` 是微秒级，而接进来的 MCP 工具要起子进程、连远端、等对方调度，
+    30 秒经常不够；反过来把全局值调大到 3 分钟，`calculate` 卡住时用户要干等 3 分钟才发现。
+    挂在 `ToolSpec` 上还顺带解决一个更隐蔽的问题：**调用方拿不到工具名拼错的可能** ——
+    超时值由 `registry.get(name)` 取，名字拼错会先在那里报错，而不是静默用了一个默认值。
+    """
 
     name: str
     description: str
     parameters: dict[str, Any]
     kind: ToolKind
     handler: ToolHandler
+    timeout_s: float | None = None
 
     def to_openai_tool(self) -> dict[str, Any]:
         """转成 OpenAI `tools` 数组里的一项。"""
@@ -226,6 +237,7 @@ class ToolRegistry:
         name: str | None = None,
         description: str,
         kind: ToolKind = "read",
+        timeout_s: float | None = None,
     ) -> Callable[[ToolHandler], ToolHandler]:
         """装饰器形式注册：从函数签名自动生成 schema。"""
 
@@ -237,6 +249,7 @@ class ToolRegistry:
                     parameters=build_parameters_schema(handler),
                     kind=kind,
                     handler=handler,
+                    timeout_s=timeout_s,
                 )
             )
             return handler
@@ -248,6 +261,21 @@ class ToolRegistry:
             return self._specs[name]
         except KeyError as exc:
             raise ToolNotFoundError(name) from exc
+
+    def timeout_for(self, name: str, default: float) -> float:
+        """这个工具的墙钟上限；没单独设、或工具根本不存在，都用 `default`。
+
+        这里**故意不抛 `ToolNotFoundError`**，和 `get()` 的行为刻意不同：
+        `invoke()` 对未知工具名是「返回一条 ok=False 的可读结果」而不是抛异常
+        （模型会瞎编工具名，那是正常输入不是编程错误）。如果这里抛，那么
+        「模型调了个不存在的工具」就会在超时取值那一步炸掉整个请求 —— 而
+        `invoke()` 精心写的「没有名为 X 的工具。可用工具：…」永远走不到。
+        未知名字的超时值是多少根本不重要，真正要发生的事在 `invoke()` 里。
+        """
+        spec = self._specs.get(name)
+        if spec is None or spec.timeout_s is None:
+            return default
+        return spec.timeout_s
 
     def names(self) -> list[str]:
         """已注册的工具名，按注册顺序（让 prompt 与日志稳定可复现）。"""
