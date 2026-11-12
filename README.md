@@ -2,9 +2,43 @@
 
 一个仓库走完 W1–W6.5：`llm-cli`（命令行）→ FastAPI 服务（HTTP）→ `llm-gateway`（统一网关：重试 / 熔断 / 并发闸门 / 成本账本 / Prometheus 指标 / SSE 加固）→ RAG 数据侧（解析 → 清洗 → 切片 → 向量化 → 入库 → 检索）→ 混合检索与引用式问答 → 评测 → **React Web 控制台**。
 
-**状态（W6.5 收口 + 自定义提供商 + 对话落库）**：916 个测试全绿 · 覆盖率 95% · CI 三个 job 绿（`.github/workflows/ci.yml`：check / docker / alembic+pgvector roundtrip） · `docker compose up -d --build` 一键起 app + postgres(pgvector) + redis · 镜像 485.1 MiB（前端构建在 builder stage，运行时只拷贝 `dist`） · 21 份真实文档（PDF 11 / Word 5 / PPT 5，633 页）→ 1587 个切片、0 空向量 · 检索：`vector / bm25 / hybrid` 三模式 + RRF(k=60) + `qwen3-rerank` 精排 · 问答：`POST /v1/ask` 强制引用 + 低置信拒答 + 多轮指代改写 · **前端两套 UI 并存**：`/` 是旧单页调试台（五 tab），`/app/` 是 React 控制台（对话 / 检索 / 问答 / 运行状态） · 可选鉴权：`API_TOKEN` 留空即不校验 · **可插拔模型提供商**：运行期登记第三方 OpenAI 兼容网关，`provider id` 即模型前缀，密钥只写不读 · **对话落库**：两张表 + 五个接口，刷新不丢、可回看历史话题 · **检索与问答显示真实模型名**：`GET /v1/index-info` 回显真正被调用的 embedding / rerank 模型
+**状态（W8 阶段 A：变成能装的应用）**：**1281 个测试全绿 · 覆盖率 95% · CI 四个 job 绿**（`.github/workflows/ci.yml`：check / docker / alembic+pgvector roundtrip / **wheel 打包 + 装完 `/app/` 能开**） · **`pip install` 一个 wheel 就能用**：前端产物与 `compose.yaml`、`alembic/` 全部随包分发，`lab init` → `lab serve` 两条命令起完整应用 · **`lab doctor` 十条检查**逐条报告根因与修复动作 · **路径锚点收敛**到 `src/lab/paths.py` 一处：检出跑用仓库目录，装好的包用平台数据目录 · `docker compose up -d --build` 一键起 app + postgres(pgvector) + redis · 镜像 485.1 MiB（前端构建在 builder stage，运行时只拷贝 `dist`） · 21 份真实文档（PDF 11 / Word 5 / PPT 5，633 页）→ 1587 个切片、0 空向量 · 检索：`vector / bm25 / hybrid` 三模式 + RRF(k=60) + `qwen3-rerank` 精排 · 问答：`POST /v1/ask` 强制引用 + 低置信拒答 + 多轮指代改写 · **前端两套 UI 并存**：`/` 是旧单页调试台（五 tab），`/app/` 是 React 控制台（对话 / 检索 / 问答 / 运行状态） · 可选鉴权：`API_TOKEN` 留空即不校验 · **可插拔模型提供商**：运行期登记第三方 OpenAI 兼容网关，`provider id` 即模型前缀，密钥只写不读 · **对话落库**：两张表 + 五个接口，刷新不丢、可回看历史话题 · **检索与问答显示真实模型名**：`GET /v1/index-info` 回显真正被调用的 embedding / rerank 模型
 
 ## 快速开始
+
+两条路：**装成应用**（W8 起，推荐给使用者）和**从源码跑**（开发用）。
+
+### 一、装成应用（W8 阶段 A）
+
+```bash
+pip install lab-0.2.0-py3-none-any.whl   # 或 uv pip install
+
+lab init      # 建数据目录、写 .env 模板、升级数据库迁移
+              # 然后按提示编辑 .env，填入 LLM_API_KEY
+lab doctor    # 十条检查，告诉你哪一步没配好、怎么修
+lab serve     # 起服务并自动打开浏览器
+```
+
+`lab serve` 自己把 Postgres（Docker Compose）拉起来、跑迁移、找一个没被占用的端口、等服务真的在监听之后再开浏览器。Ctrl+C 一次干净退出：不残留进程、不留孤儿容器；**只停它自己这次拉起来的容器**，之前就在跑的不动。
+
+数据落在一个目录里（不是当前目录，也不是仓库）：
+
+| 场景 | 数据目录 | `.env` |
+|---|---|---|
+| 装好的包（Linux） | `~/.local/share/llm-app-lab` | 同左 |
+| 装好的包（macOS） | `~/Library/Application Support/llm-app-lab` | 同左 |
+| 装好的包（Windows） | `%LOCALAPPDATA%\llm-app-lab` | 同左 |
+| 源码检出 | 仓库里的 `data/` | 仓库根的 `.env` |
+
+三条命令共用的开关：`LAB_DATA_DIR=<目录>` 整体搬走数据目录（`.env` 跟着走），`LAB_ENV_FILE=<文件>` 只换配置文件。**`LAB_DATA_DIR` 只认真实环境变量，不读 `.env`** —— 它决定 `.env` 在哪，不能反过来由 `.env` 决定。
+
+```bash
+lab serve --help     # --host / --port / --no-browser / --no-db / --reload
+lab init --help      # --data-dir / --no-migrate
+lab doctor --help    # --port
+```
+
+### 二、从源码跑（开发）
 
 ```bash
 uv sync
@@ -21,12 +55,33 @@ uv run uvicorn lab.api.main:app --host 0.0.0.0 --port 8000 --reload
 # 浏览器打开 http://127.0.0.1:8000/      旧单页调试台（五 tab，原生 JS，不用构建）
 #           http://127.0.0.1:8000/app/   React 控制台（需先构建，见「Web UI」一节）
 # Swagger UI：http://127.0.0.1:8000/docs
+
+# 等价于上面那一堆：检出里直接跑 CLI 三命令
+uv run lab init && uv run lab serve
 ```
+
+### 打包
+
+```bash
+bash scripts/build_wheel.sh          # 构建前端 → 拷产物进包 → uv build → 校验
+bash scripts/build_wheel.sh --skip-web   # 前端已经构建过，省 30 秒
+```
+
+五步：① `VITE_BASE=/app/ vite build` ② 前端产物拷进 `src/lab/web_dist/` ③ `compose.yaml` + `alembic/` 拷进 `src/lab/deploy/` ④ `uv build` ⑤ **用 `zipfile` / `tarfile` 打开产物，逐个比对文件集合**。第 ⑤ 步不是走过场：漏一个文件装出来就是 404 或白屏，而这在源码树里永远看不出来（源码树有全部文件）。
 
 ## 结构
 
 ```
 src/lab/
+├── __init__.py            # W8：`lab` 命令入口（serve / init / doctor，子命令按需 import）
+├── paths.py               # W8：唯一的路径来源（数据目录 / 前端产物 / 部署资产 / .env）
+├── app/                   # W8：把服务变成可安装的应用
+│   ├── serve.py           # lab serve：拉数据库 → 跑迁移 → 找端口 → 起 uvicorn → 干净退出
+│   ├── init.py            # lab init：建数据目录 + 写 .env 模板 + 升级迁移
+│   ├── doctor.py          # lab doctor：十条检查，只报根因 + 给修复动作
+│   ├── docker.py          # Compose 的子进程封装（daemon 探测 / 容器状态 / 健康等待）
+│   ├── migrations.py      # alembic 的读版本与升级（不构造完整 Settings）
+│   └── output.py          # 终端输出（单色、不打 ANSI、错误走 stderr）
 ├── cli.py                 # llm-cli 命令行入口
 ├── core/
 │   ├── config.py          # pydantic-settings 统一配置
@@ -565,34 +620,55 @@ uv run python scripts/run_d4.py           # chunk_size × rerank × mode 12 组 
 ## 测试与质量门禁
 
 ```bash
-uv run pytest                    # 916 个测试（unit 689 / api 207 / integration 20）
+uv run pytest                    # 1281 个测试（unit 1041 / api 220 / integration 20）
 uv run pytest --cov -q           # 带覆盖率；低于 60% 直接失败
 bash scripts/check.sh            # ruff check + ruff format --check + mypy + pytest --cov（= CI 的 check job）
+bash scripts/build_wheel.sh      # 打包 + 校验产物里的文件集合与源码树一致
+uv run python scripts/verify_packaged_assets.py --expect-installed   # 装在 venv 里时校验部署资产
 bash scripts/smoke_w3.sh         # 真实调用 DeepSeek 的全链路冒烟（不打桩）
 ```
 
-- 覆盖率当前 **95%**（`src/lab` 5101 语句 / 275 未覆盖），门禁 `fail_under=60`。60 是防倒退的棘轮，不是质量刻度：定 90% 会逼出大量只调一行 getter 的假测试。
+- 覆盖率当前 **95%**（`src/lab` 6737 语句 / 331 未覆盖），门禁 `fail_under=60`。60 是防倒退的棘轮，不是质量刻度：定 90% 会逼出大量只调一行 getter 的假测试。
+- **W8 新增的 `src/lab/app/*` + `paths.py` + `lab/__init__.py`（862 行）是 100% 覆盖**：这三个模块的全部价值在于「出问题时会说人话」，覆盖不到的分支就是用户会撞上的那句没写。
 - 测试按层分目录：`tests/unit`（不碰 HTTP）、`tests/api`（TestClient）、`tests/integration`（真实 httpx 传输层 + respx）。
-- 单层调试用 `uv run pytest tests/unit --no-cov`，否则 689 个测试会按整仓门槛判定而误红。
+- 单层调试用 `uv run pytest tests/unit --no-cov`，否则 1041 个测试会按整仓门槛判定而误红。
 - HTTP 语义（超时映射、429/5xx 重试次数、SSE `[DONE]`、坏 JSON 修复）由 `tests/integration/test_http_semantics.py` 用 respx 覆盖，断言的是**真正发出去的请求体**，不是 mock 收到了什么。
 - **前端不在 pytest 里**：只有一个 `web/` 目录，检查靠 `pnpm exec tsc -b` + `pnpm exec oxlint` + `vite build`，没有单元测试（见 [`web/README.md`](web/README.md) 的「质量与局限」）。
+- **不依赖真机的测试要显式钉死环境**：`tests/unit/test_app_doctor.py` 的 `isolated` 夹具默认把 `docker_cli → None` / `daemon_running → False`，想测 Docker 路径的用例自己开 `True`。理由见下一节。
 
-### CI 流水线（W3-D5 / W4-D6）
+### CI 流水线（W3-D5 / W4-D6 / W8）
 
-`.github/workflows/ci.yml`，三个 job：
+`.github/workflows/ci.yml`，四个 job：
 
 | job | 步骤 | 失败意味着 |
 |---|---|---|
 | `check` | `uv sync --frozen` → ruff check → ruff format --check → mypy → pytest --cov | 代码不合规 / 类型错 / 测试红 / 覆盖率跌破 60% |
 | `docker` | `docker build -t llm-gateway:ci .` + 打印镜像字节数（`needs: check`） | 干净机器上构建不出来（漏文件、`.dockerignore` 挡错东西） |
 | `alembic + pgvector roundtrip` | 起 `pgvector/pgvector:pg16` service → `alembic upgrade head` → `scripts/db_smoke.sh`（`needs: check`） | 迁移写坏 / HNSW 建不出来 / 表结构与模型不一致 |
+| `wheel` | 构建前端 → `scripts/build_wheel.sh` → 干净 venv 装 wheel → 起服务 → `/app/` 与静态资源都 200 → `verify_packaged_assets.py --expect-installed`（`needs: check`） | 装完 `/app/` 404 / 白屏 / 找不到 `compose.yaml` 或 `alembic/` |
 
-三个刻意的选择：
+几个刻意的选择：
 
 - **`uv sync --frozen`**：lockfile 与 `pyproject.toml` 不一致时 CI 直接失败，绝不在流水线里偷偷解析新版本。
 - **CI 不跑真实冒烟**：`scripts/smoke_w3.sh` 需要真实 `LLM_API_KEY`。放进 Actions 等于把密钥交给仓库设置，W3 的选择是「真实冒烟只在本机」——代价是 CI 覆盖不到真实上游链路，这个缺口写在 `docs/progress.md` 的「有意未做」里。
-- **`scripts/check.sh` 与 CI 的 `check` job 跑同一套命令**：本地绿了 CI 就绿，避免「本地过 CI 挂」。
+- **`scripts/check.sh` 与 CI 的 `check` job 跑同一套命令**：本地绿了 CI 就绿，避免「本地过 CI 挂」。W8 发现两边 ruff 范围曾不一致（本地 `src tests alembic scripts`、CI 只 `src tests`），已对齐并把理由写进 YAML 注释。
+- **`wheel` job 的核心不是「构建成功」，是「装出来能用」**：`uv build` 在源码树里跑永远有全部文件，漏打包根本不报错。所以这个 job 一定要在干净 venv 里做**非 editable** 安装，然后真的发 HTTP 请求要 `/app/` 拿到 200 和一段 `<html>`。
 - **镜像大小的两种口径**：W4 之后本机 `docker image inspect` 给 **485.1 MiB**（未压缩），`docker save | gzip -9` 给 **109.2 MiB**（压缩）。CI runner 用 containerd image store，`.Size` 报的是压缩后大小，所以日志里会明显小于本机数字——同一个镜像，报数字时必须说清口径。W4 增量主要是 PDF/Office 解析与数据库客户端：PyMuPDF 64 MB、psycopg 自带 libpq/OpenSSL 51 MB、SQLAlchemy 28 MB、lxml 12 MB。
+
+#### 为什么测试要自己钉死 Docker 状态（W8 踩的坑）
+
+CI 第一次跑 W8 的测试时红了一条：
+
+```
+assert result.passed is False        # 实际拿到 passed=True, detail='跳过（Docker 不可用）'
+```
+
+那条用例只 mock 了 `docker_cli` / `container_id` / `check_state`，**忘了 `daemon_running`**。而 `_check_database_connection()` 有四个前置分支（没有 compose → Docker 不可用 → 容器不存在 → 真去连），开发机 Docker 在跑走第 4 个，CI 上没有 Docker 走第 2 个。
+
+**这条用例在开发机上永远是绿的**，CI 是它第一次真正跑。
+
+修法不是给它补一行 mock（那只能救这一条），而是把夹具默认钉成「没有 Docker」：忘 mock 的用例默认走「跳过」分支，断言「不是失败」的会绿、断言「是失败」的会**红得明确**；想测 Docker 路径的必须显式写 `True`，一读就知道这条用例依赖什么。反过来的默认值会让忘 mock 的用例**悄悄走 Docker 路径**，看起来测了，其实测的是另一个分支。
+
 
 ### pre-commit
 
@@ -634,9 +710,12 @@ bash scripts/smoke_w3.sh         # 真实调用 DeepSeek 的全链路冒烟（�
 ## 常用命令
 
 ```bash
-uv run pytest             # 916 个测试
+uv run pytest             # 1281 个测试
 uv run pytest --cov       # 带覆盖率（门禁 60%）
 bash scripts/check.sh     # ruff + format + mypy + pytest --cov 一条命令
+bash scripts/build_wheel.sh   # 打包（前端 → 产物进包 → uv build → 校验文件集合）
+uv run lab doctor         # 十条环境检查（装在包外时用 lab doctor）
+uv run lab serve          # 起服务（源码检出里数据落仓库 data/）
 bash scripts/db_smoke.sh  # 迁移 + 表结构 + HNSW + 余弦 + 级联
 bash scripts/api_smoke.sh # 上传 → 检索 端到端（离线 hash；配 EMBEDDING_API_KEY 后走真实向量）
 bash scripts/page_smoke.sh # 调试页结构 + 两个端点
@@ -667,3 +746,4 @@ cd web && VITE_BASE=/app/ pnpm build
 | W6.5 补 | 自定义模型提供商：运行期登记 OpenAI 兼容网关 / `provider id` 即模型前缀 / 密钥只写不读 / 每请求模型路由 | **完成** |
 | W6.5 补 2 | 去掉 recharts：运行状态页两张图换成自绘 SVG，主 chunk 911 → 547 kB | **完成** |
 | W6.5 补 3 | 对话落库（2 表 + 5 接口 + 并发锁）/ 检索问答显示真实模型名 / 多对话管理搬进侧栏 / 输入区按参考界面重做 | **完成** |
+| W8-A | **变成能装的应用**：`paths.py` 路径锚点收敛 / 前端产物与部署资产随 wheel 分发 / `lab serve·init·doctor` 三命令 / `lab serve` 自拉 Compose / CI 加 wheel job | **完成（A1–A4）** |
