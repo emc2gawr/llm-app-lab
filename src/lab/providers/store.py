@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any
 
 from lab.core.errors import ConfigError
+from lab.paths import app_data_dir
 
 #: provider id 的格式：小写字母开头，之后小写字母 / 数字 / 连字符，最长 32。
 #: 它同时是模型前缀（`acme-gateway/gpt-4o-mini`），所以不能有 `/`、空格和大写
@@ -48,8 +49,12 @@ _KEY_HINT_TAIL = 4
 
 
 def providers_path() -> Path:
-    """`<仓库根>/data/providers.json`（仓库根 = `src/lab/providers/store.py` 往上三层）。"""
-    return Path(__file__).resolve().parents[3] / "data" / "providers.json"
+    """运行期数据目录下的 `providers.json`（见 `lab.paths.app_data_dir`）。
+
+    仍然是**函数**而不是模块级常量：测试靠 monkeypatch 这个名字指向 tmp_path
+    来隔离（`tests/unit/test_provider_store.py`），常量就替换不掉了。
+    """
+    return app_data_dir() / "providers.json"
 
 
 def key_hint(api_key: str) -> str:

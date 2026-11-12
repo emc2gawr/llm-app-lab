@@ -14,13 +14,15 @@ from typing import Literal
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-# 锚定项目根：src/lab/core/config.py → parents[3] = 仓库根
-_PROJECT_ROOT = Path(__file__).resolve().parents[3]
+# `.env` 的位置由 `lab.paths.env_file()` 决定（检出用仓库根，安装版用数据目录）。
+# 别名成 `_env_file` 是为了和下面 `SettingsConfigDict` 的关键字参数区分开。
+from lab.paths import app_data_dir
+from lab.paths import env_file as _env_file
 
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
-        env_file=_PROJECT_ROOT / ".env",
+        env_file=_env_file(),
         env_file_encoding="utf-8",
         extra="ignore",
         populate_by_name=True,
@@ -170,15 +172,37 @@ class Settings(BaseSettings):
     # parents[3] 会变成 /app/.venv/lib/python3.12，静态目录就找不到。
     web_dist: Path | None = Field(None, alias="WEB_DIST")
 
+    # 运行期数据目录（W8-A1）。真正决定路径的是 `lab.paths.app_data_dir()`，
+    # 这里只做「可见 + 校验」：`lab doctor` 要能把它打出来，用户也要能在一个
+    # 地方看到当前生效的值。
+    #
+    # **为什么不能只在 `.env` 里写**：`paths` 模块被本模块导入（要拿 `env_file()`），
+    # 反向依赖会成环，所以 `app_data_dir()` 只认真实环境变量。写在 `.env` 里的
+    # 值只会进到这个字段、不影响实际路径 —— 那是最难查的一类故障，所以下面
+    # `_check_lab_data_dir_agrees` 直接把它变成启动期报错，而不是让它沉默地偏掉。
+    lab_data_dir: Path | None = Field(None, alias="LAB_DATA_DIR")
+
     @field_validator(
-        "embedding_api_key", "ocr_api_key", "rerank_api_key", "api_token", mode="before"
+        "embedding_api_key",
+        "ocr_api_key",
+        "rerank_api_key",
+        "api_token",
+        "web_dist",
+        "lab_data_dir",
+        mode="before",
     )
     @classmethod
-    def _empty_secret_to_none(cls, value: object) -> object:
-        """`.env` 里写 `OCR_API_KEY=` 时 pydantic 会给空字符串而不是 None。
+    def _empty_to_none(cls, value: object) -> object:
+        """`.env` 里写 `X=` 时 pydantic 给的是空字符串而不是 None。
 
-        空 SecretStr 是"真值"，会让"留空就回退到 EMBEDDING_API_KEY"的逻辑失效、
-        变成拿空 Bearer 去请求（401）。在入口处把空串归一成 None，比在每个调用点判断便宜。
+        对 `SecretStr` 字段：空 SecretStr 是"真值"，会让"留空就回退到
+        `EMBEDDING_API_KEY`"的逻辑失效、变成拿空 Bearer 去请求（401）。
+
+        对 `Path | None` 字段：**空字符串会被转成 `Path(".")`**，也就是当前工作目录。
+        这个坑比空字符串隐蔽得多——`WEB_DIST=` 会让 `web_dist.is_dir()` 返回 True
+        （cwd 当然存在），于是「没配」被当成「配了」，`/app/` 挂到了 cwd 上；
+        `LAB_DATA_DIR=` 会把数据目录变成"用户当时在哪个目录就写哪"。
+        在入口处统一归一成 None，比在每个调用点判断便宜。
         """
         if isinstance(value, str) and not value.strip():
             return None
@@ -195,6 +219,30 @@ class Settings(BaseSettings):
         if self.chunk_overlap >= self.chunk_size:
             raise ValueError(
                 f"CHUNK_OVERLAP({self.chunk_overlap}) 必须小于 CHUNK_SIZE({self.chunk_size})"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _check_lab_data_dir_agrees(self) -> Settings:
+        """`LAB_DATA_DIR` 只作为真实环境变量生效；写进 `.env` 会在这里炸掉。
+
+        这条校验的存在理由：`Settings` 会从 `.env` 读到 `LAB_DATA_DIR`，但
+        `app_data_dir()` 看不见 `.env`（`paths` 不能反向依赖本模块）。两者不一致时
+        表现是「配置文件里明明写了新目录，数据还是落在老地方」—— 静默失效，
+        而且看起来完全正常。宁可启动就报错，也不要让用户去猜。
+        """
+        if self.lab_data_dir is None:
+            return self
+
+        # 两边都 expanduser 之后再比：一边是本字段（pydantic 原样存进来），
+        # 一边是 `app_data_dir()` 的返回值，用户写 `~/x` 时两边都要展开才对得上。
+        declared = self.lab_data_dir.expanduser()
+        effective = app_data_dir()
+        if declared != effective:
+            raise ValueError(
+                f"LAB_DATA_DIR={declared} 没有生效（当前实际数据目录是 {effective}）。"
+                "LAB_DATA_DIR 必须作为**真实环境变量**设置，写进 .env 不生效："
+                "改成 `LAB_DATA_DIR=... uv run llm-cli ...` 或在 shell 里 export。"
             )
         return self
 

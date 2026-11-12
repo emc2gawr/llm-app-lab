@@ -1,0 +1,247 @@
+"""W8-A1：`lab.paths` 的三级路径回退，以及它守住的那些「静默失效」。
+
+这个文件测的不是「函数返回了个 Path」，而是**装作装进 site-packages 之后，
+路径还会不会指到用户以为的地方**。为什么值得单独一个文件：
+
+1. `parents[3]` 这类锚点在 editable 安装下永远是对的，于是整个开发期都发现不了
+   问题；错误只在「用户装完 wheel 第一次运行」时暴露，而且不抛异常 ——
+   用户看到的是「我配的 provider 没了」，接口还在返回 200。
+2. 三个分支（检出 / 安装 / 显式覆盖）里有两条在开发机上走不到，
+   不写测试就等于没写过。
+
+`repo_root()` 被 monkeypatch 成 `None` 来模拟「装进 site-packages」，
+这是这里唯一能表达「不再是检出」的手段。
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+
+import pytest
+
+from lab import paths
+from lab.core.config import Settings
+
+
+# ---------------------------------------------------------------- 1) 仓库检出
+def test_repo_root_is_detected_in_a_checkout() -> None:
+    """本仓库就是检出，`repo_root()` 必须认出根（判据是 pyproject.toml）。"""
+    root = paths.repo_root()
+    assert root is not None
+    assert (root / "pyproject.toml").is_file()
+    assert (root / "src" / "lab").is_dir()
+
+
+def test_data_dir_in_a_checkout_stays_inside_the_repo(monkeypatch: pytest.MonkeyPatch) -> None:
+    """检出里 `data/` 必须还是仓库的 `data/` —— 这是 21 份文档和 1 个 provider 的家。
+
+    改成平台目录会**静默丢数据**：老文件还在仓库里，但新代码去平台目录读，
+    读不到就当没有，接口照常 200。
+    """
+    monkeypatch.setenv(paths.DATA_DIR_ENV, "")
+    root = paths.repo_root()
+    assert root is not None
+    assert paths.app_data_dir() == root / "data"
+
+
+def test_web_dist_in_a_checkout_uses_web_dist_under_repo(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """检出里必须用 `web/dist`（vite 产物），不能用包内快照。
+
+    若让包内 `lab/web_dist/` 盖住它，开发机上会出现「改了前端、重新 build，
+    页面还是旧的」—— 和容器里 `/app/` 那个坑同类。
+    """
+    monkeypatch.setenv(paths.DATA_DIR_ENV, "")
+    root = paths.repo_root()
+    assert root is not None
+    assert paths.web_assets_dir() == root / "web" / "dist"
+
+
+def test_env_file_in_a_checkout_is_repo_root_dot_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv(paths.ENV_FILE_ENV, raising=False)
+    root = paths.repo_root()
+    assert root is not None
+    assert paths.env_file() == root / ".env"
+
+
+# ---------------------------------------------------------------- 2) 显式覆盖
+def test_data_dir_env_var_wins_over_checkout(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """`LAB_DATA_DIR` 优先级最高：容器和「把数据放 D 盘」都靠它。"""
+    monkeypatch.setenv(paths.DATA_DIR_ENV, str(tmp_path / "custom"))
+    assert paths.app_data_dir() == tmp_path / "custom"
+
+
+def test_data_dir_env_var_expands_user(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`LAB_DATA_DIR=~/lab-data` 要展开，不能留一个字面 `~` 目录名。"""
+    monkeypatch.setenv(paths.DATA_DIR_ENV, "~/lab-data")
+    got = paths.app_data_dir()
+    assert "~" not in str(got)
+    assert got == Path.home() / "lab-data"
+
+
+def test_blank_env_var_is_treated_as_unset(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`LAB_DATA_DIR=`（空串）要当没设，和 `WEB_DIST` 留空同一个约定。
+
+    不这么处理的话，导出脚本里那句 `export LAB_DATA_DIR=` 会让数据目录变成
+    当前工作目录，`providers.json` 就出现在「用户跑到哪就跟到哪」的地方。
+    """
+    monkeypatch.setenv(paths.DATA_DIR_ENV, "   ")
+    root = paths.repo_root()
+    assert root is not None
+    assert paths.app_data_dir() == root / "data"
+
+
+def test_env_file_env_var_wins(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setenv(paths.ENV_FILE_ENV, str(tmp_path / "special.env"))
+    assert paths.env_file() == tmp_path / "special.env"
+
+
+# ---------------------------------------------------------------- 3) 安装版
+def test_installed_layout_falls_back_to_platform_dir(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """不是检出（wheel 装进 site-packages）时走平台目录，而不是 venv 里的鬼路径。"""
+    monkeypatch.setattr(paths, "repo_root", lambda: None)
+    monkeypatch.setenv(paths.DATA_DIR_ENV, "")
+    monkeypatch.setattr(paths, "platform_data_dir", lambda: tmp_path / "platform")
+    assert paths.app_data_dir() == tmp_path / "platform"
+
+
+def test_installed_layout_uses_bundled_web_assets(monkeypatch: pytest.MonkeyPatch) -> None:
+    """安装版的前端在包里（`lab/web_dist`，A2 拷进来的），不在 `web/dist`。
+
+    `web/dist` 是 gitignore 的构建产物，wheel 里根本没有 —— 如果这里还指它，
+    装完的用户永远打不开 `/app/`（而且是没有报错的 404）。
+    """
+    monkeypatch.setattr(paths, "repo_root", lambda: None)
+    got = paths.web_assets_dir()
+    assert got == Path(paths.__file__).resolve().parent / paths.WEB_ASSETS_DIRNAME
+    assert got.name == "web_dist"
+
+
+def test_installed_layout_puts_env_file_in_data_dir(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """安装版的 `.env` 只能放数据目录：仓库根在 site-packages 里不存在。"""
+    monkeypatch.setattr(paths, "repo_root", lambda: None)
+    monkeypatch.delenv(paths.ENV_FILE_ENV, raising=False)
+    # 也必须清掉 LAB_DATA_DIR：它优先级更高，留着的话 env_file() 会走数据目录，
+    # 这条用例就变成在测「外部有没有设这个变量」，而不是「安装版的 .env 落在哪」。
+    monkeypatch.delenv(paths.DATA_DIR_ENV, raising=False)
+    monkeypatch.setattr(paths, "platform_data_dir", lambda: tmp_path / "platform")
+    assert paths.env_file() == tmp_path / "platform" / ".env"
+
+
+# ------------------------------------------------------- 4) 平台目录三个分支
+def test_platform_data_dir_windows_prefers_localappdata() -> None:
+    environ = {
+        "LOCALAPPDATA": r"C:\Users\u\AppData\Local",
+        "APPDATA": r"C:\Users\u\AppData\Roaming",
+    }
+    got = paths._platform_data_dir("win32", environ, Path("/home/u"))
+    assert got == Path(r"C:\Users\u\AppData\Local") / paths.APP_DIR_NAME
+
+
+def test_platform_data_dir_windows_falls_back_to_appdata() -> None:
+    """没有 LOCALAPPDATA 时退到 APPDATA：漫游目录也比 `~` 好，至少还是用户目录。"""
+    environ = {"APPDATA": r"C:\Users\u\AppData\Roaming"}
+    got = paths._platform_data_dir("win32", environ, Path("/home/u"))
+    assert got == Path(r"C:\Users\u\AppData\Roaming") / paths.APP_DIR_NAME
+
+
+def test_platform_data_dir_windows_falls_back_to_home() -> None:
+    """两个环境变量都没有（服务账号 / 精简环境）也要给出一个确定路径。"""
+    got = paths._platform_data_dir("win32", {}, Path(r"C:\Users\u"))
+    assert got == Path(r"C:\Users\u") / "AppData" / "Local" / paths.APP_DIR_NAME
+
+
+def test_platform_data_dir_macos_uses_application_support() -> None:
+    """macOS 用 `~/Library/Application Support`，不是 `~/.local/share`。"""
+    got = paths._platform_data_dir("darwin", {}, Path("/Users/u"))
+    assert got == Path("/Users/u") / "Library" / "Application Support" / paths.APP_DIR_NAME
+
+
+def test_platform_data_dir_linux_prefers_xdg() -> None:
+    got = paths._platform_data_dir("linux", {"XDG_DATA_HOME": "/xdg/data"}, Path("/home/u"))
+    assert got == Path("/xdg/data") / paths.APP_DIR_NAME
+
+
+def test_platform_data_dir_linux_empty_xdg_falls_back() -> None:
+    """`XDG_DATA_HOME=`（空串）按未设处理，回 `~/.local/share`。"""
+    got = paths._platform_data_dir("linux", {"XDG_DATA_HOME": ""}, Path("/home/u"))
+    assert got == Path("/home/u") / ".local" / "share" / paths.APP_DIR_NAME
+
+
+def test_platform_data_dir_wrapper_matches_current_platform() -> None:
+    """`platform_data_dir()` 是薄包装，但它是**真正被调用的那个**（其余用例都
+    monkeypatch 掉它来模拟安装版）。所以这里必须实打实地跑一次，否则
+    「包装有没有把 `sys.platform` / `os.environ` 传对」永远没人验。
+    """
+    expected = paths._platform_data_dir(sys.platform, os.environ, Path.home())
+    assert paths.platform_data_dir() == expected
+    assert paths.platform_data_dir().name == paths.APP_DIR_NAME
+
+
+def test_platform_data_dir_never_creates_anything(tmp_path: Path) -> None:
+    """只算路径，不建目录。
+
+    `config.py` 在 class body 里就调 `env_file()`，而 `env_file()` 会走到
+    `app_data_dir()`；如果导入期建目录，那么 `--help`、`alembic heads`
+    这些只想打印帮助的命令也会去动用户磁盘。
+    """
+    probe = tmp_path / "should-not-exist"
+    got = paths._platform_data_dir("linux", {"XDG_DATA_HOME": str(probe)}, Path.home())
+    assert got == probe / paths.APP_DIR_NAME
+    assert not probe.exists()
+
+
+# ------------------------------------------------ 5) LAB_DATA_DIR 写进 .env 的守卫
+def _settings(**overrides: object) -> Settings:
+    """构造不读 `.env` 的 Settings（和 `test_config_w4.py` 同一套手法）。"""
+    return Settings.model_validate(
+        {"LLM_API_KEY": "sk-test-hermetic", "_env_file": None, **overrides}
+    )
+
+
+def test_lab_data_dir_from_env_var_is_accepted(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """真实环境变量设置的 `LAB_DATA_DIR` 与 `app_data_dir()` 一致，不报错。"""
+    monkeypatch.setenv(paths.DATA_DIR_ENV, str(tmp_path / "custom"))
+    settings = _settings(LAB_DATA_DIR=str(tmp_path / "custom"))
+    assert settings.lab_data_dir == tmp_path / "custom"
+
+
+def test_lab_data_dir_in_dotenv_raises_instead_of_silently_ignored(tmp_path: Path) -> None:
+    """写在 `.env` 里的 `LAB_DATA_DIR` 必须**报错**，不能沉默地不生效。
+
+    这是本模块存在的最实际的理由：`Settings` 能从 `.env` 读到它，
+    而 `app_data_dir()` 读不到（`paths` 不能反向 import `config`，否则成环）。
+    两者不一致的表现是「配置里明明写了新目录，数据还是落在老地方」，
+    看起来一切正常。宁可启动就炸。
+
+    这里没有设置环境变量，所以 `app_data_dir()` 返回仓库 `data/`，
+    与传入的 `tmp_path` 不同 —— 正是要抓的那种不一致。
+    """
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError) as exc_info:
+        _settings(LAB_DATA_DIR=str(tmp_path / "declared-only-in-env-file"))
+    assert "没有生效" in str(exc_info.value)
+
+
+def test_empty_path_fields_normalize_to_none() -> None:
+    """`.env` 里写 `WEB_DIST=` / `LAB_DATA_DIR=` 要给 `None`，不能给 `Path(".")`。
+
+    这是 A1 实现过程中实测出来的真 bug：pydantic 把空字符串转成 `Path(".")`
+    （当前工作目录），而 `Path(".").is_dir()` 是 **True** —— 于是「没配」
+    被当成「配了」，`/app/` 挂到 cwd 上、数据写进「用户当时所在的目录」。
+    """
+    settings = _settings(WEB_DIST="", LAB_DATA_DIR="")
+    assert settings.web_dist is None
+    assert settings.lab_data_dir is None

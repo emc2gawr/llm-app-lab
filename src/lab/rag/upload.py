@@ -19,6 +19,7 @@ import hashlib
 import re
 from pathlib import Path
 
+from lab.paths import app_data_dir
 from lab.rag.errors import DocumentTooLargeError
 
 #: 20MB 是"一份正常 PDF/PPT"的量级；再大就该走对象存储 + 异步任务，
@@ -33,8 +34,12 @@ _MAX_STEM_LEN = 80
 
 
 def upload_dir() -> Path:
-    """`<仓库根>/data/uploads`（仓库根 = `src/lab/rag/upload.py` 往上三层）。"""
-    return Path(__file__).resolve().parents[3] / "data" / "uploads"
+    """运行期数据目录下的 `uploads/`（见 `lab.paths.app_data_dir`）。
+
+    为什么不再自己拼 `parents[3]`：那个锚点只在 editable 安装下等于仓库根，
+    装进 site-packages 后会指到 venv 里，上传的文件就"写进了虚空"。
+    """
+    return app_data_dir() / "uploads"
 
 
 def safe_filename(name: str) -> str:

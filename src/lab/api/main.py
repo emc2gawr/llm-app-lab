@@ -73,6 +73,7 @@ from lab.core.errors import AppError
 from lab.core.logging import setup_logging
 from lab.core.metrics import MetricsRegistry
 from lab.core.usage import UsageLedger, UsageRecord
+from lab.paths import web_assets_dir
 from lab.providers.base import LLMResponse, StreamUsage
 
 APP_NAME = "llm-app-lab"
@@ -450,8 +451,9 @@ def create_app(
 
     `metrics` 允许测试注入独立注册表，避免多个 app 实例共用全局计数。
 
-    `web_dist` 是前端构建产物目录（W6.5）。传 None 时按 `WEB_DIST` 环境变量 → 仓库根
-    `web/dist` 的顺序回退；目录不存在就静默跳过挂载，这样 CI（没有前端产物）和
+    `web_dist` 是前端构建产物目录（W6.5）。传 None 时按 `WEB_DIST` 环境变量 →
+    `lab.paths.web_assets_dir()`（检出用仓库 `web/dist`，安装版用包内的 `web_dist`）
+    的顺序回退；目录不存在就静默跳过挂载，这样 CI（没有前端产物）和
     `pytest` 都不需要为先建 `dist` 而多一步。做成参数而不是在工厂里直接
     `get_settings()`，是为了测试能用 `tmp_path` 造一个假 dist，不必去改环境变量。
     """
@@ -502,11 +504,10 @@ def create_app(
     # `html=True` 让 `GET /app/` 直接吐 index.html；`GET /app` 会被 307 到 `/app/`，
     # 这是 Starlette 的既有行为，前端不需要感知。
     # 不存在 SPA fallback 路由：这个前端没有 react-router，刷新子路径的唯一入口就是 `/app/`。
-    dist = (
-        web_dist
-        or (get_settings().web_dist)
-        or (Path(__file__).resolve().parents[3] / "web" / "dist")
-    )
+    # 三级回退：显式参数（测试注入）-> WEB_DIST 环境变量 -> lab.paths（检出用
+    # `web/dist`，安装版用打进 wheel 的 `lab/web_dist`）。旧写法自己拼
+    # `parents[3]`，装成 wheel 后指向 venv，前端就"消失"了。
+    dist = web_dist or get_settings().web_dist or web_assets_dir()
     if dist.is_dir() and (dist / "index.html").is_file():
         # 两个条件都要：`StaticFiles` 在目录不存在时构造即抛 RuntimeError；
         # 而目录存在但没有 index.html 说明构建中断，挂上去只会 404，不如当它没构建。
