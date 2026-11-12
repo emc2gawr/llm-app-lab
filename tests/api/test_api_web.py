@@ -15,9 +15,12 @@
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 
+import pytest
 from fastapi.testclient import TestClient
 
+from lab.api import main as main_module
 from lab.api.main import create_app
 from lab.api.page import INDEX_HTML
 
@@ -101,3 +104,31 @@ def test_path_traversal_is_blocked(tmp_path: Path) -> None:
     response = client.get("/app/../secret.txt")
 
     assert "top-secret" not in response.text
+
+
+# ---------------------------------------------------------------- W8-A2 回退链
+def test_falls_back_to_paths_web_assets_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """什么都没配时，第三级回退必须走 `lab.paths.web_assets_dir()`。
+
+    这是 A1 改掉 `parents[3]` 之后的实际行为，但之前**没有任何用例钉住它** ——
+    也就是说改回 `parents[3]` 时只有 `test_paths.py` 里那几条路径用例会红，
+    `create_app` 这条链本身是裸的。而这条链错了的表现恰好是最难查的那种：
+    装完 wheel 后 `/app/` 404，`/healthz` 却 200。
+
+    把 `main_module.get_settings` 整个换掉而不是设 `WEB_DIST=` 环境变量：
+    后者依赖 `get_settings` 的 lru_cache 状态，也依赖开发机 `.env` 里恰好
+    没配 `WEB_DIST` —— 换个机器就可能翻成绿。`create_app` 只从 settings 读
+    `web_dist` 和 `api_token` 两项，用 SimpleNamespace 造反例即可。
+    """
+    dist = _make_dist(tmp_path)
+    monkeypatch.setattr(
+        main_module, "get_settings", lambda: SimpleNamespace(web_dist=None, api_token=None)
+    )
+    monkeypatch.setattr(main_module, "web_assets_dir", lambda: dist)
+
+    client = TestClient(create_app(web_dist=None))
+
+    assert client.get("/app/").status_code == 200
+    assert "spa" in client.get("/app/").text

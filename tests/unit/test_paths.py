@@ -245,3 +245,53 @@ def test_empty_path_fields_normalize_to_none() -> None:
     settings = _settings(WEB_DIST="", LAB_DATA_DIR="")
     assert settings.web_dist is None
     assert settings.lab_data_dir is None
+
+
+# ---------------------------------------------------------------- 6) 打包产物契约
+def test_bundled_assets_are_served_from_app_base() -> None:
+    """包内前端产物的资源路径必须是 `/app/` 开头，否则装完是白屏。
+
+    这条用例平时会 skip：`src/lab/web_dist/` 是 `scripts/build_wheel.sh` 生成的
+    gitignore 产物，干净 clone 和 CI 里都没有。但只要有人跑过打包脚本，
+    它就生效 —— 用来拦「前端是用默认 base 构建的」这个错误。
+
+    为什么这个错误值得专门一条用例：默认 `vite build` 产出 `/assets/index-xxx.js`，
+    而 `index.html` 被挂在 `/app/` 下，浏览器会去 `http://host/assets/...` 找文件
+    → 404 → **整页白屏**。后端日志里 `/app/` 是 200、`/healthz` 是 200，
+    看起来一切正常，只有页面是白的。构建脚本里已经设了 `VITE_BASE=/app/`，
+    但脚本可以被绕过（有人直接 `uv build`），所以这里再钉一次。
+    """
+    bundled = Path(paths.__file__).resolve().parent / paths.WEB_ASSETS_DIRNAME
+    index = bundled / "index.html"
+    if not index.is_file():
+        pytest.skip("src/lab/web_dist 未生成（需先跑 scripts/build_wheel.sh）")
+
+    html = index.read_text(encoding="utf-8")
+
+    assert '="/app/' in html, (
+        "包内 index.html 的资源路径不是 /app/ 开头 —— 装完会白屏。"
+        "重新构建时用：VITE_BASE=/app/ pnpm exec vite build（或直接跑 scripts/build_wheel.sh）"
+    )
+
+
+def test_bundled_assets_contain_every_file_from_web_dist() -> None:
+    """包内产物必须和 `web/dist` 逐个文件对上，不能是上一次构建的残留。
+
+    `cp -R web/dist/. src/lab/web_dist/` 只覆盖不删除，所以 vite 换 hash 文件名
+    （`index-D-2fhd1G.js` → `index-Bxxxx.js`）之后，旧的那份会留下。
+    用户装到的是一个「有 20 个文件、其中 10 个永不被引用」的包：
+    浪费体积，而且让人分不清哪个是当前版本。构建脚本里有 `rm -rf` 先清空，
+    这里再核一次集合。
+    """
+    root = paths.repo_root()
+    if root is None:
+        pytest.skip("不是仓库检出")
+    source = root / "web" / "dist"
+    bundled = Path(paths.__file__).resolve().parent / paths.WEB_ASSETS_DIRNAME
+    if not source.is_dir() or not bundled.is_dir():
+        pytest.skip("web/dist 或 src/lab/web_dist 未生成")
+
+    def _files(base: Path) -> set[str]:
+        return {str(p.relative_to(base)) for p in base.rglob("*") if p.is_file()}
+
+    assert _files(bundled) == _files(source)
