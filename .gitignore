@@ -23,3 +23,6 @@ src/lab/web_dist/
 # 但 scripts/build_wheel.sh 会 rm -rf dist，那个文件跟着消失，
 # 于是构建一次就多出一个 `?? dist/` —— 补这条让「工作区干净」依旧可判断。
 dist/
+
+# W8-A4：构建期从 compose.yaml / alembic 拷进来的部署资产（不进版本库）
+src/lab/deploy/

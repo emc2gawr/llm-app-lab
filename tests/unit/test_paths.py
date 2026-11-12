@@ -62,9 +62,43 @@ def test_web_dist_in_a_checkout_uses_web_dist_under_repo(
 
 def test_env_file_in_a_checkout_is_repo_root_dot_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv(paths.ENV_FILE_ENV, raising=False)
+    monkeypatch.delenv(paths.DATA_DIR_ENV, raising=False)
     root = paths.repo_root()
     assert root is not None
     assert paths.env_file() == root / ".env"
+
+
+def test_env_file_follows_lab_data_dir(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """`LAB_DATA_DIR` 设了之后 `.env` 必须跟着走 —— 否则 `--data-dir` 是半个开关。
+
+    错的形态：`lab init --data-dir D:\\lab` 把 `uploads/` 建到 `D:\\lab`，
+    `.env` 却留在仓库根。用户以为应用整个搬过去了，实际只搬了一半；
+    删掉仓库（或换台机器只拷数据目录）之后配置就没了，而且**没有任何报错**。
+    文档 5.1 和第 835 行的验收项都点名要求这个行为。
+    """
+    monkeypatch.delenv(paths.ENV_FILE_ENV, raising=False)
+    monkeypatch.setenv(paths.DATA_DIR_ENV, str(tmp_path / "labdata"))
+    assert paths.env_file() == tmp_path / "labdata" / ".env"
+
+
+def test_env_file_does_not_depend_on_which_file_exists(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """判据必须是「环境变量设没设」，不能是「数据目录里有没有 .env」。
+
+    用后者的话，`lab init --data-dir 全新目录` 会因为那里还没有 `.env`
+    而回退到仓库根，于是 init 报「已存在，跳过」—— 新配置永远建不出来。
+    """
+    monkeypatch.delenv(paths.ENV_FILE_ENV, raising=False)
+    data = tmp_path / "labdata"
+    monkeypatch.setenv(paths.DATA_DIR_ENV, str(data))
+
+    # 数据目录不存在时也只能指向它，不能回退仓库根。
+    assert paths.env_file() == data / ".env"
+
+    data.mkdir()
+    (data / ".env").write_text("LLM_API_KEY=x\n", encoding="utf-8")
+    assert paths.env_file() == data / ".env"
 
 
 # ---------------------------------------------------------------- 2) 显式覆盖
@@ -130,7 +164,7 @@ def test_installed_layout_puts_env_file_in_data_dir(
     """安装版的 `.env` 只能放数据目录：仓库根在 site-packages 里不存在。"""
     monkeypatch.setattr(paths, "repo_root", lambda: None)
     monkeypatch.delenv(paths.ENV_FILE_ENV, raising=False)
-    # 也必须清掉 LAB_DATA_DIR：它优先级更高，留着的话 env_file() 会走数据目录，
+    # 必须清掉 LAB_DATA_DIR：它优先级更高，留着的话 env_file() 会走数据目录，
     # 这条用例就变成在测「外部有没有设这个变量」，而不是「安装版的 .env 落在哪」。
     monkeypatch.delenv(paths.DATA_DIR_ENV, raising=False)
     monkeypatch.setattr(paths, "platform_data_dir", lambda: tmp_path / "platform")
@@ -295,3 +329,44 @@ def test_bundled_assets_contain_every_file_from_web_dist() -> None:
         return {str(p.relative_to(base)) for p in base.rglob("*") if p.is_file()}
 
     assert _files(bundled) == _files(source)
+
+
+# ---------------------------------------------------------------- 7) 部署资产
+def test_deploy_dir_is_inside_the_package() -> None:
+    """部署资产随包分发，所以在 `lab/` 里面 —— 不是仓库根、不是 cwd。"""
+    got = paths.deploy_dir()
+    assert got == Path(paths.__file__).resolve().parent / paths.DEPLOY_DIRNAME
+    assert got.name == "deploy"
+
+
+def test_compose_file_in_a_checkout_uses_repo_root(monkeypatch: pytest.MonkeyPatch) -> None:
+    """开发机读仓库根那份，改完立刻生效 —— 不能被包里上次构建的快照盖住。"""
+    monkeypatch.setattr(paths, "repo_root", lambda: Path("/repo"))
+    assert paths.compose_file() == Path("/repo") / "compose.yaml"
+
+
+def test_compose_file_installed_uses_bundled_copy(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(paths, "repo_root", lambda: None)
+    assert paths.compose_file() == paths.deploy_dir() / "compose.yaml"
+
+
+def test_migrations_dir_in_a_checkout_uses_repo_alembic(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(paths, "repo_root", lambda: Path("/repo"))
+    assert paths.migrations_dir() == Path("/repo") / "alembic"
+
+
+def test_migrations_dir_installed_uses_bundled_copy(monkeypatch: pytest.MonkeyPatch) -> None:
+    """安装版的迁移脚本在 `lab/deploy/migrations/`，形状要和仓库里一致。"""
+    monkeypatch.setattr(paths, "repo_root", lambda: None)
+    assert paths.migrations_dir() == paths.deploy_dir() / "migrations"
+
+
+def test_repo_checkout_actually_has_the_deploy_assets() -> None:
+    """检出状态下这两个资产必须真实存在，否则 `lab serve` 一定跑不起来。"""
+    root = paths.repo_root()
+    if root is None:
+        pytest.skip("不是仓库检出")
+    assert paths.compose_file().is_file(), "仓库根缺少 compose.yaml"
+    migrations = paths.migrations_dir()
+    assert (migrations / "env.py").is_file(), "alembic/env.py 缺失"
+    assert (migrations / "versions").is_dir(), "alembic/versions/ 缺失"

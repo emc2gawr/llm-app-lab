@@ -1,0 +1,802 @@
+"""W8-A3：`lab.app.doctor` 的契约。
+
+`lab doctor` 是「用户唯一会照着做的东西」，所以它的每条检查都得钉住三件事：
+
+1. **判据对不对**：`.env` 里 `LLM_API_KEY=""` 必须判「空」，不能因为引号非空就放行；
+2. **话对不对**：每种失败都得指向用户真正要做的那一个动作（装 Docker ≠ 开 Docker）；
+3. **不会半路崩**：任何一条探针抛异常都必须变成一条失败结果，报告要跑完。
+
+第 3 条是 doctor 存在的意义 —— 一份断在中间的诊断等于没诊断。
+"""
+
+from __future__ import annotations
+
+import argparse
+import urllib.error
+from pathlib import Path
+
+import pytest
+
+from lab.app import doctor as dr
+
+
+def _env(tmp_path: Path, body: str) -> Path:
+    """把 `.env` 写到 fixture 指定的位置（`app_data_dir()/.env`）。
+
+    **必须走 `dr.paths.env_file()` 而不是自己拼 `tmp_path / ".env"`**：
+    第一版就是自己拼的，于是四个用例全在测「文件不存在」，
+    其中「注释掉的 key 不算」那条还因此**假绿**（它的断言本身就是 False）。
+    """
+    env = dr.paths.env_file()
+    env.parent.mkdir(parents=True, exist_ok=True)
+    env.write_text(body, encoding="utf-8")
+    return env
+
+
+@pytest.fixture
+def isolated(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    """把所有路径指到 tmp_path，并且默认「一切都不存在」。"""
+    data = tmp_path / "data"
+    monkeypatch.setattr(dr.paths, "app_data_dir", lambda: data)
+    monkeypatch.setattr(dr.paths, "env_file", lambda: data / ".env")
+    monkeypatch.setattr(dr.paths, "web_assets_dir", lambda: tmp_path / "web")
+    monkeypatch.setattr(dr.paths, "compose_file", lambda: tmp_path / "compose.yaml")
+    monkeypatch.setattr(dr.paths, "migrations_dir", lambda: tmp_path / "alembic")
+    return tmp_path
+
+
+# ---------------------------------------------------------------- CheckResult / Report
+
+
+def test_report_ok_ignores_non_blocking_failure() -> None:
+    """端口被占不阻断：`lab serve` 会自动换端口。
+
+    如果把它算成失败，纯聊天用户每次 doctor 都会看到「有问题」，
+    于是这个命令的信用就没了。
+    """
+    report = dr.Report(
+        [
+            dr.CheckResult("数据目录", True),
+            dr.CheckResult("端口", False, detail="8000 已占", blocking=False),
+        ]
+    )
+    assert report.ok is True
+    assert len(report.failed) == 1
+    assert report.blocking_failures == []
+
+
+def test_report_not_ok_when_blocking_failure() -> None:
+    report = dr.Report([dr.CheckResult("数据目录", False)])
+    assert report.ok is False
+    assert len(report.blocking_failures) == 1
+
+
+def test_safe_converts_exception_into_a_failed_result() -> None:
+    """这条是 doctor 的护栏本身：探针炸掉不能带崩整份报告。"""
+
+    def boom() -> dr.CheckResult:
+        raise PermissionError("拒绝访问")
+
+    result = dr._safe("某检查", boom)
+    assert result.passed is False
+    assert result.name == "某检查"
+    assert "PermissionError" in result.detail
+    assert "拒绝访问" in result.detail
+    # fix 要说明「这是我们自己的 bug」，而不是让用户去猜自己的环境。
+    assert "程序自身的问题" in result.fix
+
+
+def test_safe_passes_through_successful_probe() -> None:
+    assert dr._safe("x", lambda: dr.CheckResult("x", True, detail="ok")).passed is True
+
+
+# ---------------------------------------------------------------- 数据目录
+
+
+def test_data_dir_missing_points_at_init(isolated: Path) -> None:
+    result = dr._check_data_dir()
+    assert result.passed is False
+    assert "lab init" in result.fix
+
+
+def test_data_dir_present(isolated: Path) -> None:
+    dr.paths.app_data_dir().mkdir(parents=True)
+    assert dr._check_data_dir().passed is True
+
+
+# ---------------------------------------------------------------- 配置文件
+
+
+def test_env_missing(isolated: Path) -> None:
+    result = dr._check_env_file()
+    assert result.passed is False
+    assert "lab init" in result.fix
+
+
+def test_env_without_key_is_distinguished_from_empty_key(isolated: Path) -> None:
+    """「没有这一行」和「有但空着」对用户是两个动作：加一行 / 填一个值。
+
+    合并成一句「配置有问题」等于把定位工作推回给用户。
+    """
+    env = _env(isolated, "LLM_BASE_URL=https://x\n")
+    missing = dr._check_env_file()
+    env.write_text("LLM_API_KEY=\n", encoding="utf-8")
+    blank = dr._check_env_file()
+
+    assert missing.passed is False and blank.passed is False
+    assert "没有 LLM_API_KEY" in missing.detail
+    assert "是空的" in blank.detail
+
+
+def test_env_quoted_empty_key_counts_as_empty(isolated: Path) -> None:
+    """`LLM_API_KEY=""` 是 pydantic-settings 眼里的空值，doctor 必须同判。"""
+    _env(isolated, 'LLM_API_KEY=""\n')
+    result = dr._check_env_file()
+    assert result.passed is False
+    assert "是空的" in result.detail
+
+
+def test_env_reports_key_length_but_not_the_key(isolated: Path) -> None:
+    """doctor 的输出经常被贴进聊天窗口，绝不能把 key 本身打出来。"""
+    _env(isolated, "LLM_API_KEY=sk-very-secret-value\n")
+    result = dr._check_env_file()
+    assert result.passed is True
+    assert "20 字符" in result.detail
+    assert "sk-very-secret-value" not in result.detail
+
+
+def test_env_commented_key_does_not_count(isolated: Path) -> None:
+    _env(isolated, "# LLM_API_KEY=sk-x\n")
+    assert dr._check_env_file().passed is False
+
+
+# ---------------------------------------------------------------- 前端产物
+
+
+def test_web_assets_missing_explains_both_modes(isolated: Path) -> None:
+    """装 wheel 的人和从源码跑的人要做的事完全不同，一条提示里都得给。"""
+    result = dr._check_web_assets()
+    assert result.passed is False
+    assert "release 包" in result.fix
+    assert "pnpm build" in result.fix
+
+
+def test_web_assets_present(isolated: Path) -> None:
+    web = isolated / "web"
+    web.mkdir()
+    (web / "index.html").write_text("<html></html>", encoding="utf-8")
+    assert dr._check_web_assets().passed is True
+
+
+# ---------------------------------------------------------------- Docker
+
+
+def test_docker_cli_missing(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(dr.docker_mod, "docker_cli", lambda: None)
+    result = dr._check_docker_cli()
+    assert result.passed is False
+    assert "--no-db" in result.fix
+
+
+def test_docker_cli_present(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(dr.docker_mod, "docker_cli", lambda: "/usr/bin/docker")
+    assert dr._check_docker_cli().passed is True
+
+
+def test_daemon_check_skips_when_cli_absent(monkeypatch: pytest.MonkeyPatch) -> None:
+    """没装 docker 时 daemon 那条要标「跳过」而不是「失败」。
+
+    否则同一个根因报两次失败，用户会以为有两个问题要修。
+    """
+    monkeypatch.setattr(dr.docker_mod, "docker_cli", lambda: None)
+    result = dr._check_docker_daemon()
+    assert result.passed is True
+    assert "跳过" in result.detail
+
+
+def test_daemon_not_running(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(dr.docker_mod, "docker_cli", lambda: "/usr/bin/docker")
+    monkeypatch.setattr(dr.docker_mod, "daemon_running", lambda: False)
+    result = dr._check_docker_daemon()
+    assert result.passed is False
+    assert "Docker Desktop" in result.fix
+
+
+def test_daemon_running(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(dr.docker_mod, "docker_cli", lambda: "/usr/bin/docker")
+    monkeypatch.setattr(dr.docker_mod, "daemon_running", lambda: True)
+    assert dr._check_docker_daemon().passed is True
+
+
+def test_container_check_skipped_without_docker(
+    monkeypatch: pytest.MonkeyPatch, isolated: Path
+) -> None:
+    monkeypatch.setattr(dr.docker_mod, "docker_cli", lambda: None)
+    result = dr._check_postgres_container()
+    assert result.passed is True and "跳过" in result.detail
+
+
+def test_container_check_reports_missing_compose(
+    monkeypatch: pytest.MonkeyPatch, isolated: Path
+) -> None:
+    """装了 wheel 但 compose.yaml 没跟来 —— 要说「换完整包」，而不是「跑 lab serve」。"""
+    monkeypatch.setattr(dr.docker_mod, "docker_cli", lambda: "/usr/bin/docker")
+    monkeypatch.setattr(dr.docker_mod, "daemon_running", lambda: True)
+    result = dr._check_postgres_container()
+    assert result.passed is False
+    assert "release 包" in result.fix
+
+
+def test_container_check_container_absent(monkeypatch: pytest.MonkeyPatch, isolated: Path) -> None:
+    compose = isolated / "compose.yaml"
+    compose.write_text("name: llm-gateway\n", encoding="utf-8")
+    monkeypatch.setattr(dr.docker_mod, "docker_cli", lambda: "/usr/bin/docker")
+    monkeypatch.setattr(dr.docker_mod, "daemon_running", lambda: True)
+    monkeypatch.setattr(dr.docker_mod, "container_id", lambda *_a, **_k: None)
+
+    result = dr._check_postgres_container()
+    assert result.passed is False
+    assert "容器不存在" in result.detail
+    assert "lab serve" in result.fix
+
+
+def test_container_check_unreadable_status(monkeypatch: pytest.MonkeyPatch, isolated: Path) -> None:
+    compose = isolated / "compose.yaml"
+    compose.write_text("name: llm-gateway\n", encoding="utf-8")
+    monkeypatch.setattr(dr.docker_mod, "docker_cli", lambda: "/usr/bin/docker")
+    monkeypatch.setattr(dr.docker_mod, "daemon_running", lambda: True)
+    monkeypatch.setattr(dr.docker_mod, "container_id", lambda *_a, **_k: "abc")
+    monkeypatch.setattr(dr.docker_mod, "container_status", lambda *_a, **_k: None)
+
+    result = dr._check_postgres_container()
+    assert result.passed is False
+    assert "读不到状态" in result.detail
+
+
+def test_container_check_ready_reports_state(
+    monkeypatch: pytest.MonkeyPatch, isolated: Path
+) -> None:
+    compose = isolated / "compose.yaml"
+    compose.write_text("name: llm-gateway\n", encoding="utf-8")
+    monkeypatch.setattr(dr.docker_mod, "docker_cli", lambda: "/usr/bin/docker")
+    monkeypatch.setattr(dr.docker_mod, "daemon_running", lambda: True)
+    monkeypatch.setattr(dr.docker_mod, "container_id", lambda *_a, **_k: "abc")
+    monkeypatch.setattr(
+        dr.docker_mod,
+        "container_status",
+        lambda *_a, **_k: dr.docker_mod.ContainerStatus(status="running", health="healthy"),
+    )
+
+    result = dr._check_postgres_container()
+    assert result.passed is True
+    assert "running/healthy" in result.detail
+
+
+def test_container_check_not_ready_gives_logs_command(
+    monkeypatch: pytest.MonkeyPatch, isolated: Path
+) -> None:
+    compose = isolated / "compose.yaml"
+    compose.write_text("name: llm-gateway\n", encoding="utf-8")
+    monkeypatch.setattr(dr.docker_mod, "docker_cli", lambda: "/usr/bin/docker")
+    monkeypatch.setattr(dr.docker_mod, "daemon_running", lambda: True)
+    monkeypatch.setattr(dr.docker_mod, "container_id", lambda *_a, **_k: "abc")
+    monkeypatch.setattr(
+        dr.docker_mod,
+        "container_status",
+        lambda *_a, **_k: dr.docker_mod.ContainerStatus(status="running", health="starting"),
+    )
+
+    result = dr._check_postgres_container()
+    assert result.passed is False
+    assert "starting" in result.detail
+    assert "logs --tail 30" in result.fix
+
+
+# ---------------------------------------------------------------- 数据库连接 / 迁移
+
+
+def test_database_connection_skipped_without_compose(isolated: Path) -> None:
+    assert dr._check_database_connection().passed is True
+    assert "跳过" in dr._check_database_connection().detail
+
+
+def test_database_connection_reports_state_message(
+    monkeypatch: pytest.MonkeyPatch, isolated: Path
+) -> None:
+    compose = isolated / "compose.yaml"
+    compose.write_text("name: llm-gateway\n", encoding="utf-8")
+    monkeypatch.setattr(dr.docker_mod, "docker_cli", lambda: "/usr/bin/docker")
+    monkeypatch.setattr(dr.docker_mod, "container_id", lambda *_a, **_k: "abc")
+    monkeypatch.setattr(
+        dr.migrations_mod,
+        "check_state",
+        lambda *_a, **_k: dr.migrations_mod.MigrationState(
+            current=None, head=None, reachable=False, message="连不上数据库：OperationalError"
+        ),
+    )
+
+    result = dr._check_database_connection()
+    assert result.passed is False
+    assert "OperationalError" in result.detail
+    assert "DATABASE_URL" in result.fix
+
+
+def test_migrations_missing_scripts(monkeypatch: pytest.MonkeyPatch, isolated: Path) -> None:
+    monkeypatch.setattr(dr.migrations_mod, "head_revision", lambda *_a, **_k: None)
+    result = dr._check_migrations()
+    assert result.passed is False
+    assert "读不到迁移脚本" in result.detail
+
+
+def test_migrations_skip_when_db_unreachable(
+    monkeypatch: pytest.MonkeyPatch, isolated: Path
+) -> None:
+    """库都连不上时，「迁移版本」这条要说跳过 —— 否则又是一条连锁失败。"""
+    monkeypatch.setattr(dr.migrations_mod, "head_revision", lambda *_a, **_k: "w5_0003")
+    monkeypatch.setattr(
+        dr.migrations_mod,
+        "check_state",
+        lambda *_a, **_k: dr.migrations_mod.MigrationState(
+            current=None, head=None, reachable=False
+        ),
+    )
+    result = dr._check_migrations()
+    assert result.passed is True
+    assert "跳过" in result.detail
+
+
+def test_migrations_empty_database_is_reported(
+    monkeypatch: pytest.MonkeyPatch, isolated: Path
+) -> None:
+    """空库（current=None）不是「已是最新」—— 表还没建，第一个请求会 500。"""
+    monkeypatch.setattr(dr.migrations_mod, "head_revision", lambda *_a, **_k: "w5_0003")
+    monkeypatch.setattr(
+        dr.migrations_mod,
+        "check_state",
+        lambda *_a, **_k: dr.migrations_mod.MigrationState(
+            current=None, head="w5_0003", reachable=True
+        ),
+    )
+    result = dr._check_migrations()
+    assert result.passed is False
+    assert "没有任何迁移记录" in result.detail
+
+
+def test_migrations_behind_head(monkeypatch: pytest.MonkeyPatch, isolated: Path) -> None:
+    monkeypatch.setattr(dr.migrations_mod, "head_revision", lambda *_a, **_k: "w5_0003")
+    monkeypatch.setattr(
+        dr.migrations_mod,
+        "check_state",
+        lambda *_a, **_k: dr.migrations_mod.MigrationState(
+            current="w5_0002", head="w5_0003", reachable=True
+        ),
+    )
+    result = dr._check_migrations()
+    assert result.passed is False
+    assert "w5_0002" in result.detail and "w5_0003" in result.detail
+
+
+def test_migrations_up_to_date(monkeypatch: pytest.MonkeyPatch, isolated: Path) -> None:
+    monkeypatch.setattr(dr.migrations_mod, "head_revision", lambda *_a, **_k: "w5_0003")
+    monkeypatch.setattr(
+        dr.migrations_mod,
+        "check_state",
+        lambda *_a, **_k: dr.migrations_mod.MigrationState(
+            current="w5_0003", head="w5_0003", reachable=True
+        ),
+    )
+    assert dr._check_migrations().passed is True
+
+
+# ---------------------------------------------------------------- 上游
+
+
+class _FakeResponse:
+    def __init__(self, status: int = 200) -> None:
+        self.status = status
+
+    def __enter__(self) -> _FakeResponse:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        return None
+
+
+class _FakeSettings:
+    def __init__(self, key: str = "sk-test") -> None:
+        self.llm_base_url = "https://api.example.com/"
+        self.llm_api_key = _Secret(key)
+
+
+class _Secret:
+    def __init__(self, value: str) -> None:
+        self._value = value
+
+    def get_secret_value(self) -> str:
+        return self._value
+
+
+def _patch_settings(monkeypatch: pytest.MonkeyPatch, settings: object) -> None:
+    import lab.core.config as config_mod
+
+    monkeypatch.setattr(config_mod, "get_settings", lambda: settings)
+
+
+def test_upstream_ok(monkeypatch: pytest.MonkeyPatch, isolated: Path) -> None:
+    _patch_settings(monkeypatch, _FakeSettings())
+    monkeypatch.setattr(dr.urllib.request, "urlopen", lambda *_a, **_k: _FakeResponse(200))
+    result = dr._check_upstream()
+    assert result.passed is True
+    assert "HTTP 200" in result.detail
+
+
+def test_upstream_strips_trailing_slash(monkeypatch: pytest.MonkeyPatch, isolated: Path) -> None:
+    """`base_url` 末尾带 `/` 时不能拼成 `//models` —— 有的网关会 404。"""
+    seen: list[str] = []
+
+    def fake_urlopen(request: urllib.request.Request, **_kwargs: object) -> object:
+        seen.append(request.full_url)
+        return _FakeResponse(200)
+
+    _patch_settings(monkeypatch, _FakeSettings())
+    monkeypatch.setattr(dr.urllib.request, "urlopen", fake_urlopen)
+    dr._check_upstream()
+    assert seen == ["https://api.example.com/models"]
+
+
+def test_upstream_401_means_bad_key(monkeypatch: pytest.MonkeyPatch, isolated: Path) -> None:
+    """401/403 与「连不上」必须分开：一个要改 key，一个要改网络/地址。"""
+    _patch_settings(monkeypatch, _FakeSettings())
+
+    def raise_401(*_args: object, **_kwargs: object) -> None:
+        raise urllib.error.HTTPError("u", 401, "Unauthorized", {}, None)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(dr.urllib.request, "urlopen", raise_401)
+    result = dr._check_upstream()
+    assert result.passed is False
+    assert "401" in result.detail
+    assert "LLM_API_KEY" in result.fix
+
+
+def test_upstream_403_also_means_bad_key(monkeypatch: pytest.MonkeyPatch, isolated: Path) -> None:
+    _patch_settings(monkeypatch, _FakeSettings())
+
+    def raise_403(*_args: object, **_kwargs: object) -> None:
+        raise urllib.error.HTTPError("u", 403, "Forbidden", {}, None)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(dr.urllib.request, "urlopen", raise_403)
+    result = dr._check_upstream()
+    assert "LLM_API_KEY" in result.fix
+
+
+def test_upstream_other_http_error_points_at_base_url(
+    monkeypatch: pytest.MonkeyPatch, isolated: Path
+) -> None:
+    """404/500 说明地址或服务有问题，不是 key —— 提示必须不同。"""
+    _patch_settings(monkeypatch, _FakeSettings())
+
+    def raise_500(*_args: object, **_kwargs: object) -> None:
+        raise urllib.error.HTTPError("u", 500, "Server Error", {}, None)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(dr.urllib.request, "urlopen", raise_500)
+    result = dr._check_upstream()
+    assert "LLM_BASE_URL" in result.fix
+    assert "LLM_API_KEY" not in result.fix
+
+
+def test_upstream_unreachable(monkeypatch: pytest.MonkeyPatch, isolated: Path) -> None:
+    _patch_settings(monkeypatch, _FakeSettings())
+
+    def raise_url_error(*_args: object, **_kwargs: object) -> None:
+        raise urllib.error.URLError("Name or service not known")
+
+    monkeypatch.setattr(dr.urllib.request, "urlopen", raise_url_error)
+    result = dr._check_upstream()
+    assert result.passed is False
+    assert "连不上" in result.detail
+    assert "网络" in result.fix
+
+
+def test_upstream_broken_settings_becomes_a_check(
+    monkeypatch: pytest.MonkeyPatch, isolated: Path
+) -> None:
+    """配置坏掉（比如 key 没填）本身要变成一条检查结果，而不是抛出去。"""
+    import lab.core.config as config_mod
+
+    def boom() -> object:
+        raise ValueError("LLM_API_KEY 未设置")
+
+    monkeypatch.setattr(config_mod, "get_settings", boom)
+    result = dr._check_upstream()
+    assert result.passed is False
+    assert "读不到配置" in result.detail
+    assert "LLM_API_KEY" in result.fix
+
+
+# ---------------------------------------------------------------- 端口
+
+
+def test_port_check_is_non_blocking(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("lab.app.serve.port_is_free", lambda *_a: False)
+    result = dr._check_port(8000)
+    assert result.passed is False
+    assert result.blocking is False
+    assert "--port 8001" in result.fix
+
+
+def test_port_check_free(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("lab.app.serve.port_is_free", lambda *_a: True)
+    assert dr._check_port(8000).passed is True
+
+
+# ---------------------------------------------------------------- _collect / run_doctor
+
+
+def test_collect_runs_all_checks_in_order(monkeypatch: pytest.MonkeyPatch, isolated: Path) -> None:
+    """**必须跑完十条**：用户想知道「一共有几个问题」，
+    而不是修一个、再跑一次、发现还有第二个。"""
+    names: list[str] = [
+        "_check_data_dir",
+        "_check_env_file",
+        "_check_web_assets",
+        "_check_docker_cli",
+        "_check_docker_daemon",
+        "_check_postgres_container",
+        "_check_database_connection",
+        "_check_migrations",
+        "_check_upstream",
+    ]
+    for name in names:
+        monkeypatch.setattr(dr, name, lambda _n=name: dr.CheckResult(_n, True))
+    monkeypatch.setattr(dr, "_check_port", lambda p: dr.CheckResult("端口", True))
+
+    report = dr._collect(8000)
+    assert len(report.results) == 10
+
+
+def test_collect_survives_a_probe_that_raises(
+    monkeypatch: pytest.MonkeyPatch, isolated: Path
+) -> None:
+    """一条探针炸掉时，后面的检查仍然要跑 —— 否则报告的价值（完整）就没了。"""
+
+    def boom() -> dr.CheckResult:
+        raise RuntimeError("探针炸了")
+
+    monkeypatch.setattr(dr, "_check_data_dir", boom)
+    for name in ("_check_env_file", "_check_web_assets", "_check_docker_cli"):
+        monkeypatch.setattr(dr, name, lambda: dr.CheckResult("ok", True))
+
+    report = dr._collect(8000)
+    assert len(report.results) == 10
+    assert any("探针炸了" in r.detail for r in report.results)
+
+
+def test_run_doctor_returns_zero_when_all_pass(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(
+        dr, "_collect", lambda _p: dr.Report([dr.CheckResult("数据目录", True, detail="/x")])
+    )
+    code = dr.run_doctor(_ns(port=8000))
+    assert code == 0
+    captured = capsys.readouterr().out
+    assert "环境诊断" in captured
+    assert "全部通过" in captured
+
+
+def test_run_doctor_returns_one_on_blocking_failure(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(
+        dr,
+        "_collect",
+        lambda _p: dr.Report(
+            [
+                dr.CheckResult("数据目录", False, detail="不存在", fix="lab init"),
+                dr.CheckResult("端口", False, blocking=False),
+            ]
+        ),
+    )
+    code = dr.run_doctor(_ns(port=8000))
+    assert code == 1
+    captured = capsys.readouterr().out
+    # 阻断项用 ✗，非阻断用 !，两者不能混。
+    assert dr.out.MARK_FAIL in captured
+    assert dr.out.MARK_WARN in captured
+    assert "1 项需要处理" in captured
+
+
+def test_run_doctor_ok_with_only_warnings(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(
+        dr,
+        "_collect",
+        lambda _p: dr.Report(
+            [dr.CheckResult("数据目录", True), dr.CheckResult("端口", False, blocking=False)]
+        ),
+    )
+    code = dr.run_doctor(_ns(port=8000))
+    assert code == 0
+    assert "核心功能可用" in capsys.readouterr().out
+
+
+def test_print_report_shows_fix_lines_indented(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """修法要缩进显示（从属于上面那条失败），否则用户会以为是另一条检查。"""
+    report = dr.Report([dr.CheckResult("数据目录", False, detail="不存在", fix="第一行\n第二行")])
+    dr._print_report(report)
+    out = capsys.readouterr().out
+    assert "第一行" in out and "第二行" in out
+    assert "      第二行" in out
+
+
+def _ns(*, port: int) -> argparse.Namespace:
+    return argparse.Namespace(port=port)
+
+
+def test_read_env_value_returns_none_on_oserror(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """`.env` 存在但读不了（权限、被占用）时返回 None 而不是抛。
+
+    `lab doctor` 要把问题**报出来**，一个读不了的文件不能让它整份报告崩掉。
+    """
+    env = tmp_path / ".env"
+    env.write_text("LLM_API_KEY=x\n", encoding="utf-8")
+
+    def deny(self: Path, **_kwargs: object) -> str:
+        raise PermissionError("拒绝访问")
+
+    monkeypatch.setattr(Path, "read_text", deny)
+    assert dr._read_env_value(env, "LLM_API_KEY") is None
+
+
+def test_database_connection_is_skipped_without_a_container(
+    monkeypatch: pytest.MonkeyPatch, isolated: Path
+) -> None:
+    """容器还没创建时不能报「连不上」—— 那是 `lab serve` 的正常起点。
+
+    报成失败会让用户以为数据库坏了，实际只是还没启动过。
+    """
+    (isolated / "compose.yaml").write_text("name: llm-gateway\n", encoding="utf-8")
+    monkeypatch.setattr(dr.docker_mod, "docker_cli", lambda: "/usr/bin/docker")
+    monkeypatch.setattr(dr.docker_mod, "container_id", lambda *_a, **_k: None)
+
+    result = dr._check_database_connection()
+
+    assert result.passed is True
+    assert "跳过" in result.detail
+
+
+def test_database_connection_ok_when_state_reachable(
+    monkeypatch: pytest.MonkeyPatch, isolated: Path
+) -> None:
+    (isolated / "compose.yaml").write_text("name: llm-gateway\n", encoding="utf-8")
+    monkeypatch.setattr(dr.docker_mod, "docker_cli", lambda: "/usr/bin/docker")
+    monkeypatch.setattr(dr.docker_mod, "container_id", lambda *_a, **_k: "abc")
+    monkeypatch.setattr(
+        dr.migrations_mod,
+        "check_state",
+        lambda *_a, **_k: dr.migrations_mod.MigrationState(
+            current="w5_0003", head="w5_0003", reachable=True
+        ),
+    )
+
+    result = dr._check_database_connection()
+
+    assert result.passed is True
+    assert "SELECT 1" in result.detail
+
+
+def test_print_report_shows_fix_for_non_blocking_warning(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """非阻断项（端口被占）也要给出修法 —— 只标个 `!` 用户不知道该干什么。"""
+    report = dr.Report(
+        [
+            dr.CheckResult("数据目录", True),
+            dr.CheckResult(
+                "端口 8000",
+                False,
+                detail="被占用",
+                fix="换端口：lab serve --port 18000",
+                blocking=False,
+            ),
+        ]
+    )
+    dr._print_report(report)
+    captured = capsys.readouterr().out
+    assert "换端口" in captured
+
+
+def test_database_connection_is_skipped_when_docker_is_down(
+    monkeypatch: pytest.MonkeyPatch, isolated: Path
+) -> None:
+    """Docker 不可用时「数据库连接」要跳过，不能报成第二处故障。
+
+    错的形态（实测抓到）：`daemon_running()` 为 False 时 `container_id()`
+    抛 `DockerError`，被 `_safe` 兜成
+    「检查时出错：DockerError: 读取 postgres 容器状态失败…这是程序自身的问题」，
+    并作为**阻断项**计入结论 —— 于是 `lab doctor` 说「2 项需要处理」，
+    而根因只有一个（Docker 没开）。用户会去查那个根本不存在的程序 bug。
+    """
+    (isolated / "compose.yaml").write_text("name: llm-gateway\n", encoding="utf-8")
+    monkeypatch.setattr(dr.docker_mod, "docker_cli", lambda: "/usr/bin/docker")
+    monkeypatch.setattr(dr.docker_mod, "daemon_running", lambda **_k: False)
+
+    def forbid(*_a: object, **_k: object) -> None:
+        raise AssertionError("Docker 不可用时不该再去问容器")
+
+    monkeypatch.setattr(dr.docker_mod, "container_id", forbid)
+
+    result = dr._check_database_connection()
+
+    assert result.passed is True
+    assert "跳过" in result.detail
+    assert "Docker" in result.detail
+
+
+def test_collect_names_checks_with_human_readable_labels(
+    monkeypatch: pytest.MonkeyPatch, isolated: Path
+) -> None:
+    """探针抛异常时报出来的名字必须是人话，不能是内部函数名。
+
+    错的形态：`_safe(getattr(check, "__name__", ...), check)` 拿到的名字是
+    `_check_database_connection`，用户看到
+    「✗ _check_database_connection：…」—— 既看不懂也没法搜。
+    """
+    (isolated / "compose.yaml").write_text("name: llm-gateway\n", encoding="utf-8")
+    monkeypatch.setattr(dr, "_check_upstream", lambda: (_ for _ in ()).throw(RuntimeError("boom")))
+
+    report = dr._collect(port=8000)
+
+    broken = [r for r in report.results if not r.passed and "boom" in r.detail]
+    assert len(broken) == 1
+    assert broken[0].name == "LLM 上游"
+    assert broken[0].name.startswith("_") is False
+
+
+def test_upstream_is_skipped_when_the_key_is_blank(
+    monkeypatch: pytest.MonkeyPatch, isolated: Path
+) -> None:
+    """key 还没填时不要打网络 —— 一定是 401，前一项已经说清楚了。
+
+    错的形态（实测抓到）：`.env` 里 `LLM_API_KEY=` 空着时，报告先给
+    「✗ 配置文件：LLM_API_KEY 是空的」，紧接着又给
+    「✗ LLM 上游：返回 401」，结论写「2 项需要处理」。而根因只有一个。
+    用户会去查那个已经修好的第一项为什么没生效。
+    """
+    (isolated / ".env").write_text("LLM_API_KEY=\n", encoding="utf-8")
+    monkeypatch.delenv("LLM_API_KEY", raising=False)
+
+    def forbid(*_a: object, **_k: object) -> None:
+        raise AssertionError("key 没填时不该打网络")
+
+    monkeypatch.setattr(dr.urllib.request, "urlopen", forbid)
+
+    result = dr._check_upstream()
+
+    assert result.passed is True
+    assert "跳过" in result.detail
+    assert "LLM_API_KEY" in result.detail
+
+
+def test_upstream_still_checks_when_the_key_comes_from_the_shell(
+    monkeypatch: pytest.MonkeyPatch, isolated: Path
+) -> None:
+    """key 从真实环境变量给的时候不能跳过 —— 那是最常见的用法。
+
+    只看 `.env` 的话，`LLM_API_KEY=sk-... lab doctor` 会被误判成「还没填」，
+    于是上游检查静默消失，key 错了也发现不了。
+    """
+    (isolated / ".env").write_text("LLM_API_KEY=\n", encoding="utf-8")
+    monkeypatch.setenv("LLM_API_KEY", "sk-from-shell")
+    _patch_settings(monkeypatch, _FakeSettings())
+    monkeypatch.setattr(dr.urllib.request, "urlopen", lambda *_a, **_k: _FakeResponse(200))
+
+    result = dr._check_upstream()
+
+    assert result.passed is True
+    assert "跳过" not in result.detail

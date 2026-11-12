@@ -50,6 +50,14 @@ ENV_FILE_ENV = "LAB_ENV_FILE"
 #: 打进 wheel 的前端产物目录名（A2 把 `web/dist` 拷到这里再打包）。
 WEB_ASSETS_DIRNAME = "web_dist"
 
+#: W8-A4：随包分发的部署资产目录名（`compose.yaml` + `migrations/`）。
+#: `scripts/build_wheel.sh` 在打包前把仓库根的 `compose.yaml` 和 `alembic/`
+#: 拷进来，规则和 `web_dist` 完全一样：**构建期拷贝，不进版本库**。
+#: 不用「移到 src 下」是因为那样会牵动 check.sh 的 lint 路径、mypy 的 files、
+#: 以及覆盖率统计口径 —— 三处都是为了让「仓库里只有一份迁移脚本」这件事
+#: 只用一个拷贝步骤换掉，不划算。
+DEPLOY_DIRNAME = "deploy"
+
 #: `src/lab/paths.py` -> parents[0]=lab, [1]=src, [2]=仓库根。
 _REPO_ROOT_CANDIDATE = Path(__file__).resolve().parents[2]
 
@@ -125,10 +133,22 @@ def web_assets_dir() -> Path:
 
 
 def env_file() -> Path:
-    """`.env` 的路径：`LAB_ENV_FILE` -> 检出用仓库根 -> 安装版用数据目录里那份。
+    """`.env` 的路径：`LAB_ENV_FILE` -> 数据目录 -> 仓库根。
 
-    安装版把 `.env` 放在数据目录里，是因为那是唯一一个「用户可写、且我们已知」
-    的位置；wheel 装进 site-packages 之后仓库根根本不存在。
+    规则是「**配置跟着数据走**」：一旦用 `LAB_DATA_DIR` 指定了数据目录，
+    `.env` 就放在那个目录里。否则 `lab init --data-dir D:\\lab` 会把
+    `uploads/` 建到 `D:\\lab`，却把 `.env` 留在仓库根 —— 用户以为整个应用
+    搬过去了，实际只搬了一半，删掉仓库后配置就没了。
+
+    没设 `LAB_DATA_DIR` 时：
+      - 开发检出用仓库根的 `.env`（开发机上那份 `.env` 已经在那里了，
+        强行要求 `lab init` 才能跑会打乱现有工作流）；
+      - 安装版用数据目录里的那份（wheel 装进 site-packages 之后仓库根不存在，
+        数据目录是唯一一个「用户可写、且我们已知」的位置）。
+
+    判据是**环境变量有没有设**，不是「数据目录里的 `.env` 在不在」：
+    用后者的话，`lab init --data-dir 新目录` 会因为那里还没有 `.env`
+    而回退到仓库根，于是 init 报「已存在，跳过」，永远建不出新配置。
 
     注意本函数在 `config.py` 里是**导入期**求值的（`env_file=env_file()`），
     所以之后再改 `LAB_DATA_DIR` 或 `LAB_ENV_FILE` 不会改变已加载的 Settings。
@@ -138,7 +158,49 @@ def env_file() -> Path:
     explicit = os.environ.get(ENV_FILE_ENV, "").strip()
     if explicit:
         return Path(explicit).expanduser()
+    # 显式指定了数据目录 -> `.env` 跟着搬过去，和 providers.json / uploads/
+    # 待在同一个目录里。没有这一条，`--data-dir` 就是半个开关。
+    if os.environ.get(DATA_DIR_ENV, "").strip():
+        return app_data_dir() / ".env"
     root = repo_root()
     if root is not None:
         return root / ".env"
     return app_data_dir() / ".env"
+
+
+# ---------------------------------------------------------------- W8-A4：部署资产
+# `compose.yaml` 与 `alembic/`（迁移脚本）都必须在装成 wheel 之后还能找到：
+# 前者是 `lab serve` 拉起数据库的唯一途径，后者是 `lab serve` / `lab doctor`
+# 判断「schema 是不是最新的」的唯一真相来源。缺任何一个，装完都跑不起来。
+#
+# 和 `web_assets_dir()` 一样**检出优先**，理由也一样：开发机改完 `compose.yaml`
+# 或新增迁移，如果被 `src/lab/deploy/` 里上次构建的快照盖住，就是
+# 「改了没生效」——这类 bug 会被误认为代码写错了，实际是读到旧文件。
+def deploy_dir() -> Path:
+    """安装版随包分发的部署资产目录（`lab/deploy/`）。"""
+    return Path(__file__).resolve().parent / DEPLOY_DIRNAME
+
+
+def compose_file() -> Path:
+    """`compose.yaml` 的路径：检出用仓库根，安装版用随包的那份。
+
+    **compose 文件里的 `name: llm-gateway` 不能改**：数据卷 `pgdata` 的全名是
+    `<project>_pgdata`，改项目名等于换一个新卷 —— 用户已有文档全部「消失」
+    （其实还在旧卷里，但界面和数据接口都看不到）。这是数据丢失级的坑。
+    """
+    root = repo_root()
+    if root is not None:
+        return root / "compose.yaml"
+    return deploy_dir() / "compose.yaml"
+
+
+def migrations_dir() -> Path:
+    """alembic 迁移脚本目录：检出用仓库 `alembic/`，安装版用随包的那份。
+
+    目录形状必须和仓库里一致（`env.py` / `script.py.mako` / `versions/`），
+    因为 alembic 的 `script_location` 认的就是这个结构。
+    """
+    root = repo_root()
+    if root is not None:
+        return root / "alembic"
+    return deploy_dir() / "migrations"

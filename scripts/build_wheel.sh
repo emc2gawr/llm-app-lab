@@ -14,6 +14,13 @@
 #   1. 拷 `web/dist` -> `src/lab/web_dist/`（本脚本做）
 #   2. `paths.web_assets_dir()` 在安装版下指 `lab/web_dist`（paths.py 做，已实现）
 #
+# 同一类问题还有第二份资产：`compose.yaml` 和 `alembic/`（迁移脚本）。
+# 装成 wheel 之后仓库根不存在，`lab serve` 找不到 compose.yaml 就没法拉数据库，
+# `lab doctor` 读不到迁移脚本就没法判断 schema 新旧 —— 而且都是**静默缺席**：
+# 前者会退化成「跳过数据库」，后者报「读不到迁移脚本」，用户以为是自己没配对。
+# 所以打包前把它们拷进 `src/lab/deploy/`，由 `paths.compose_file()` /
+# `paths.migrations_dir()` 在安装版下指过去。
+#
 # 用法：
 #   scripts/build_wheel.sh                # 重建前端 + 拷产物 + 打包（推荐）
 #   scripts/build_wheel.sh --skip-web     # 复用现有 web/dist（CI 里已单独构建过时用）
@@ -49,7 +56,7 @@ done
 WEB_ASSETS_DIR="$(uv run --quiet python -c 'import lab.paths; print(lab.paths.WEB_ASSETS_DIRNAME)')"
 DEST="src/lab/${WEB_ASSETS_DIR}"
 
-echo "########## 1/4 构建前端 ##########"
+echo "########## 1/5 构建前端 ##########"
 if [ "$SKIP_WEB" = "1" ]; then
   echo "已指定 --skip-web，复用现有 web/dist"
   if [ ! -f web/dist/index.html ]; then
@@ -81,7 +88,7 @@ if ! grep -q '="/app/' web/dist/index.html; then
 fi
 
 echo
-echo "########## 2/4 拷贝产物到 ${DEST}/ ##########"
+echo "########## 2/5 拷贝前端产物到 ${DEST}/ ##########"
 # 先删再拷：只覆盖不删的话，vite 换 hash 文件名后会留下上一版的孤儿文件，
 # 打进包里就是 20 个文件、其中一半永远不会被引用。
 rm -rf "$DEST"
@@ -97,16 +104,36 @@ if [ "$src_count" != "$dst_count" ]; then
 fi
 
 echo
-echo "########## 3/4 uv build ##########"
+echo "########## 3/5 拷贝部署资产到 src/lab/deploy/ ##########"
+# 目录名同样从 `lab.paths` 取，不写死 —— 脚本和 paths.py 漂移的代价是
+# 「打出来的包能装、但 lab serve 说找不到 compose.yaml」。
+DEPLOY_DIR="$(uv run --quiet python -c 'import lab.paths; print(lab.paths.DEPLOY_DIRNAME)')"
+DEPLOY_DEST="src/lab/${DEPLOY_DIR}"
+
+# 先删再拷：只覆盖会留下上一版的孤儿文件（比如改过名的迁移脚本），
+# 打进包里就是 alembic 读到一个已经不存在的 revision。
+rm -rf "$DEPLOY_DEST"
+mkdir -p "$DEPLOY_DEST"
+
+cp compose.yaml "$DEPLOY_DEST/compose.yaml"
+# `alembic/` -> `deploy/migrations/`。名字要和 `paths.migrations_dir()` 一致：
+# 那边安装版返回 `deploy_dir() / "migrations"`。
+cp -R alembic "$DEPLOY_DEST/migrations"
+
+echo "compose.yaml -> ${DEPLOY_DEST}/compose.yaml"
+echo "alembic/     -> ${DEPLOY_DEST}/migrations/（$(find "$DEPLOY_DEST/migrations" -name '*.py' | wc -l) 个 .py）"
+
+echo
+echo "########## 4/5 uv build ##########"
 rm -rf dist
 uv build
 
 echo
-echo "########## 4/4 校验 wheel 内容 ##########"
+echo "########## 5/5 校验 wheel 内容 ##########"
 # 这里刻意不用 `unzip -l`：WSL 默认不装 unzip，命令会失败，
 # 而 `grep -c` 在空输入上返回 0 —— 于是「检查失败」被读成「包里没有 web_dist」。
 # 用 python 的 zipfile 才没有这个歧义。
-uv run --quiet python - "$WEB_ASSETS_DIR" <<'PY'
+uv run --quiet python - "$WEB_ASSETS_DIR" "$DEPLOY_DIR" <<'PY'
 import glob
 import sys
 import tarfile
@@ -114,6 +141,7 @@ import zipfile
 from pathlib import Path
 
 assets_dirname = sys.argv[1]
+deploy_dirname = sys.argv[2]
 src = Path("web") / "dist"
 expected = {str(p.relative_to(src)) for p in src.rglob("*") if p.is_file()}
 
@@ -144,6 +172,39 @@ for wheel in wheels:
     if not missing and not extra:
         print("  前端产物集合与 web/dist 完全一致")
 
+    # ---- 部署资产：缺了不会让安装失败，只会让 `lab serve` 退化成纯聊天 ----
+    # 这类缺失最难发现（服务起得来、页面打得开、只是「知识库/检索/问答不可用」），
+    # 所以在构建期就断言，而不是等装完手工试。
+    with zipfile.ZipFile(wheel) as zf:
+        names = set(zf.namelist())
+    deploy_prefix = f"lab/{deploy_dirname}/"
+    require = {
+        f"{deploy_prefix}compose.yaml": "lab serve 拉数据库要用",
+        f"{deploy_prefix}migrations/env.py": "alembic 迁移入口",
+        f"{deploy_prefix}migrations/script.py.mako": "alembic 模板（新迁移要用）",
+    }
+    for name, why in require.items():
+        if name in names:
+            print(f"  ✓ {name}（{why}）")
+        else:
+            print(f"  ERROR 包里缺 {name} —— {why}")
+            ok = False
+
+    # 迁移脚本数量要和仓库 alembic/versions/ 对上：少一个意味着装完的版本
+    # 会把库升级到一个和这个 wheel 不匹配的 revision。
+    local_versions = {p.name for p in Path("alembic/versions").glob("*.py") if p.name != "__init__.py"}
+    packed_versions = {
+        n.rsplit("/", 1)[-1]
+        for n in names
+        if n.startswith(f"{deploy_prefix}migrations/versions/") and n.endswith(".py")
+    }
+    if local_versions == packed_versions:
+        print(f"  迁移脚本 {len(local_versions)} 个，与仓库 alembic/versions/ 一致")
+    else:
+        print(f"  ERROR 迁移脚本不一致：缺 {sorted(local_versions - packed_versions)}，"
+              f"多 {sorted(packed_versions - local_versions)}")
+        ok = False
+
 for sdist in sorted(glob.glob("dist/*.tar.gz")):
     with tarfile.open(sdist) as tf:
         # 成员信息必须在 with 块内取完：TarFile 关掉之后 getmember() 会抛
@@ -154,9 +215,21 @@ for sdist in sorted(glob.glob("dist/*.tar.gz")):
         print(f"  ERROR sdist 里的前端文件数与 web/dist 不一致（{len(inner)} != {len(expected)}）")
         ok = False
 
+    with tarfile.open(sdist) as tf:
+        inner_deploy = [
+            m.name
+            for m in tf.getmembers()
+            if m.isfile() and f"/{deploy_dirname}/" in m.name and "src/lab/" in m.name
+        ]
+    if not any(n.endswith("/compose.yaml") for n in inner_deploy):
+        print("  ERROR sdist 里没有 deploy/compose.yaml")
+        ok = False
+    else:
+        print(f"{sdist}  部署资产 {len(inner_deploy)} 个（含 compose.yaml）")
+
 if not ok:
     sys.exit(1)
-print("\n校验通过：wheel 与 sdist 都带上了前端产物。")
+print("\n校验通过：wheel 与 sdist 都带上了前端产物与部署资产。")
 PY
 
 echo
