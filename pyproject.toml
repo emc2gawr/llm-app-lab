@@ -12,6 +12,7 @@ dependencies = [
     "fastapi>=0.162.0",
     "httpx>=0.28.1",
     "json-repair>=0.64.2",
+    "mcp>=1.30.0,<2",
     "pgvector>=0.3",
     "psycopg[binary]>=3.2",
     "pydantic-settings>=2.16.2",
