@@ -51,14 +51,16 @@ import time
 from collections.abc import AsyncIterator
 from typing import TYPE_CHECKING, Any
 
-from fastapi import Depends, FastAPI, Request
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from sqlalchemy import select
 
 from lab import workspace
+from lab.agent.approval import ApprovalBroker
 from lab.agent.loop import (
     AgentEvent,
     AgentFinished,
+    ApprovalRequested,
     StepStarted,
     TextDelta,
     ToolCallRequested,
@@ -72,7 +74,7 @@ from lab.api.deps import ClientDep, UsageLedgerDep
 from lab.api.errors import error_body
 from lab.api.middleware import new_request_id
 from lab.api.rag_deps import EmbedderDep, HybridSearcherDep, RerankerDep, SessionDep
-from lab.api.schemas import ChatCompletionRequest, UsageOut
+from lab.api.schemas import ApprovalDecisionRequest, ChatCompletionRequest, UsageOut
 from lab.api.sse import (
     PING_FRAME,
     chunk_payload,
@@ -356,11 +358,18 @@ def _tool_result_frame(
     error: str | None,
     duration_ms: float,
     blocked: bool,
+    approval: str | None = None,
 ) -> dict[str, Any]:
     """`tool_result`：这一次工具执行的结局。
 
     `blocked=True` 单独标出来：被重复拦截**不是**工具执行失败，而是护栏生效。
     前端该渲染成"已拦截"的中性提示，而不是红色的失败。
+
+    `approval` 同理，而且更重要：**"用户拒绝了"和"执行失败了"在 UI 上必须
+    是两件不同的事**。前者要显示成用户自己的决定（不该是红色报错），后者才是
+    问题。不带这个字段的话前端只能靠 `error` 文本猜，换个措辞就失效。
+
+    取值 `None` 表示这个工具不需要审批；否则是四种结局之一。
     """
     return {
         "type": "tool_result",
@@ -375,6 +384,7 @@ def _tool_result_frame(
         "content": content,
         "error": error,
         "duration_ms": round(duration_ms, 2),
+        "approval": approval,
     }
 
 
@@ -398,6 +408,41 @@ def _finished_frame(
     }
 
 
+def _approval_frame(
+    *,
+    request_id: str,
+    created: int,
+    model: str,
+    step: int,
+    call_id: str,
+    approval_id: str,
+    name: str,
+    preview: str,
+) -> dict[str, Any]:
+    """`approval_request`：这个写操作要用户点头。
+
+    帧里**只带 `tool_call_id`，不带一份可以用来执行的参数副本**（照 DSH
+    `refs/approval.md:53`）。前端渲染审批卡时从已经收到的那个 `tool_call`
+    帧里取参数 —— 两处各存一份就有漂移风险，而漂移的后果是「用户批准的是 A，
+    执行的是 B」，这种 bug 没有任何症状，直到文件被写坏。
+
+    字段名用 `tool_call_id` 而不是 `call_id`：和已在用的 `tool_call` /
+    `tool_result` 帧保持一致，前端不必记两套名字。
+    """
+    return {
+        "type": "approval_request",
+        "id": request_id,
+        "created": created,
+        "model": model,
+        "step": step,
+        "tool_call_id": call_id,
+        "approval_id": approval_id,
+        "tool_name": name,
+        #: 只给人看的参数摘要，**不是执行依据**。
+        "preview": preview,
+    }
+
+
 async def _agent_sse(
     *,
     events: AsyncIterator[AgentEvent],
@@ -406,6 +451,7 @@ async def _agent_sse(
     created: int,
     model: str,
     ledger: UsageLedger | None,
+    approvals: ApprovalBroker | None = None,
     interval: float = HEARTBEAT_INTERVAL_S,
 ) -> AsyncIterator[str]:
     """把 `run_agent` 的事件流翻译成 SSE 帧。
@@ -424,6 +470,9 @@ async def _agent_sse(
     completion_total = 0
     usage_model = model
     finished_event: AgentFinished | None = None
+    #: 本请求发出过的审批 id。收尾时要逐个撤回 —— **不能用 `cancel_all()`**，
+    #: 那会把另一个并发请求正在等的审批一起拒掉，用户点「允许」也白点。
+    emitted_approvals: list[str] = []
 
     try:
         async for item in _with_heartbeat(events, interval=interval):
@@ -440,7 +489,21 @@ async def _agent_sse(
                 yield PING_FRAME
                 continue
 
-            if isinstance(item, StepStarted):
+            if isinstance(item, ApprovalRequested):
+                emitted_approvals.append(item.request_id)
+                yield sse_data(
+                    _approval_frame(
+                        request_id=request_id,
+                        created=created,
+                        model=model,
+                        step=item.step,
+                        call_id=item.call_id,
+                        approval_id=item.request_id,
+                        name=item.name,
+                        preview=item.preview,
+                    )
+                )
+            elif isinstance(item, StepStarted):
                 yield sse_data(
                     _step_frame(request_id=request_id, created=created, model=model, step=item.step)
                 )
@@ -476,6 +539,7 @@ async def _agent_sse(
                         error=item.error,
                         duration_ms=item.duration_ms,
                         blocked=item.blocked,
+                        approval=item.approval,
                     )
                 )
             elif isinstance(item, UsageReported):
@@ -530,6 +594,19 @@ async def _agent_sse(
         )
         yield "data: [DONE]\n\n"
         return
+    finally:
+        # 本请求发出的审批单，到这儿还没答复的一律撤回（结局 `cancelled`）。
+        # 覆盖三种收尾：正常跑完、异常、以及生成器被 `aclose()`（前端断开时
+        # Starlette 会关掉它 —— 而 `run_agent` 里那个 `await future` 会因为
+        # 整个 task 被取消而抛 `CancelledError`，那条路径自己在
+        # `_wait_for_approval` 的 except 里撤过一张，这里是兜底）。
+        #
+        # 这里**不 yield**：异步生成器在 finally 里 yield 会抛
+        # `RuntimeError: async generator ignored GeneratorExit`。上面那段
+        # docstring 早就记了这条，别在这里破例。
+        if approvals is not None:
+            for approval_id in emitted_approvals:
+                approvals.cancel(approval_id)
 
     # 收尾：先发 usage 帧再发 [DONE] —— 顺序反了客户端会提前收尾不读了。
     # 只在整轮跑完（而不是客户端断开）时发：断开时对端已经不读了。
@@ -560,6 +637,50 @@ def register_agent_routes(app: FastAPI) -> None:
     `rag_routes` / `chat_routes` / `provider_routes` 一致：`main.py` 已 735 行，
     再往里塞就没人愿意读了。
     """
+
+    @app.post(
+        "/v1/agent/approvals/{approval_id}",
+        tags=["agent"],
+        summary="答复一个写操作的审批请求",
+        dependencies=[Depends(require_token)],
+    )
+    async def agent_approval(
+        approval_id: str,
+        payload: ApprovalDecisionRequest,
+        request: Request,
+    ) -> dict[str, Any]:
+        """把用户的「允许一次 / 拒绝」送回那个正在等的协程。
+
+        ## 为什么答复是独立的一个请求
+
+        SSE 是单向的（服务端 → 客户端）。要是把答复塞进同一条流，要么得开
+        双向流（浏览器 `EventSource` 不支持），要么得轮询。独立 POST 是最
+        简单且可重放的方式，也顺带拿到一个天然的好处：**答复可以来自任何
+        标签页**，用户开两个窗口不会互相锁死。
+
+        ## 为什么重复答复不报错
+
+        用户双击「允许一次」是常见操作。第二次落到这里时那个 future 已经
+        被 pop 掉了，`resolve()` 返回 `False`。这时返回 **200 + `applied:
+        false`** 而不是 404：对用户来说"我点了，它生效了"就是全部事实，
+        报错只会让他以为自己点错了、再点一次。
+
+        ## 为什么只接受两种 decision
+
+        `cancelled` / `unavailable` 是**服务端**产生的结局（超时、断开、
+        内部异常）。让客户端能指定它们，就等于让客户端把"服务端内心异常"
+        伪装成"用户的选择"，审计记录会说谎。非法值直接 422。
+        """
+        broker: ApprovalBroker | None = getattr(request.app.state, "approval_broker", None)
+        if broker is None:
+            #: 没有 lifespan 的裸 app（若干老测试这么造）：说明这条路由在
+            #: 当前进程里根本没有登记处，任何答复都不可能对上号。
+            raise HTTPException(
+                status_code=503,
+                detail="审批登记处没有初始化（应用没有走正常的启动流程）。",
+            )
+        applied = broker.resolve(approval_id, payload.decision)
+        return {"applied": applied, "approval_id": approval_id}
 
     @app.post(
         "/v1/agent/chat",
@@ -641,6 +762,12 @@ async def _build_response(
     # 配过但目录现在不在（改名/拔了移动硬盘）时仍然把 root 传下去：
     # 工具会注册，每次调用返回「请到设置页重新选择」。让工具凭空消失的话，
     # 用户看到的症状和「从来没配过」一模一样，无从排查。
+    #: 审批登记处（W8-B3）。`getattr` 兜底是为了让不带 lifespan 的
+    #: `TestClient(create_app())` 旧用法还能跑（没 broker 就不做审批）。
+    approvals = getattr(request.app.state, "approval_broker", None)
+    if approvals is None:
+        approvals = ApprovalBroker()
+
     file_root = workspace.configured_root()
     registry: ToolRegistry = build_default_registry(
         usage_ledger=ledger,
@@ -664,6 +791,7 @@ async def _build_response(
         model=payload.model,
         temperature=payload.temperature,
         max_tokens=payload.max_tokens,
+        approvals=approvals,
     )
     return StreamingResponse(
         _agent_sse(
@@ -673,6 +801,7 @@ async def _build_response(
             created=created,
             model=display,
             ledger=ledger,
+            approvals=approvals,
         ),
         media_type="text/event-stream",
         headers={

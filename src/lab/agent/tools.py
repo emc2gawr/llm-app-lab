@@ -96,6 +96,13 @@ class ToolSpec:
     kind: ToolKind
     handler: ToolHandler
     timeout_s: float | None = None
+    #: 执行前是否要问用户。三个写工具都是 True。
+    #:
+    #: 为什么挂在 spec 上而不是由 kind 推断：`kind` 表达的是「这个工具会不会改变
+    #: 外部状态」，审批表达的是「这个具体动作要不要人点头」。两者今天恰好对齐，
+    #: 但把政策写进字段而不是推断，才有办法在没有 UI 的场景（headless / 测试）
+    #: 单独关掉某几个工具的问询而保留它们的 kind 语义。
+    needs_approval: bool = False
 
     def to_openai_tool(self) -> dict[str, Any]:
         """转成 OpenAI `tools` 数组里的一项。"""
@@ -245,6 +252,7 @@ class ToolRegistry:
         description: str,
         kind: ToolKind = "read",
         timeout_s: float | None = None,
+        needs_approval: bool = False,
     ) -> Callable[[ToolHandler], ToolHandler]:
         """装饰器形式注册：从函数签名自动生成 schema。"""
 
@@ -257,6 +265,7 @@ class ToolRegistry:
                     kind=kind,
                     handler=handler,
                     timeout_s=timeout_s,
+                    needs_approval=needs_approval,
                 )
             )
             return handler
@@ -283,6 +292,17 @@ class ToolRegistry:
         if spec is None or spec.timeout_s is None:
             return default
         return spec.timeout_s
+
+    def needs_approval(self, name: str) -> bool:
+        """这个工具执行前要不要问用户。
+
+        和 `timeout_for()` 同一套理由：**未知工具名返回 False 而不是抛异常**。
+        模型瞎编工具名是正常输入，那条路径必须走到 `invoke()` 里
+        「没有名为 X 的工具」的分支，不能在这里炸掉整个请求。
+        未知工具不需要审批 —— 它根本不会被执行。
+        """
+        spec = self._specs.get(name)
+        return spec is not None and spec.needs_approval
 
     def names(self) -> list[str]:
         """已注册的工具名，按注册顺序（让 prompt 与日志稳定可复现）。"""
@@ -971,6 +991,92 @@ def build_default_registry(
                 )
             except file_tools.FileAccessError as exc:
                 return ToolResult(ok=False, error=str(exc), data={"pattern": pattern})
+            return ToolResult(content=outcome.content, data=outcome.data)
+
+        # ------------------------------------------------ 8b. 写工具（要审批）
+        # 三个写工具与上面三个读工具共用 `_file_root` 与同一套 `resolve_in_root`：
+        # 沙箱边界只有一道，读写不走两个判断。写工具的 kind 是 "write"、
+        # needs_approval 是 True —— 前者让 UI 知道这个动作会改变磁盘，
+        # 后者让循环在真正执行前停下来问人。
+        #
+        # `write_file` 的 description 里必须写清 `mode` 的语义和 `expected_hash`
+        # 从哪来：模型不会看源码，它只看这段文字。写成"覆盖文件"它就会直接覆盖。
+
+        @registry.tool(
+            name="write_file",
+            kind="write",
+            needs_approval=True,
+            timeout_s=file_tools.WRITE_TIMEOUT_S,
+            description=(
+                f"在用户工作目录 {_file_root} 里写一个文件。"
+                f"只能写这个工作目录内的文件；目录之外的路径会返回错误，不要尝试。"
+                "mode=create（默认）在文件已存在时失败，适合新建文件；"
+                "mode=overwrite 用于整份替换，**必须**带上 expected_hash —— "
+                "它来自你上一次 read_file 结果里的 sha256，用来确认这期间文件没被别人改过。"
+                "只想改文件里的几行就不要用这个工具，用 edit_file，它更安全也更省。"
+                "父目录必须已存在，不会自动创建。"
+            ),
+        )
+        async def write_file_tool(
+            path: str,
+            content: str,
+            mode: str = "create",
+            expected_hash: str | None = None,
+        ) -> ToolResult:
+            try:
+                outcome = await asyncio.to_thread(
+                    file_tools.write_file, _file_root, path, content, mode, expected_hash
+                )
+            except file_tools.FileAccessError as exc:
+                return ToolResult(ok=False, error=str(exc), data={"path": path})
+            return ToolResult(content=outcome.content, data=outcome.data)
+
+        @registry.tool(
+            name="edit_file",
+            kind="write",
+            needs_approval=True,
+            timeout_s=file_tools.EDIT_TIMEOUT_S,
+            description=(
+                f"把用户工作目录 {_file_root} 里某个文件中的一段文本换成另一段。"
+                f"只能改这个工作目录内的文件；目录之外的路径会返回错误，不要尝试。"
+                "old_string 必须是从文件里逐字复制的原文（包括缩进），默认要求它在文件里"
+                "**只出现一次** —— 多处命中会被拒绝，这时多带几行上下文让它唯一。"
+                "改多处同样的文本才设 replace_all=true。"
+                "要新建文件用 write_file；要整份重写也用 write_file(mode=overwrite)。"
+            ),
+        )
+        async def edit_file_tool(
+            path: str,
+            old_string: str,
+            new_string: str,
+            replace_all: bool = False,
+        ) -> ToolResult:
+            try:
+                outcome = await asyncio.to_thread(
+                    file_tools.edit_file, _file_root, path, old_string, new_string, replace_all
+                )
+            except file_tools.FileAccessError as exc:
+                return ToolResult(ok=False, error=str(exc), data={"path": path})
+            return ToolResult(content=outcome.content, data=outcome.data)
+
+        @registry.tool(
+            name="delete_file",
+            kind="write",
+            needs_approval=True,
+            timeout_s=file_tools.DELETE_TIMEOUT_S,
+            description=(
+                f"删除用户工作目录 {_file_root} 里的一个文件。"
+                f"只能删除这个工作目录内的文件；目录之外的路径会返回错误，不要尝试。"
+                "它只删单个文件，**不删目录**（删目录会被拒绝）。"
+                "删之前先确认路径：删掉之后这个工具没有任何撤销手段。"
+                "不确定要不要删的时候，先用 read_file 看一眼内容。"
+            ),
+        )
+        async def delete_file_tool(path: str) -> ToolResult:
+            try:
+                outcome = await asyncio.to_thread(file_tools.delete_file, _file_root, path)
+            except file_tools.FileAccessError as exc:
+                return ToolResult(ok=False, error=str(exc), data={"path": path})
             return ToolResult(content=outcome.content, data=outcome.data)
 
     # ------------------------------------------------- 9. MCP 服务器带进来的工具

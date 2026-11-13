@@ -34,6 +34,8 @@ DSH 那套 bwrap / Landlock / Seatbelt 保护的是**子进程**：它的 bash �
 
 from __future__ import annotations
 
+import contextlib
+import hashlib
 import os
 import stat
 from dataclasses import dataclass, field
@@ -290,7 +292,12 @@ def read_file(
     offset: int = 1,
     limit: int = MAX_READ_LINES,
 ) -> FileOutcome:
-    """按行读文件，正文带行号（`行号<TAB>内容`），支持 `offset` / `limit` 翻页。"""
+    """按行读文件，正文带行号（`行号<TAB>内容`），支持 `offset` / `limit` 翻页。
+
+    正文最后一条说明里带**整份文件**的 sha256 前 12 位：`write_file` 的
+    `mode="overwrite"` 要用它当 `expected_hash`。写在正文而不是 `data` 里，
+    是因为模型只能看到正文。
+    """
     target = resolve_in_root(root, path)
     display = _relative_display(target, root) or path
     _require_regular_file(target, display)
@@ -321,6 +328,12 @@ def read_file(
     numbered = [f"{index}\t{lines[index - 1]}" for index in range(start + 1, end + 1)]
 
     notes: list[str] = []
+    # 哈希必须出现在**正文**里，不能只放进 `data`：`data` 不会进入给模型的
+    # `role="tool"` 消息（见 `ToolResult.to_tool_message()`），于是
+    # `write_file(mode="overwrite")` 要的 `expected_hash` 就成了模型永远拿不到
+    # 的东西 —— 那条路径会对任何已存在的文件必然失败。放第一行是因为它是整份
+    # 文件的属性，与「读到第几行」无关，跟着正文尾巴会让人以为只对这几行有效。
+    notes.append(f"（整份文件的 sha256：{_digest(raw)}，整份覆盖它时作为 expected_hash 传入）")
     remaining = total - end
     if remaining > 0:
         notes.append(f"（还有 {remaining} 行未显示，用 offset={end + 1} 继续读）")
@@ -436,3 +449,235 @@ __all__ = [
     "resolve_in_root",
     "search_files",
 ]
+
+# ---------------------------------------------------------------- 工具 4：写入
+
+#: 单次写入的内容上限。和读取用同一个数：能读多大就能写多大，不必记两套规则。
+MAX_WRITE_BYTES: Final[int] = MAX_FILE_BYTES
+
+#: 内容哈希在工具参数与结果里只出现前 12 位（48 bit）。碰撞概率远低于「模型抄错一位」，
+#: 而完整 64 位十六进制模型几乎必然会抄漏。
+HASH_LEN: Final[int] = 12
+
+WRITE_TIMEOUT_S: Final[float] = 10.0
+EDIT_TIMEOUT_S: Final[float] = 10.0
+DELETE_TIMEOUT_S: Final[float] = 10.0
+
+
+def _digest(raw: bytes) -> str:
+    """内容哈希的前 12 位。写操作的「版本号」就是它。"""
+    return hashlib.sha256(raw).hexdigest()[:HASH_LEN]
+
+
+def _to_lf(text: str) -> str:
+    """把 CRLF / CR 归一到 LF。
+
+    **匹配和写入都必须先归一**：Windows 上的文件是 CRLF，而模型传进来的
+    `old_string` 是 LF。不归一会得到「文件里明明有这行，工具却说找不到」，
+    而根因是行尾 —— 用户和模型都无从判断。写入也统一用 LF：同一份内容在
+    Windows 和 Linux 上得到同一个哈希，版本守卫才有意义。
+    """
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _existing_digest(target: Path, display: str) -> str | None:
+    """目标当前内容的哈希；文件不存在返回 `None`。"""
+    if not target.exists():
+        return None
+    _require_regular_file(target, display)
+    return _digest(_read_bytes(target, display))
+
+
+def _check_parent(target: Path, display: str) -> None:
+    """写入前确认父目录存在且是目录。
+
+    不自动 `mkdir -p`：模型传 `a/b/c.txt` 时,到底该建 `a/b` 还是它打错了路径,
+    我们猜不出来。让父目录缺失变成一个明确的错误,模型会先 `list_directory` 确认。
+    """
+    parent = target.parent
+    if not parent.exists():
+        raise FileAccessError(
+            f"目录不存在：{parent.as_posix()}。先确认路径，或用 list_directory 看看有哪些目录。"
+        )
+    if not parent.is_dir():
+        raise FileAccessError(f"{parent.as_posix()} 不是目录，不能在里面建文件。")
+
+
+def _atomic_write(target: Path, data: bytes, display: str) -> None:
+    """先写同目录临时文件再 `os.replace`，避免「写了一半」留下残缺文件。
+
+    临时文件必须和目标同目录（跨盘 `os.replace` 会抛 OSError），并且要在
+    `finally` 里清掉 —— 写失败后留下 `.tmp` 残骸，下一次写入就可能读到它。
+    """
+    tmp = target.with_name(f".{target.name}.tmp")
+    try:
+        with open(tmp, "wb") as handle:
+            handle.write(data)
+        os.replace(tmp, target)
+    except OSError as exc:
+        raise FileAccessError(f"写 {display} 失败：{type(exc).__name__}: {exc}") from exc
+    finally:
+        if tmp.exists():
+            with contextlib.suppress(OSError):
+                tmp.unlink()
+
+
+def write_file(
+    root: Path,
+    path: str,
+    content: str,
+    mode: str = "create",
+    expected_hash: str | None = None,
+) -> FileOutcome:
+    """写一个文件。`mode="create"` 拒绝覆盖已存在的文件。
+
+    `mode="overwrite"` **必须**带上 `expected_hash`（先 `read_file` 拿到）。
+    这不是多此一举的仪式：用户让 agent 改代码时，常见的情况是 agent 读了文件 →
+    用户自己又改了一行 → agent 写回，用户的改动被静默覆盖且事后无人知道。
+    带上哈希之后变成「工具报错 → 模型重新读 → 模型看到用户的新改动」。
+    """
+    if mode not in ("create", "overwrite"):
+        raise FileAccessError(f"mode 只能是 create 或 overwrite，收到的是 {mode!r}。")
+
+    payload = _to_lf(content).encode("utf-8")
+    if len(payload) > MAX_WRITE_BYTES:
+        raise FileAccessError(
+            f"内容超过单次写入上限（{_human_size(MAX_WRITE_BYTES)}），收到 "
+            f"{_human_size(len(payload))}。分几次写，或先用 edit_file 改已有文件。"
+        )
+
+    target = resolve_in_root(root, path)
+    display = _relative_display(target, root) or path
+    _check_parent(target, display)
+    previous = _existing_digest(target, display)
+
+    if previous is not None and mode == "create":
+        raise FileAccessError(
+            f"{display} 已经存在。要改它请用 edit_file 做局部替换；"
+            f"确实要整份覆盖就先 read_file 拿到 sha256，再用 mode=overwrite 带上 expected_hash。"
+        )
+    if previous is not None and expected_hash is None:
+        raise FileAccessError(
+            f"{display} 已经存在，但你没给 expected_hash。先 read_file 读一遍，"
+            f"把正文末尾那句「整份文件的 sha256」里的 12 位原样传进来 —— "
+            f"这是为了防止覆盖掉这期间别人对它的修改。"
+        )
+    if previous is not None and expected_hash != previous:
+        raise FileAccessError(
+            f"{display} 的内容已经变了（你读的是旧版本）。文件现在的 sha256 是 {previous}，"
+            f"你给的是 {expected_hash}。重新 read_file 一次拿到新的哈希，确认最新内容后再改。"
+        )
+
+    _atomic_write(target, payload, display)
+    return FileOutcome(
+        content=(
+            f"已{'创建' if previous is None else '覆盖'} {display}"
+            f"（{_human_size(len(payload))}，sha256={_digest(payload)}）"
+        ),
+        data={
+            "path": display,
+            "operation": "create" if previous is None else "update",
+            "bytes": len(payload),
+            "sha256": _digest(payload),
+        },
+    )
+
+
+def edit_file(
+    root: Path,
+    path: str,
+    old_string: str,
+    new_string: str,
+    replace_all: bool = False,
+) -> FileOutcome:
+    """把文件里的 `old_string` 替换成 `new_string`。
+
+    `old_string` 必须**唯一匹配**（除非 `replace_all=True`）：多处命中时拒绝执行，
+    让模型带上更多上下文重来。「随便改第一处」在代码里是灾难 —— 改错一行不留痕迹。
+
+    唯一匹配本身就是一层版本校验：内容被改过之后往往就匹配不上了。但它的报错
+    会和「你写错了 old_string」混在一起，所以额外把当前内容的 sha256 一起返回，
+    让模型能自己判断是哪种情况。
+    """
+    if not old_string:
+        raise FileAccessError("old_string 不能是空的。要新建文件请用 write_file。")
+
+    target = resolve_in_root(root, path)
+    display = _relative_display(target, root) or path
+    _require_regular_file(target, display)
+
+    raw = _read_bytes(target, display)
+    if len(raw) > MAX_FILE_BYTES:
+        raise FileAccessError(
+            f"{display} 超过单次编辑上限（{_human_size(MAX_FILE_BYTES)}）。"
+            "先确认要改的位置，再用更小的文件或分段处理。"
+        )
+    text, replaced_encoding = _decode(raw)
+    normalized = _to_lf(text)
+    needle = _to_lf(old_string)
+    replacement = _to_lf(new_string)
+
+    hits = normalized.count(needle)
+    if hits == 0:
+        raise FileAccessError(
+            f"{display} 里找不到 old_string。注意它现在的内容哈希是 {_digest(raw)}："
+            "如果这个值和上次读到的不一样，说明文件已经被改过，请重新 read_file。"
+        )
+    if hits > 1 and not replace_all:
+        raise FileAccessError(
+            f"old_string 在 {display} 里出现了 {hits} 次，无法确定要改哪一处。"
+            "多带几行上下文让它唯一，或者设 replace_all=true 全部替换。"
+        )
+
+    updated = (
+        normalized.replace(needle, replacement)
+        if replace_all
+        else normalized.replace(needle, replacement, 1)
+    )
+    payload = updated.encode("utf-8")
+    if len(payload) > MAX_WRITE_BYTES:
+        raise FileAccessError(
+            f"改完之后有 {_human_size(len(payload))}，超过单次写入上限"
+            f"（{_human_size(MAX_WRITE_BYTES)}）。"
+        )
+
+    _atomic_write(target, payload, display)
+    changed = hits if replace_all else 1
+    return FileOutcome(
+        content=(
+            f"已修改 {display}：替换了 {changed} 处"
+            f"（{_human_size(len(raw))} → {_human_size(len(payload))}，"
+            f"sha256={_digest(payload)}）"
+            + ("（原文件含非 UTF-8 字节，重写后已用 \ufffd 代替）" if replaced_encoding else "")
+        ),
+        data={
+            "path": display,
+            "replacements": changed,
+            "bytes": len(payload),
+            "sha256": _digest(payload),
+        },
+    )
+
+
+def delete_file(root: Path, path: str) -> FileOutcome:
+    """删一个文件。**不删目录。**
+
+    `shutil.rmtree` 的误删范围太大：模型把 `path` 写成工作目录根，就是整棵树没了，
+    而且 git 之外无从恢复。要删目录请用户自己动手。
+    """
+    target = resolve_in_root(root, path)
+    display = _relative_display(target, root) or path
+    if target.is_dir():
+        raise FileAccessError(
+            f"{display} 是目录。这个工具只删单个文件，不删目录 —— 删目录请你自己操作。"
+        )
+    _require_regular_file(target, display)
+    size = target.stat().st_size
+    try:
+        target.unlink()
+    except OSError as exc:
+        raise FileAccessError(f"删 {display} 失败：{type(exc).__name__}: {exc}") from exc
+    return FileOutcome(
+        content=f"已删除 {display}（原有 {_human_size(size)}）",
+        data={"path": display, "bytes": size, "deleted": True},
+    )

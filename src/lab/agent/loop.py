@@ -50,14 +50,22 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import time
 from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass, field
 from typing import Any, Final, Literal
 
+from lab.agent.approval import (
+    DEFAULT_APPROVAL_TIMEOUT_S,
+    ApprovalBroker,
+    ApprovalOutcome,
+)
 from lab.agent.tools import ToolRegistry, ToolResult
 from lab.core.client import LLMClient
 from lab.providers.base import LLMResponse
+
+logger = logging.getLogger(__name__)
 
 #: 循环上限。依据见模块 docstring 第 1 条。
 DEFAULT_MAX_STEPS: Final[int] = 6
@@ -173,6 +181,34 @@ class ToolExecuted:
     duration_ms: float
     #: 是否因为「同参重复」被拦下。前端要能区分「工具自己失败」和「我们拦的」。
     blocked: bool = False
+    #: 这个写操作的审批结局（`allowed-once` / `rejected` / `cancelled` /
+    #: `unavailable`）；只读工具与「没走审批就拦下」的情况为 `None`。
+    #:
+    #: 前端靠它区分三种「工具没成功」：用户拒绝（`rejected`）、等超时
+    #: （`unavailable`）、工具自己报错（`None` + ok=False）。三者的补救动作
+    #: 完全不同，混成一个「失败」会让用户反复重试一个永远不会成功的操作。
+    approval: str | None = None
+
+
+@dataclass(frozen=True)
+class ApprovalRequested:
+    """写操作要用户点头。**不含参数副本**（照 DSH `refs/approval.md:53`）。
+
+    审批要和「已经推给前端的那个 tool_call 帧」通过 `call_id` 关联，前端从
+    那一帧里拿参数渲染卡片。为什么不在审批帧里再带一份参数：两份参数就有
+    漂移的可能，而漂移的后果是「用户批准的是 A，执行的是 B」—— 这种 bug
+    没有任何症状，直到文件被写坏才会发现。
+
+    这里仍然带 `arguments` 的**摘要**（`preview`），只给日志和人看的：
+    参数太长时截断，且明说它不用于执行。
+    """
+
+    step: int
+    call_id: str
+    request_id: str
+    name: str
+    #: 给日志/排查用的一段参数预览，**不是**执行依据。执行一律用原 tool_call。
+    preview: str = ""
 
 
 @dataclass(frozen=True)
@@ -216,7 +252,13 @@ class AgentFinished:
 
 #: 循环吐出的事件联合类型。API 层按 `isinstance` 分派成 SSE 帧。
 AgentEvent = (
-    StepStarted | ToolCallRequested | ToolExecuted | TextDelta | UsageReported | AgentFinished
+    ApprovalRequested
+    | StepStarted
+    | ToolCallRequested
+    | ToolExecuted
+    | TextDelta
+    | UsageReported
+    | AgentFinished
 )
 
 
@@ -356,6 +398,104 @@ def _tool_timeout_result(name: str, timeout_s: float) -> ToolResult:
     )
 
 
+def _approval_preview(arguments: str) -> str:
+    """审批帧里给人和日志看的参数摘要。
+
+    它**不用于执行**（执行一律用原始 `tool_call` 的 arguments）：
+    参数副本一旦被执行路径使用，就有了「用户看着 A 批准、实际执行 B」的可能。
+    这里只截断到 400 字，够看出「要写哪个文件、大概写什么」。
+    """
+    text = arguments.strip()
+    if len(text) <= 400:
+        return text
+    return text[:400] + "…"
+
+
+def _register_approval(
+    approvals: ApprovalBroker, call_id: str
+) -> tuple[str | None, asyncio.Future[ApprovalOutcome]]:
+    """登记一次审批。broker 满时返回 `(None, 一个已完成的 future)`。
+
+    这里**不抛异常**：待审堆积是运行状况问题，不该让整轮对话 500 ——
+    这一次写操作被拒绝、模型换个方式继续，是更好的降级。
+    返回的 future 必须在两个分支上都有值，调用方才能安全地传下去。
+    """
+    try:
+        return approvals.request(call_id=call_id)
+    except Exception as exc:  # noqa: BLE001 - 登记失败也只是拒绝一次写操作
+        logger.warning("审批登记失败，按拒绝处理：%s", exc)
+        placeholder: asyncio.Future[ApprovalOutcome] = asyncio.get_running_loop().create_future()
+        placeholder.set_result("unavailable")
+        return None, placeholder
+
+
+async def _wait_for_approval(
+    approvals: ApprovalBroker,
+    *,
+    request_id: str,
+    future: asyncio.Future[ApprovalOutcome],
+    timeout_s: float,
+) -> ApprovalOutcome:
+    """等这次审批的答复。**任何异常都收敛成 `unavailable`（= 拒绝）。**
+
+    三个出口都必须落在拒绝上：
+    - `TimeoutError`：等到超时没人点 → `unavailable`
+    - 协程被取消（前端断开）→ 先撤回这张单，再把 `CancelledError` 原样抛出去
+    - 其他意外异常 → `unavailable`
+
+    第二条最容易写错：`except Exception` 抓不住 `CancelledError`（它是
+    `BaseException`），所以取消路径**必须**单独处理，否则 broker 里会留一张
+    永远不 resolve 的单子 —— 而它的症状只是「内存缓慢增长」，几个月都发现不了。
+    """
+    try:
+        return await asyncio.wait_for(future, timeout=timeout_s)
+    except TimeoutError:
+        logger.info("审批超时：%s（%.0f 秒内没有答复）", request_id, timeout_s)
+        return "unavailable"
+    except asyncio.CancelledError:
+        approvals.cancel(request_id)
+        raise
+    except Exception as exc:  # noqa: BLE001 - 任何意外都按拒绝处理
+        logger.warning("等待审批时出错，按拒绝处理：%s", exc)
+        return "unavailable"
+    finally:
+        # 无论走哪条路都把条目从 broker 里摘掉。超时那一支 `wait_for` 已经
+        # cancel 了 future，但字典里的条目还在；`cancel` 对已 done 的 future
+        # 是 no-op，所以正常答复路径重复调用也没问题。
+        approvals.cancel(request_id)
+
+
+def _approval_rejected_result(name: str, outcome: str, timeout_s: float) -> ToolResult:
+    """审批没通过时喂给模型的结果。**四种结局都要有各自的说法。**
+
+    一律 ok=False 是 fail-closed 的落地：只有 `allowed-once` 那一条分支会走到
+    真正的执行，其余全部在这里变成一条可读的拒绝。写成
+    `if outcome != "rejected": 放行` 那种反向判断，就意味着一句拼错的结局字符串
+    会打开闸门 —— 白名单是唯一安全的写法。
+
+    「让模型知道别重试」比「说清为什么」更重要：模型看到 `ok=False` 后的默认反应
+    是换个参数再试一次，而审批被人类拒绝之后再试一百次也不会通过。
+    """
+    if outcome == "rejected":
+        error = (
+            f"用户拒绝了这个操作，{name} 没有执行，文件没有任何改动。"
+            "不要重试同一个操作，也不要换个写法绕过去；"
+            "如需继续，请先向用户说明你打算做什么并征求同意。"
+        )
+    elif outcome == "cancelled":
+        error = (
+            f"这个操作被取消了（会话中断或页面关闭），{name} 没有执行，文件没有任何改动。"
+            "不要重试；如果用户还需要它，请重新询问。"
+        )
+    else:  # unavailable
+        error = (
+            f"审批没有拿到答复（{_format_timeout(timeout_s)} 秒内无人确认），"
+            f"{name} 没有执行，文件没有任何改动。"
+            "这不代表用户拒绝了，也不代表成功；请告知用户这个操作没有被执行，不要自行重试。"
+        )
+    return ToolResult(ok=False, error=error, data={"tool": name, "approval": outcome})
+
+
 async def _invoke_with_timeout(
     registry: ToolRegistry,
     name: str,
@@ -400,6 +540,8 @@ async def run_agent(
     max_repeats: int = DEFAULT_MAX_REPEATS,
     tool_timeout_s: float = DEFAULT_TOOL_TIMEOUT_S,
     system_prompt: str | None = DEFAULT_SYSTEM_PROMPT,
+    approvals: ApprovalBroker | None = None,
+    approval_timeout_s: float = DEFAULT_APPROVAL_TIMEOUT_S,
 ) -> AsyncIterator[AgentEvent]:
     """跑一轮完整对话，吐出事件流。
 
@@ -413,6 +555,20 @@ async def run_agent(
 
     异常不在这里吞掉：`ProviderError` 该让 API 层统一转 SSE error 帧，
     循环自己捕获会把「上游全挂了」伪装成「模型答了个空」。
+
+    ## 审批（W8-B3）
+
+    `approvals` 为 `None` 时**不做任何审批**，写工具照常执行 —— 这条是给单测和
+    脚本用的：造一个 `ApprovalBroker` 只为了测一个读工具毫无意义。
+
+    只要传了 broker，`needs_approval` 的工具在执行前就会 `yield` 一个
+    `ApprovalRequested`，然后 `await` 用户答复（`approval_timeout_s` 上限）。
+    超时**不是**放行：转成 `unavailable` → 拒绝。整条链路是 fail-closed 的，
+    只有 `outcome == "allowed-once"` 才会走到 `registry.invoke`。
+
+    审批事件**不进对话历史、不进 `meta.steps`**（照 DSH
+    `refs/approval.md` 的 log-only 原则）。模型只看到最终那条 tool 结果 ——
+    否则模型会学会「描述审批过程」，而用户根本没在看对话窗口。
     """
     if max_steps < 1:
         raise ValueError(f"max_steps 必须 >= 1，收到 {max_steps}")
@@ -502,13 +658,57 @@ async def run_agent(
                     data={"tool": call.name, "blocked": True, "repeat_count": times},
                 )
             else:
-                result = await _invoke_with_timeout(
-                    registry, call.name, call.arguments, tool_timeout_s
-                )
-                # 第 2 次同参仍然执行，但结果里追加提示；第 3 次起上面已拦下，
-                # 不能再追加（拦下的错误信息本身就是完整说明）。
-                if times >= 2:
-                    result = _apply_repeat_hint(result)
+                # ---- 审批：**先 yield 问题帧，再 await 答复。**
+                #
+                # 这两行的顺序不能反。先 await 再 yield 的话审批卡永远发不出去：
+                # 前端没收到问题、用户没法点、两边一起等到超时。而超时是
+                # fail-closed 的（按拒绝处理），所以症状是"写操作永远失败"，
+                # 排查起来完全看不出是顺序问题。
+                #
+                # 判断写白名单：只有 allowed-once 会往下走到 invoke。
+                # 写成「除了 rejected 都放行」看起来等价，实际差在一个拼错的
+                # 结局值、一个未来新增的结局、一次 None 泄漏 —— 全都变成"放行"，
+                # 而这些恰恰最难被测试发现：正常路径的测试永远通过。
+                outcome: ApprovalOutcome | None = None
+                if approvals is not None and registry.needs_approval(call.name):
+                    request_id, future = _register_approval(approvals, call.id)
+                    if request_id is None:
+                        # 登记失败（待审堆积），不弹卡片直接按拒绝处理。
+                        outcome = "unavailable"
+                    else:
+                        # **try/finally 必须包住 yield**：生成器可能就在上面那行
+                        # yield 处被 `aclose()`（前端收完审批帧就断开），这时
+                        # `_wait_for_approval` 一次都没进去过，它里面的 finally
+                        # 也救不了这张单 —— 单子会永远挂在 broker 里。
+                        # 这条路径不报错、不刷日志，只有 `pending_count` 慢慢涨。
+                        try:
+                            yield ApprovalRequested(
+                                step=step,
+                                call_id=call.id,
+                                request_id=request_id,
+                                name=call.name,
+                                preview=_approval_preview(call.arguments),
+                            )
+                            outcome = await _wait_for_approval(
+                                approvals,
+                                request_id=request_id,
+                                future=future,
+                                timeout_s=approval_timeout_s,
+                            )
+                        finally:
+                            # 幂等：正常答复路径上 `_wait_for_approval` 已经撤过。
+                            approvals.cancel(request_id)
+
+                if outcome is not None and outcome != "allowed-once":
+                    result = _approval_rejected_result(call.name, outcome, approval_timeout_s)
+                else:
+                    result = await _invoke_with_timeout(
+                        registry, call.name, call.arguments, tool_timeout_s
+                    )
+                    # 第 2 次同参仍然执行，但结果里追加提示；第 3 次起上面已拦下，
+                    # 不能再追加（拦下的错误信息本身就是完整说明）。
+                    if times >= 2:
+                        result = _apply_repeat_hint(result)
             result = result.model_copy(
                 update={"duration_ms": (time.perf_counter() - tool_started) * 1000}
             )
@@ -535,6 +735,7 @@ async def run_agent(
                 error=result.error,
                 duration_ms=result.duration_ms,
                 blocked=blocked,
+                approval=outcome,
             )
             history.append(build_tool_message(call.id, result))
 

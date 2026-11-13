@@ -35,6 +35,28 @@ class ChatCompletionRequest(BaseModel):
     stream: bool = Field(default=False, description="true 时走 SSE 流式返回")
 
 
+#: 用户能提交的审批结论。**故意不含 `cancelled` / `unavailable`** ——
+#: 那两种是服务端产生的（超时、断开、内部异常）。让客户端能指定它们，
+#: 就等于让客户端把"服务端内心异常"伪装成"用户的选择"，审计记录会说谎。
+#: 必须与 `lab.agent.approval.CLIENT_DECISIONS` 一致；有测试钉着这一条。
+ClientApprovalDecision = Literal["allowed-once", "rejected"]
+
+
+class ApprovalDecisionRequest(BaseModel):
+    """`POST /v1/agent/approvals/{id}` 的请求体。
+
+    只有 `decision` 一个字段，**没有 `call_id` / 参数**：路由靠 URL 上的
+    `approval_id` 找人，而"批准的是哪次调用、参数是什么"在服务端早就有
+    （`ApprovalBroker` 的 `_owners` 记着 `call_id`）。让客户端回传参数只会
+    引入"客户端说的参数和服务端要执行的参数不是一个"的漂移面 —— 那正是
+    DSH `refs/approval.md:53` 明确避免的东西。
+    """
+
+    decision: ClientApprovalDecision = Field(
+        description="allowed-once 只放行这一次调用；rejected 拒绝",
+    )
+
+
 class UsageOut(BaseModel):
     """响应里的 token 用量与成本。"""
 

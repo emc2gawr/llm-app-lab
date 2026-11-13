@@ -439,7 +439,22 @@ async def _sse_stream(
 
 @asynccontextmanager
 async def _mcp_lifespan(app: FastAPI) -> AsyncIterator[None]:
-    """应用生命周期里管 MCP 服务器的连接。
+    """应用生命周期里管两件进程级的东西：MCP 连接、审批登记处。
+
+    ## 为什么审批登记处也在这里
+
+    `request_id -> asyncio.Future` 这张表必须被**所有请求**看到：SSE 那条
+    协程在 `await` 答复，答复从另一条 HTTP 连接进来。所以它不能是「每请求
+    一份」，只能是进程级一份。
+
+    放 `app.state` 而不是模块级单例：测试可以造两个互不干扰的 app，
+    也让"谁拥有它"在代码里有个明确的答案（lifespan 拥有、路由借用）。
+
+    关停时 `cancel_all()`：否则正在 `await` 的协程在进程退出前拿不到结局，
+    uvicorn 会等到超时再硬杀，日志里出现一堆"task was destroyed but it is
+    pending"——这种噪声会让人以为关停逻辑坏了。
+
+    ## 为什么管 MCP 连接
 
     为什么必须放在 lifespan 而不是"第一次用到时懒加载"：
 
@@ -458,7 +473,14 @@ async def _mcp_lifespan(app: FastAPI) -> AsyncIterator[None]:
     `lab init` 都会 import 的模块。A3 实测过"重依赖只在用时 import"能把
     `import lab.paths` 从 1.4 秒降到 0.1 秒，这里沿用同一取向。
     """
+    from lab.agent.approval import ApprovalBroker
     from lab.mcp.manager import build_manager
+
+    #: 审批登记处（W8-B3）。must be process-wide：答复走另一条 HTTP 连接。
+    #: 这也决定了 uvicorn 必须单 worker —— 多 worker 时两条连接可能落在不同
+    #: 进程，`Future` 不在一个地址空间。`lab serve` 本来就用单 worker。
+    approvals = ApprovalBroker()
+    app.state.approval_broker = approvals
 
     manager = build_manager()
     app.state.mcp_manager = manager
@@ -469,6 +491,11 @@ async def _mcp_lifespan(app: FastAPI) -> AsyncIterator[None]:
     try:
         yield
     finally:
+        # 先撤回待审请求再关 MCP：正在等审批的协程要拿到 `cancelled`
+        # 才能干净收尾，否则它们挂到 uvicorn 超时被硬杀。
+        cancelled = approvals.cancel_all()
+        if cancelled:
+            logger.info("关停时撤回了 %d 个待审批请求", cancelled)
         try:
             await manager.stop()
         except Exception:  # noqa: BLE001 —— 关闭阶段的异常不该覆盖真正的退出原因
