@@ -1070,3 +1070,43 @@ async def test_an_http_connection_can_be_opened_and_closed(
     assert conn.connected is True
     await conn.close()
     assert conn.connected is False
+
+
+# --------------------------------------------------------------- 异常组展开
+def test_exception_group_is_unwrapped_to_the_real_cause() -> None:
+    """anyio 会把子进程的失败包进 ExceptionGroup，诊断要能穿过它。
+
+    真机验收时 `npx` 装包失败给出的是
+    `ExceptionGroup: unhandled errors in a TaskGroup (1 sub-exception)`，
+    用户照着这句话什么都查不到。
+    """
+    inner = RuntimeError("Error: cannot install package")
+    group = ExceptionGroup("unhandled errors in a TaskGroup", [inner])
+    assert cl._describe_exception(group) == "RuntimeError: Error: cannot install package"
+
+
+def test_nested_exception_groups_are_unwrapped_all_the_way() -> None:
+    inner = FileNotFoundError("npx")
+    nested = ExceptionGroup("outer", [ExceptionGroup("inner", [inner])])
+    assert cl._describe_exception(nested) == "FileNotFoundError: npx"
+
+
+def test_exception_group_with_several_leaves_lists_each_of_them() -> None:
+    group = ExceptionGroup("boom", [RuntimeError("第一个"), ValueError("第二个")])
+    described = cl._describe_exception(group)
+    assert "2 个错误" in described
+    assert "RuntimeError: 第一个" in described
+    assert "ValueError: 第二个" in described
+
+
+def test_plain_exception_is_described_as_before() -> None:
+    assert cl._describe_exception(ValueError("坏了")) == "ValueError: 坏了"
+
+
+def test_group_nesting_deeper_than_the_cap_stops_unwrapping() -> None:
+    """异常结构是子进程给的，不能让它把栈打穿。"""
+    exc: Exception = RuntimeError("最里面")
+    for _ in range(cl._MAX_GROUP_DEPTH + 2):
+        exc = ExceptionGroup("壳", [exc])
+    described = cl._describe_exception(exc)
+    assert "ExceptionGroup" in described

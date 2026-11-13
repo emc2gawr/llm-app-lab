@@ -197,6 +197,44 @@ def render_content(blocks: Sequence[object]) -> str:
 # --------------------------------------------------------------- stderr 缓冲
 
 
+_MAX_GROUP_DEPTH = 4
+"""`ExceptionGroup` 展开的最大层数。
+
+anyio 的 task group 会套 `ExceptionGroup(→ ExceptionGroup(→ 真异常))`，
+正常两层就到头。给个上限是因为异常结构由对手（子进程）决定，
+递归暴走比信息不全更糟。
+"""
+
+
+def _leaf_exceptions(exc: BaseException, *, depth: int = 0) -> list[BaseException]:
+    """把 `ExceptionGroup` 拆成里面那些真实异常。
+
+    `BaseExceptionGroup` 是 3.11 才有的，而本仓库 `requires-python >= 3.11`，
+    所以这里可以直接用 `except*` 之外的方式判断 —— 用 `isinstance` 而不是
+    `except*`，因为我们要的是"拿到列表"而不是"就地处理"。
+    """
+    if depth >= _MAX_GROUP_DEPTH or not isinstance(exc, BaseExceptionGroup):
+        return [exc]
+    leaves: list[BaseException] = []
+    for inner in exc.exceptions:
+        leaves.extend(_leaf_exceptions(inner, depth=depth + 1))
+    return leaves
+
+
+def _describe_exception(exc: BaseException) -> str:
+    """把异常写成用户能照着查的一句话。
+
+    单个异常原样写；异常组列出每个内层异常 —— 只报第一层壳的话，
+    用户看到的是 `unhandled errors in a TaskGroup`，等于什么都没说。
+    """
+    leaves = _leaf_exceptions(exc)
+    if len(leaves) == 1:
+        only = leaves[0]
+        return f"{type(only).__name__}: {only}".strip()
+    described = "；".join(f"{type(item).__name__}: {item}".strip() for item in leaves)
+    return f"{len(leaves)} 个错误：{described}"
+
+
 class _StderrBuffer:
     """接住服务器 stderr 的最后若干字符，供错误信息引用。
 
@@ -441,7 +479,7 @@ class McpConnection:
             self._reject_pending(error)
 
     def _as_connection_error(self, exc: BaseException) -> McpConnectionError:
-        reason = f"{type(exc).__name__}: {exc}".strip()
+        reason = _describe_exception(exc)
         return McpConnectionError(
             f"{self.label} 连接失败：{reason}", detail=self._connection_detail()
         )
