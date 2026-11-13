@@ -20,6 +20,7 @@
 from __future__ import annotations
 
 import ast
+import asyncio
 import inspect
 import json
 import logging
@@ -27,10 +28,13 @@ import math
 import operator
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
+from pathlib import Path
 from types import UnionType
 from typing import Any, Final, Literal, Union, get_args, get_origin, get_type_hints
 
 from pydantic import BaseModel
+
+from lab.agent import file_tools
 
 logger = logging.getLogger(__name__)
 
@@ -634,10 +638,11 @@ def build_default_registry(
     search_knowledge: Callable[[str, str, int], Awaitable[ToolResult]] | None = None,
     get_chunk_context: Callable[[int, int], Awaitable[ToolResult]] | None = None,
     mcp_tools: Sequence[ToolSpec] | None = None,
+    file_root: Path | None = None,
 ) -> ToolRegistry:
     """造一个带全部内置工具的注册表。
 
-    五个依赖都是**注入**而不是在工具内部 import：`UsageLedger` / `CircuitBreaker`
+    六个依赖都是**注入**而不是在工具内部 import：`UsageLedger` / `CircuitBreaker`
     是 API 层 `Depends` 管理的实例，工具自己 import 会拿到另一个对象，账本对不上、
     熔断状态对不上；检索需要 `AsyncSession` + `Embedder`，更是只能由调用方提供。
     这样也顺带让工具层能在没有数据库、没有网络的单测里跑 —— 传假函数就行。
@@ -646,6 +651,11 @@ def build_default_registry(
     `lab.mcp.manager` 自己去拿：MCP 服务器是进程级的长连接，而注册表是每请求一份
     （见 `agent_routes` 里那句注释），注册表自己去连会变成"每问一句话重连一次
     npx"。所以快照由调用方传进来，这一层只负责登记。
+
+    `file_root` 是用户在设置页选的工作目录（B2）。为 `None` 时**不注册**三个文件
+    工具：没配工作目录的用户不该看到三个「请先设置工作目录」的失败工具 ——
+    模型会不断去调它们、然后向用户解释一个它根本解决不了的问题。这和
+    `search_knowledge` 为 None 时不注册检索工具是同一条规则。
     """
     registry = ToolRegistry()
 
@@ -882,7 +892,88 @@ def build_default_registry(
                 parts.append("熔断状态：所有部署正常（无记录）")
         return ToolResult(content="；".join(parts), data=payload)
 
-    # ------------------------------------------------- 5. MCP 服务器带进来的工具
+    # ------------------------------------------------- 8. 文件工具（注入工作目录）
+    # 三个工具的实现在 `lab.agent.file_tools`，这里只做「注册 + 把路径解析错误
+    # 翻成 ToolResult」。为什么不把校验写在工具函数里：`resolve_in_root` 是所有
+    # 三个工具共用的**唯一**一道门，写三遍必然会有一处写成 `startswith`。
+    #
+    # `timeout_s` 按操作给不同预算（列表 10 秒 / 读 15 秒 / 搜 20 秒）：文件 IO 本身
+    # 不设超时，但**遍历**在网络盘或大目录上真的会卡住；而卡住的表现是「服务没反应」，
+    # 用户完全不会联想到是文件工具。
+    if file_root is not None:
+        _file_root = file_root
+
+        @registry.tool(
+            name="list_directory",
+            kind="read",
+            timeout_s=file_tools.LIST_TIMEOUT_S,
+            description=(
+                f"列出用户工作目录 {_file_root} 里的目录树，每行显示类型、大小和名字。"
+                f"只能访问这个工作目录内的文件；目录之外的路径会返回错误，不要尝试。"
+                "参数 path 是相对工作目录的路径（默认当前目录），depth 是最多层数。"
+                "不要用它来找某个已知文件 —— 那个用 search_files；"
+                "也不要为了读一个文件先列目录，直接 read_file 就行。"
+            ),
+        )
+        async def list_directory_tool(path: str = ".", depth: int = 1) -> ToolResult:
+            try:
+                outcome = await asyncio.to_thread(
+                    file_tools.list_directory, _file_root, path, depth
+                )
+            except file_tools.FileAccessError as exc:
+                return ToolResult(ok=False, error=str(exc), data={"path": path})
+            return ToolResult(content=outcome.content, data=outcome.data)
+
+        @registry.tool(
+            name="read_file",
+            kind="read",
+            timeout_s=file_tools.READ_TIMEOUT_S,
+            description=(
+                f"读取用户工作目录 {_file_root} 里的一个文本文件，返回带行号的内容。"
+                f"只能访问这个工作目录内的文件；目录之外的路径会返回错误，不要尝试。"
+                "大文件用 offset/limit 分段读，正文末尾会告诉你还剩多少行。"
+                "文件超过 1 MB 会直接拒绝：那种文件要用 search_files 定位后再读。"
+            ),
+        )
+        async def read_file_tool(
+            path: str,
+            offset: int = 1,
+            limit: int = file_tools.MAX_READ_LINES,
+        ) -> ToolResult:
+            try:
+                outcome = await asyncio.to_thread(
+                    file_tools.read_file, _file_root, path, offset, limit
+                )
+            except file_tools.FileAccessError as exc:
+                return ToolResult(ok=False, error=str(exc), data={"path": path})
+            return ToolResult(content=outcome.content, data=outcome.data)
+
+        @registry.tool(
+            name="search_files",
+            kind="read",
+            timeout_s=file_tools.SEARCH_TIMEOUT_S,
+            description=(
+                f"按文件名模式（glob）在用户工作目录 {_file_root} 里找文件，"
+                "返回匹配文件的相对路径列表。"
+                f"只能搜索这个工作目录内的文件；目录之外的路径会返回错误，不要尝试。"
+                "pattern 支持通配符，例如 **/*.md 找所有 Markdown、report*.pdf 找报告。"
+                "它只匹配**文件名**，不搜索文件内容；想知道文件里写了什么要再用 read_file。"
+            ),
+        )
+        async def search_files_tool(
+            pattern: str,
+            path: str = ".",
+            max_results: int = file_tools.DEFAULT_SEARCH_RESULTS,
+        ) -> ToolResult:
+            try:
+                outcome = await asyncio.to_thread(
+                    file_tools.search_files, _file_root, pattern, path, max_results
+                )
+            except file_tools.FileAccessError as exc:
+                return ToolResult(ok=False, error=str(exc), data={"pattern": pattern})
+            return ToolResult(content=outcome.content, data=outcome.data)
+
+    # ------------------------------------------------- 9. MCP 服务器带进来的工具
     # 名字在 manager 那边已经拼好 `mcp__{server}__{tool}` 前缀并去重过，这里只登记。
     # 仍然兜住 ValueError：这个参数是公开的，手写的 spec 可能撞名；而"一个工具撞名"
     # 不该让整轮对话 500 —— 模型少一个工具还能用别的，对话直接失败就什么都没有了。

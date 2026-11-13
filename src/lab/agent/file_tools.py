@@ -1,0 +1,438 @@
+"""W8-B2：三个内置文件工具的沙箱与 IO 实现（列表 / 读取 / 搜索）。
+
+## 为什么内置一套，而不是「装个 MCP filesystem server 就够了」
+
+MCP 是**用户可选**接的能力，不是所有人都有 node、有网、愿意配一份
+`mcp-servers.json`。把基础能力挂在一个可选扩展上，等于告诉一半用户
+「你没有文件功能」。所以这里在进程内实现三个工具，MCP 版本是额外的。
+
+## 威胁模型（决定了这里为什么不做 OS 级沙箱）
+
+DSH 那套 bwrap / Landlock / Seatbelt 保护的是**子进程**：它的 bash 工具会让
+模型跑任意命令，所以要限制「这个进程能碰哪些文件」。我们的对手不是恶意程序，
+而是**模型给出的一个恶意/手滑的路径**（`../../etc/passwd`、指向外部的符号链接）。
+进程内 `pathlib` + 一次 `resolve()` 后的包含性判断就足够，多一层 OS 沙箱只是多一处
+「在 Windows 上不生效」的分支。
+
+判断顺序是「先解析、后包含」，不能反过来做字符串前缀匹配：
+`/root/../../etc/passwd` 的字面前缀是 `/root/`，但它解析之后在 `/etc` 下。
+`Path.resolve()` 会把 `..` 与符号链接一起抹平，接着 `is_relative_to(root)` 就可靠了。
+
+## 为什么没有 `grep_files`
+
+`read_file` + `search_files` 已经够模型组合出「找到文件再读它」。而 grep 要额外处理
+正则编译失败、超时、二进制文件、上下文行、大小写、编码 —— 每一条都是能写一整天
+的需求，却几乎不影响「模型能不能回答用户的问题」。这是一个有意识的取舍，
+不是漏做。真要 grep，用户接一个 MCP 服务器就有了。
+
+## 上限的由来
+
+所有上限都朝「宁可拒绝也别卡死」偏：读一个 10 MB 的日志会把上下文窗口烧掉，
+列一个 20 万文件的目录会让这一轮对话超时到用户以为服务崩了。拒绝时把
+「怎么继续」写清楚（用 `offset` 翻页、用 `root` 缩小范围），模型照做就行。
+"""
+
+from __future__ import annotations
+
+import os
+import stat
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Final
+
+#: 单次读取的文件大小上限。超过就让模型换个方式（翻页/搜索），不截断返回：
+#: 截断后模型会以为「文件就到这儿」，据此给出错误结论 —— 这比读不到更糟。
+MAX_FILE_BYTES: Final[int] = 1_000_000
+
+#: 单次读取的行数上限（`read_file` 的 `limit` 参数上限）。
+MAX_READ_LINES: Final[int] = 2000
+
+#: `list_directory` 的深度上限。目录树是指数展开的，5 层已经能刷出几万行。
+MAX_LIST_DEPTH: Final[int] = 5
+
+#: `list_directory` 单次最多列多少个条目。
+MAX_LIST_ENTRIES: Final[int] = 500
+
+#: `search_files` 单次最多返回多少个匹配。
+MAX_SEARCH_RESULTS: Final[int] = 500
+
+#: 默认返回的匹配数（文档 6.2 定的 100）。
+DEFAULT_SEARCH_RESULTS: Final[int] = 100
+
+#: 遍历时跳过的目录名。全是「放了几万个文件、但和用户的问题无关」的熟客：
+#: 列一遍 `node_modules` 既慢又没信息量，还会把真正相关的文件挤出名额。
+IGNORED_DIR_NAMES: Final[frozenset[str]] = frozenset(
+    {
+        ".git",
+        ".hg",
+        ".svn",
+        ".venv",
+        "venv",
+        "node_modules",
+        "__pycache__",
+        ".mypy_cache",
+        ".pytest_cache",
+        ".ruff_cache",
+        ".tox",
+        ".idea",
+        ".vscode",
+    }
+)
+
+#: 工具的墙钟上限（秒）。文件 IO 本身不设超时（见 DSH `filesystem.md`
+#: `## No timeouts on file IO`），但**遍历**可能超：网络盘上列一个深目录
+#: 会卡几十秒，用户那边看到的是「服务没反应」。所以按操作给不同预算。
+LIST_TIMEOUT_S: Final[float] = 10.0
+READ_TIMEOUT_S: Final[float] = 15.0
+SEARCH_TIMEOUT_S: Final[float] = 20.0
+
+
+class FileAccessError(Exception):
+    """路径被拒或 IO 失败。
+
+    故意**不是** `AppError`：这类错误只会在工具内部产生并转成
+    `ToolResult(ok=False)`，不会走到 HTTP 错误映射。如果它漏到了路由层，
+    那说明我们漏了转换 —— 让它变成 500 比伪装成「用户输入错误」更好查。
+    """
+
+
+@dataclass(frozen=True)
+class FileOutcome:
+    """一个文件工具的产出：给模型看的正文 + 只进 SSE 轨迹的结构化信息。"""
+
+    content: str
+    data: dict[str, Any] = field(default_factory=dict)
+
+
+# ------------------------------------------------------------------ 路径沙箱
+
+
+def resolve_in_root(root: Path, user_path: str) -> Path:
+    """把模型给的路径解析成 `root` 下的**真实**路径；越界一律抛 `FileAccessError`。
+
+    接受相对路径与绝对路径两种写法：模型经常把「刚才列出来的绝对路径」直接
+    塞回来，只认相对路径会让它反复失败。但两种写法都要过同一道包含性检查，
+    所以绝对路径不会成为后门。
+    """
+    base = root.resolve()
+    text = (user_path or "").strip()
+    if not text:
+        text = "."
+    if "\x00" in text:
+        raise FileAccessError("路径里有空字节，不是合法路径。")
+
+    candidate = Path(text).expanduser()
+    if not candidate.is_absolute():
+        candidate = base / candidate
+    try:
+        resolved = candidate.resolve()
+    except (OSError, RuntimeError) as exc:
+        raise FileAccessError(f"路径无法解析：{text}（{exc}）") from exc
+
+    if not _is_within(resolved, base):
+        raise FileAccessError(
+            f"{text} 不在工作目录 {base} 内。只能访问这个目录里的文件，不要尝试目录之外的路径。"
+        )
+    return resolved
+
+
+def _is_within(path: Path, base: Path) -> bool:
+    """`path` 是 `base` 或它的后代。
+
+    用 `is_relative_to`（3.9+）而不是 `str(path).startswith(str(base))`：
+    后者会把 `/data/work2` 当成 `/data/work` 的子路径。
+    """
+    try:
+        return path == base or path.is_relative_to(base)
+    except (OSError, ValueError):  # pragma: no cover - 不同盘符在 Windows 上会抛
+        return False
+
+
+def _relative_display(path: Path, root: Path) -> str:
+    """展示用的相对路径，统一用 `/` 分隔（Windows 上也一样，回答里更好读）。"""
+    try:
+        rel = path.relative_to(root.resolve())
+    except ValueError:  # pragma: no cover - 理论上不会发生，包含性已保证
+        return path.as_posix()
+    return rel.as_posix()
+
+
+def _human_size(size: int) -> str:
+    if size < 1024:
+        return f"{size} B"
+    value = float(size)
+    for unit in ("KB", "MB", "GB"):
+        value /= 1024.0
+        if value < 1024.0 or unit == "GB":
+            return f"{value:.1f} {unit}"
+    return f"{value:.1f} GB"  # pragma: no cover - 循环总会 return
+
+
+def _decode(raw: bytes) -> tuple[str, bool]:
+    """按 UTF-8 解码；不是合法 UTF-8 时替换并**返回标记**。
+
+    静默替换是最坏的一种：模型读到的内容里夹着 `\ufffd`，它会以为原文就是这样，
+    从而引用出一个不存在的字符。所以这里必须把「替换过」这件事传出去，
+    由调用方在正文里明确写一句提示。
+    """
+    try:
+        return raw.decode("utf-8"), False
+    except UnicodeDecodeError:
+        return raw.decode("utf-8", errors="replace"), True
+
+
+def _require_regular_file(path: Path, display: str) -> None:
+    """只允许普通文件。
+
+    没有这一条，`read_file("/root/dev/zero")` 会无限返回、`/root/fifo` 会一直阻塞
+    到超时 —— 两者都表现为「服务卡住」，而根因和「路径」这件事毫无关系，最难查。
+    """
+    try:
+        info = path.stat()
+    except FileNotFoundError as exc:
+        raise FileAccessError(f"文件不存在：{display}") from exc
+    except OSError as exc:
+        raise FileAccessError(f"读不了 {display}：{type(exc).__name__}: {exc}") from exc
+    if not stat.S_ISREG(info.st_mode):
+        raise FileAccessError(f"{display} 不是普通文件（可能是目录、设备或管道），不读它。")
+
+
+def _read_bytes(path: Path, display: str) -> bytes:
+    """读文件内容。
+
+    带 `O_NOFOLLOW`：`resolve()` 与 `open()` 之间有一小段时间，符号链接可以被换掉
+    （TOCTOU）。单用户本机应用基本碰不到，但加一个 flag 就挡掉了，而且失败时
+    报的错能直接说明是「变成了符号链接」，不必去猜。
+    """
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError as exc:
+        raise FileAccessError(f"打不开 {display}：{type(exc).__name__}: {exc}") from exc
+    try:
+        with os.fdopen(fd, "rb") as handle:
+            return handle.read(MAX_FILE_BYTES + 1)
+    except OSError as exc:
+        raise FileAccessError(f"读 {display} 时出错：{type(exc).__name__}: {exc}") from exc
+
+
+# ------------------------------------------------------------------ 工具 1：列表
+
+
+def list_directory(root: Path, path: str = ".", depth: int = 1) -> FileOutcome:
+    """列目录树，每行「类型 + 大小 + 名字」，最多 `depth` 层。"""
+    target = resolve_in_root(root, path)
+    if not target.is_dir():
+        raise FileAccessError(f"{path or '.'} 不是目录。想知道它是什么内容，请用 read_file。")
+
+    level_limit = max(1, min(int(depth), MAX_LIST_DEPTH))
+    lines: list[str] = [f"{_relative_display(target, root) or '.'}/"]
+    count = 0
+    truncated = False
+
+    stack: list[tuple[Path, int]] = [(target, 1)]
+    while stack:
+        directory, level = stack.pop(0)
+        try:
+            entries = sorted(directory.iterdir(), key=lambda p: (not p.is_dir(), p.name.lower()))
+        except OSError as exc:
+            lines.append(f"{'  ' * level}! 读不了这个目录：{type(exc).__name__}")
+            continue
+        for entry in entries:
+            if count >= MAX_LIST_ENTRIES:
+                truncated = True
+                break
+            if entry.name in IGNORED_DIR_NAMES:
+                continue
+            indent = "  " * level
+            if entry.is_symlink() and not _is_within(entry.resolve(), root.resolve()):
+                # 指向外面的链接：既不列进去，也不悄悄当普通文件。
+                lines.append(f"{indent}[LINK] {entry.name}（指向工作目录之外，已跳过）")
+                count += 1
+                continue
+            if entry.is_dir():
+                lines.append(f"{indent}[DIR] {entry.name}/")
+                count += 1
+                if level < level_limit:
+                    stack.append((entry, level + 1))
+            else:
+                try:
+                    size = entry.stat().st_size
+                except OSError:
+                    size = 0
+                lines.append(f"{indent}[FILE] {_human_size(size)} {entry.name}")
+                count += 1
+        if truncated:
+            break
+
+    if truncated:
+        lines.append(
+            f"（只列了前 {MAX_LIST_ENTRIES} 个条目。目录太大，用 path 指定子目录，"
+            "或把 depth 调小。）"
+        )
+    return FileOutcome(
+        content="\n".join(lines),
+        data={
+            "path": _relative_display(target, root) or ".",
+            "entries": count,
+            "depth": level_limit,
+            "truncated": truncated,
+        },
+    )
+
+
+# ------------------------------------------------------------------ 工具 2：读取
+
+
+def read_file(
+    root: Path,
+    path: str,
+    offset: int = 1,
+    limit: int = MAX_READ_LINES,
+) -> FileOutcome:
+    """按行读文件，正文带行号（`行号<TAB>内容`），支持 `offset` / `limit` 翻页。"""
+    target = resolve_in_root(root, path)
+    display = _relative_display(target, root) or path
+    _require_regular_file(target, display)
+
+    if offset < 1:
+        raise FileAccessError(f"offset 从 1 开始计数，收到的是 {offset}。")
+    if limit < 1:
+        raise FileAccessError(f"limit 必须大于 0，收到的是 {limit}。")
+    line_limit = min(int(limit), MAX_READ_LINES)
+
+    raw = _read_bytes(target, display)
+    if len(raw) > MAX_FILE_BYTES:
+        raise FileAccessError(
+            f"{display} 超过单次读取上限（{_human_size(MAX_FILE_BYTES)}）。"
+            "请改用 search_files 找到相关位置，或用 offset/limit 分段读。"
+        )
+
+    text, replaced = _decode(raw)
+    lines = text.splitlines()
+    total = len(lines)
+    start = offset - 1
+    if start >= total:
+        raise FileAccessError(
+            f"{display} 只有 {total} 行，offset={offset} 已经超出末尾。"
+            "改成 1 从头读，或先 list_directory 确认文件大小。"
+        )
+    end = min(start + line_limit, total)
+    numbered = [f"{index}\t{lines[index - 1]}" for index in range(start + 1, end + 1)]
+
+    notes: list[str] = []
+    remaining = total - end
+    if remaining > 0:
+        notes.append(f"（还有 {remaining} 行未显示，用 offset={end + 1} 继续读）")
+    if replaced:
+        notes.append("（该文件含非 UTF-8 字节，无法解码的部分已用 \ufffd 代替）")
+
+    content = "\n".join(numbered + notes)
+    return FileOutcome(
+        content=content,
+        data={
+            "path": display,
+            "total_lines": total,
+            "offset": offset,
+            "returned_lines": end - start,
+            "remaining_lines": remaining,
+            "bytes": len(raw),
+            "encoding_replaced": replaced,
+        },
+    )
+
+
+# ------------------------------------------------------------------ 工具 3：搜索
+
+
+def _validate_pattern(pattern: str) -> str:
+    """`glob` 模式本身也能越界（`../../**/*.md`），所以它也要过一遍检查。"""
+    text = (pattern or "").strip()
+    if not text:
+        raise FileAccessError("pattern 不能是空的。例如 **/*.md 或 *.pdf。")
+    if "\x00" in text:
+        raise FileAccessError("pattern 里有空字节，不是合法模式。")
+    if text.startswith(("/", "\\")) or (len(text) > 1 and text[1] == ":"):
+        raise FileAccessError(f"pattern 只能是相对模式，不要带盘符或开头的斜杠：{text}")
+    parts = text.replace("\\", "/").split("/")
+    if any(part == ".." for part in parts):
+        raise FileAccessError(f"pattern 里不能用 ..：{text}。用 root 参数指定子目录。")
+    return text
+
+
+def search_files(
+    root: Path,
+    pattern: str,
+    path: str = ".",
+    max_results: int = DEFAULT_SEARCH_RESULTS,
+) -> FileOutcome:
+    """按 glob 模式找文件，返回匹配的**相对路径**列表。"""
+    text = _validate_pattern(pattern)
+    base = resolve_in_root(root, path)
+    if not base.is_dir():
+        raise FileAccessError(f"{path or '.'} 不是目录，没法在它下面搜索。")
+
+    limit = max(1, min(int(max_results), MAX_SEARCH_RESULTS))
+    matches: list[str] = []
+    truncated = False
+    try:
+        for candidate in base.glob(text):
+            if len(matches) >= limit:
+                truncated = True
+                break
+            if candidate.name in IGNORED_DIR_NAMES:
+                continue
+            try:
+                if candidate.is_symlink() and not _is_within(candidate.resolve(), root.resolve()):
+                    continue
+                if not candidate.is_file():
+                    continue
+            except OSError:
+                continue
+            relative = candidate.relative_to(base)
+            if any(part in IGNORED_DIR_NAMES for part in relative.parts[:-1]):
+                continue
+            matches.append(_relative_display(candidate, root))
+    except OSError as exc:
+        raise FileAccessError(f"搜索 {text} 时出错：{type(exc).__name__}: {exc}") from exc
+
+    matches.sort()
+    if not matches:
+        return FileOutcome(
+            content=f"在 {_relative_display(base, root) or '.'}/ 下没有匹配 {text} 的文件。",
+            data={"pattern": text, "root": _relative_display(base, root) or ".", "count": 0},
+        )
+
+    lines = [f"匹配 {text} 的文件（{len(matches)} 个）："]
+    lines.extend(matches)
+    if truncated:
+        lines.append(f"（只返回了前 {limit} 个，用 max_results 或 root 缩小范围）")
+    return FileOutcome(
+        content="\n".join(lines),
+        data={
+            "pattern": text,
+            "root": _relative_display(base, root) or ".",
+            "count": len(matches),
+            "truncated": truncated,
+        },
+    )
+
+
+__all__ = [
+    "DEFAULT_SEARCH_RESULTS",
+    "FileAccessError",
+    "FileOutcome",
+    "IGNORED_DIR_NAMES",
+    "LIST_TIMEOUT_S",
+    "MAX_FILE_BYTES",
+    "MAX_LIST_DEPTH",
+    "MAX_LIST_ENTRIES",
+    "MAX_READ_LINES",
+    "MAX_SEARCH_RESULTS",
+    "READ_TIMEOUT_S",
+    "SEARCH_TIMEOUT_S",
+    "list_directory",
+    "read_file",
+    "resolve_in_root",
+    "search_files",
+]

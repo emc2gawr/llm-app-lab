@@ -62,6 +62,7 @@ from lab.api.schemas import (
     ExtractResponse,
     UsageOut,
 )
+from lab.api.settings_routes import register_settings_routes
 from lab.api.sse import (
     KEEPALIVE_INTERVAL_S,
     chunk_payload,
@@ -526,6 +527,7 @@ def create_app(
     register_rag_routes(app)
     # W6.5 二期：自定义 provider 的 CRUD + `/v1/models`。
     register_provider_routes(app)
+    register_settings_routes(app)
     # W6.5 补 3：对话页的多会话读写。
     register_chat_routes(app)
     # W7-D4：带工具调用的 Agent 端点（SSE，多下发工具轨迹帧）。

@@ -69,3 +69,24 @@ class ConcurrencyLimitError(AppError):
     """本地并发上限已满：请求在队列里等超时，属于「我们自己保护自己」。"""
 
     code = "concurrency_limit"
+
+
+class InvalidWorkingDirectory(AppError):
+    """用户提交的工作目录不合法：相对路径、空串、指向文件、无法解析。
+
+    单独建类而不是复用 `ConfigError`：`ConfigError` 在 `api/errors.py` 里映射成
+    500（语义是「服务端配置坏了」），而这条是**用户在设置页填错了**，必须是 422。
+    混用会让「路径打错了」看起来像「服务挂了」，也会让 500 监控里混进用户输入错误。
+    """
+
+    code = "invalid_working_directory"
+
+
+class WorkingDirectoryNotFound(AppError):
+    """用户提交的工作目录不存在。
+
+    404 而不是 422：请求体格式没问题，是「那个东西不存在」。前端拿到 404 可以
+    直接说「这个目录不存在，请检查是不是还没创建」，不需要解析文案。
+    """
+
+    code = "working_directory_not_found"

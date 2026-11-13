@@ -55,6 +55,7 @@ from fastapi import Depends, FastAPI, Request
 from fastapi.responses import StreamingResponse
 from sqlalchemy import select
 
+from lab import workspace
 from lab.agent.loop import (
     AgentEvent,
     AgentFinished,
@@ -632,6 +633,15 @@ async def _build_response(
     # 注册表"对不上，模型可能调到一个刚被摘掉的工具。
     manager = getattr(request.app.state, "mcp_manager", None)
     mcp_specs = manager.tool_specs() if manager is not None else None
+
+    # 工作目录同理：从设置文件读**当次请求**的值，而不是缓存一份到 `app.state`。
+    # 用户改完设置期望下一个问题就生效，缓存会让「我明明改了，它还说没权限」
+    # 一直持续到重启进程。读一个几十字节的 JSON 比一次模型调用便宜六个数量级。
+    #
+    # 配过但目录现在不在（改名/拔了移动硬盘）时仍然把 root 传下去：
+    # 工具会注册，每次调用返回「请到设置页重新选择」。让工具凭空消失的话，
+    # 用户看到的症状和「从来没配过」一模一样，无从排查。
+    file_root = workspace.configured_root()
     registry: ToolRegistry = build_default_registry(
         usage_ledger=ledger,
         circuit_breaker=getattr(client, "cooldown", None),
@@ -644,6 +654,7 @@ async def _build_response(
         ),
         get_chunk_context=functools.partial(_get_chunk_context, session=session),
         mcp_tools=mcp_specs,
+        file_root=file_root,
     )
 
     events = run_agent(

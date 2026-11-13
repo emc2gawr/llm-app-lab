@@ -67,6 +67,10 @@ _STATUS_BY_CODE: dict[str, int] = {
     # W6.5 补 3：按 id 找会话/资源时那条记录不存在。404 而不是 500——这是
     # 「那个东西不存在」，不是服务坏了；也不该 422，因为请求体本身没毛病。
     "conversation_not_found": 404,
+    # W8-B2：设置页里的工作目录。相对路径/指向文件/空串是用户输入问题（422），
+    # 目录不存在是 404 —— 都不是 500，不该让用户以为服务挂了。
+    "invalid_working_directory": 422,
+    "working_directory_not_found": 404,
     # W7 补：知识库删文档时那条记录不存在。理由同上。
     "document_not_found": 404,
     "app_error": 500,
