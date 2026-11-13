@@ -1,13 +1,21 @@
 /**
- * 设置抽屉 —— 两页：访问令牌 / 模型提供商。
+ * 设置抽屉 —— 两页：模型提供商 / 访问令牌（最后这页按需出现）。
  *
  * 为什么把原来的「令牌」面板扩成两页 tabs，而不是新加一个 tab 到左侧导航：
  * 交接文档 §0.3 记过「5 tab 被推翻两次最终 4 页」——左侧那四个是**工作区**
  * （对话 / 检索 / 问答 / 运行），而令牌和提供商都是**配置**，用完就关。
  * 把配置塞进工作区导航会让「我在哪一页」这件事变模糊。
  *
+ * **「工作目录」为什么不在设置里**（W8-F2 第二轮改的）：它决定模型能读
+ * 哪些文件，而这件事和「发这条消息要不要用工具」是同一个决定，所以在
+ * 输入框左下角、只在任务档出现。塞进设置里要用户先想起有这么个抽屉，
+ * 而他真正在做的动作是在对话框里打字。
+ *
  * 为什么用 Sheet 而不是 Dialog：仓库里没装 `dialog.tsx`（`sheet.tsx` 是基于
  * Radix Dialog 封装的），硬写一个 Dialog 会引入两套并存的无障碍实现。
+ *
+ * 为什么后端没要求令牌时连 tablist 都不画：那时抽屉里只有提供商一页，
+ * 一个撑满宽度的单 tab 看起来像按钮、点了什么都不会发生。
  *
  * 安全边界（交接文档 §7.2）：**访问令牌**只存 `localStorage`，不发往任何第三方；
  * **提供商密钥**只存服务端 `data/providers.json`，永远不回传浏览器（见
@@ -53,8 +61,10 @@ export function SettingsSheet() {
     authRequired,
   } = useAppState()
 
-  // 后端不要令牌时，唯一的一页就是提供商 —— 别让选中态停在一个不存在的页上。
-  const activeTab = authRequired ? settingsTab : "providers"
+  // 后端不要令牌时「访问令牌」页不存在 —— 别让选中态停在一个不存在的页上。
+  // 提供商页永远都在，所以它就是兜底。
+  const activeTab =
+    settingsTab === "token" && !authRequired ? "providers" : settingsTab
 
   return (
     <Sheet open={settingsOpen} onOpenChange={setSettingsOpen}>
@@ -70,8 +80,8 @@ export function SettingsSheet() {
           <SheetTitle>设置</SheetTitle>
           <SheetDescription>
             {authRequired
-              ? "访问令牌存在这台浏览器；提供商的密钥只存在服务端。"
-              : "提供商的密钥只存在服务端，不会回传到浏览器。"}
+              ? "令牌存在这台浏览器；提供商密钥只存在服务端。"
+              : "提供商密钥只存在服务端，不会回传到浏览器。"}
           </SheetDescription>
         </SheetHeader>
 
@@ -80,14 +90,22 @@ export function SettingsSheet() {
         <Tabs
           value={activeTab}
           onValueChange={(next) => {
-            setSettingsTab(next === "token" ? "token" : "providers")
+            // 取值来自我们自己写的 TabTrigger，这里只做一次收窄给 TS 看。
+            if (next === "token") {
+              setSettingsTab(next)
+              return
+            }
+            setSettingsTab("providers")
           }}
           className="min-h-0 flex-1 gap-3 px-4"
         >
+          {/* 只有两页都在时才画 tablist。只剩提供商一页时它是个撑满宽度、
+              点了没反应的框 —— 按本文件头注释那条理由（"单页 tablist 是装饰品"）
+              直接不渲染，提供商页铺满整个抽屉。 */}
           {authRequired ? (
             <TabsList className="w-full">
-              <TabsTrigger value="token">访问令牌</TabsTrigger>
               <TabsTrigger value="providers">模型提供商</TabsTrigger>
+              <TabsTrigger value="token">访问令牌</TabsTrigger>
             </TabsList>
           ) : null}
 

@@ -50,6 +50,10 @@ export type ErrorCode =
   | "invalid_provider"
   | "provider_conflict"
   | "provider_not_found"
+  | "invalid_working_directory"
+  | "working_directory_not_found"
+  | "directory_picker_unavailable"
+  | "directory_picker_busy"
   | "app_error"
   | "internal_error"
 
@@ -770,6 +774,100 @@ export function discoverProviderModels(
 ): Promise<DiscoverModelsResponse> {
   return request<DiscoverModelsResponse>(
     `/admin/providers/${encodeURIComponent(providerId)}/models:discover`,
+    { method: "POST", signal }
+  )
+}
+
+// ---------------------------------------------------------------------------
+// 设置 · 工作目录（W8-B2）
+// ---------------------------------------------------------------------------
+
+/**
+ * 工作目录的三个状态。
+ *
+ * `missing` 与 `unset` **必须分开**：前者是「你配过 X，它现在不在了」，后者是
+ * 「你没配过」。合并成一个"没设置"会让用户以为配置丢了、重配一遍，然后完全
+ * 想不通为什么模型还是读不到文件。
+ */
+export type WorkingDirectoryState = "unset" | "ok" | "missing"
+
+export type WorkingDirectoryResponse = {
+  /** 配过的绝对路径；`state === "unset"` 时为 null。 */
+  working_directory: string | null
+  state: WorkingDirectoryState
+  /**
+   * 设置文件本身的问题（被手改成非法 JSON、读不了等）。只在 GET 里可能出现：
+   * 写入路径成功之后不会有问题。
+   */
+  problem: string | null
+}
+
+/** 读当前设置。设置抽屉打开时调一次。 */
+export function fetchWorkingDirectory(
+  signal?: AbortSignal
+): Promise<WorkingDirectoryResponse> {
+  return request<WorkingDirectoryResponse>("/admin/settings", { signal })
+}
+
+/**
+ * 保存工作目录。后端会校验「绝对路径 + 目录已存在」，不合规回 422/404。
+ *
+ * 响应体就是最新的完整状态，所以调用处直接拿它覆盖本地 state，不用再补一次 GET。
+ */
+export function setWorkingDirectory(
+  path: string,
+  signal?: AbortSignal
+): Promise<WorkingDirectoryResponse> {
+  return request<WorkingDirectoryResponse>("/admin/settings/working-directory", {
+    method: "PUT",
+    body: { path },
+    signal,
+  })
+}
+
+/**
+ * 清空工作目录。**单独一个 DELETE**，不是 `PUT {path: null}`。
+ *
+ * 后端的理由是「输入框清空后误点保存不能把配置抹掉」；前端这边还要多一层：
+ * 界面上必须有一个明确的「取消设置」按钮，否则用户永远猜不到怎么清空。
+ */
+export function clearWorkingDirectory(
+  signal?: AbortSignal
+): Promise<WorkingDirectoryResponse> {
+  return request<WorkingDirectoryResponse>("/admin/settings/working-directory", {
+    method: "DELETE",
+    signal,
+  })
+}
+
+/**
+ * 新建一个工作区（建在服务端数据目录的 `workspaces/` 下）并切过去。
+ *
+ * 响应直接就是新状态，所以调用方拿到之后不需要再 GET 一次。
+ */
+export function createWorkspace(
+  name: string,
+  signal?: AbortSignal
+): Promise<WorkingDirectoryResponse> {
+  return request<WorkingDirectoryResponse>("/admin/settings/workspaces", {
+    method: "POST",
+    body: { name },
+    signal,
+  })
+}
+
+/**
+ * 让服务端弹一个系统原生的「选择文件夹」对话框。
+ *
+ * 返回 `null` 表示用户取消了 —— 这与"出错"必须分开：取消时什么都不能动，
+ * 出错时要让用户看到原因。这个请求会一直挂到用户关掉对话框（服务端上限
+ * 600 秒），所以**不要给它设前端超时**（本仓的 `request` 本来也没有超时）。
+ */
+export function pickWorkingDirectory(
+  signal?: AbortSignal
+): Promise<WorkingDirectoryResponse | null> {
+  return request<WorkingDirectoryResponse | null>(
+    "/admin/settings/working-directory/pick",
     { method: "POST", signal }
   )
 }

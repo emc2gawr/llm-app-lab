@@ -3,15 +3,18 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   ApiError,
   fetchHealth,
+  fetchWorkingDirectory,
   getApiToken,
   setApiToken,
   type HealthPayload,
+  type WorkingDirectoryResponse,
 } from "@/lib/api"
 import {
   AppStateContext,
   type AppStateValue,
   type HealthState,
   type SettingsTab,
+  type WorkingDirectoryState,
 } from "@/lib/app-state"
 
 /**
@@ -31,6 +34,10 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
   // 递增的 nonce 让 refreshHealth 能强制重跑 effect，而不用把 fetch 逻辑
   // 复制一份到回调里（那份副本迟早会和 effect 里的版本不一致）。
   const [probeNonce, setProbeNonce] = useState(0)
+  const [workspace, setWorkspace] = useState<WorkingDirectoryState>({
+    phase: "loading",
+  })
+  const [workspaceNonce, setWorkspaceNonce] = useState(0)
 
   // reportHealth 要读"当前 phase"但不想把它放进依赖（理由见该回调内注释），
   // 所以镜像一份到 ref。用 effect 同步而不是渲染期直接赋值：
@@ -72,6 +79,50 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
       controller.abort()
     }
   }, [probeNonce])
+
+  // 工作目录：与健康探针同样的形状（AbortController + 静默忽略取消）。
+  // 依赖里带 token：先打开对话页再填令牌的话，第一次请求必然是 401，
+  // 填完令牌必须自动重拉，否则选择器会一直显示"工作目录未知"。
+  useEffect(() => {
+    const controller = new AbortController()
+    let cancelled = false
+
+    fetchWorkingDirectory(controller.signal)
+      .then((data: WorkingDirectoryResponse) => {
+        if (!cancelled) {
+          setWorkspace({ phase: "ready", data })
+        }
+      })
+      .catch((error: unknown) => {
+        if (cancelled) {
+          return
+        }
+        if (error instanceof ApiError && error.code === "aborted") {
+          return
+        }
+        setWorkspace({
+          phase: "error",
+          error:
+            error instanceof ApiError
+              ? error
+              : new ApiError("network_error", "无法连接到后端服务"),
+        })
+      })
+
+    return () => {
+      cancelled = true
+      controller.abort()
+    }
+  }, [workspaceNonce, token])
+
+  const refreshWorkspace = useCallback(() => {
+    setWorkspace({ phase: "loading" })
+    setWorkspaceNonce((current) => current + 1)
+  }, [])
+
+  const applyWorkspace = useCallback((data: WorkingDirectoryResponse) => {
+    setWorkspace({ phase: "ready", data })
+  }, [])
 
   const refreshHealth = useCallback(() => {
     // 状态切换放在事件回调里（而不是 effect 里），既符合 lint 规则，
@@ -129,6 +180,9 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
       openSettings,
       settingsTab,
       setSettingsTab,
+      workspace,
+      refreshWorkspace,
+      applyWorkspace,
     }),
     [
       health,
@@ -140,6 +194,9 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
       settingsOpen,
       openSettings,
       settingsTab,
+      workspace,
+      refreshWorkspace,
+      applyWorkspace,
     ]
   )
 

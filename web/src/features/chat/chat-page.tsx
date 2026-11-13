@@ -25,6 +25,20 @@
  * 「非流式」= 一次性返回。这是唯一能当场对照「流式逐字到达 / 非流式一次给全」
  * 的地方，删掉任何一个这页就从对照实验退化成聊天框。两条路径都记用量。
  *
+ * **W8-F2：顶部加「对话 / 任务」两档模式，左下角加工作目录选择器。**
+ *
+ * 原来输入框里有一个「工具」开关，语义是"这次要不要让模型调工具"。实际用下来
+ * 它的问题是**和别的东西挤在一起**：同一行里既有它、又有模型选择器、又有发送键，
+ * 而它一旦开着就每轮多花几倍 token，藏在输入框里容易被忘掉。改成顶部的两档
+ * 模式，是因为它其实是**整通对话的形态**，不是一条消息的参数：
+ *
+ * - 对话：纯聊天，不带任何工具。想快速问一句、翻译、改写时用它。
+ * - 任务：模型可以调工具（知识库检索、算术、工单、文件、MCP）。它会自己决定
+ *   调不调，但**只有这一档才提供工具**。
+ *
+ * 档位放在页面顶部而不是输入框里，还有一个实际理由：切换它意味着"接下来这通
+ * 对话的性质变了"，用户应该在心里明确地做这个动作，而不是在按发送前顺手一点。
+ *
  * 流式路径的三个坑（都是踩过的）：
  * 1. `: ping` 心跳注释行必须跳过 —— `JSON.parse("ping")` 会抛；
  * 2. 请求号只在响应头 `X-Request-ID` 里，响应体全是 chunk；
@@ -38,6 +52,7 @@ import {
   CheckIcon,
   CopyIcon,
   EllipsisIcon,
+  MessageSquareIcon,
   RotateCcwIcon,
   SquareIcon,
   WrenchIcon,
@@ -58,17 +73,11 @@ import { Textarea } from "@/components/ui/textarea"
 import { useChatWorkspace } from "@/features/chat/chat-workspace-context"
 import { ModelPicker } from "@/features/chat/model-picker"
 import { ToolSteps } from "@/features/chat/tool-steps"
+import { WorkspacePicker } from "@/features/chat/workspace-picker"
 import type { ChatTurn, TurnMeta } from "@/features/chat/use-chat"
 import { useAppState } from "@/lib/app-state"
 import { formatInt, formatMs, formatUsd } from "@/lib/format"
 import { cn } from "cn"
-
-/** 空对话时贴在输入框上方的示例，点一下填进输入框。 */
-const EXAMPLES = [
-  "用一句话介绍你自己",
-  "把「今天天气不错」翻译成英文",
-  "用三句话解释什么是 RAG",
-]
 
 export function ChatPage() {
   const { openSettings } = useAppState()
@@ -92,6 +101,12 @@ export function ChatPage() {
     agentEnabled,
     setAgentEnabled,
   } = useChatWorkspace()
+
+  // 档位就是原来那个"工具开关"的两种取值，只是现在它有名字了。
+  const mode: "chat" | "task" = agentEnabled ? "task" : "chat"
+  function setMode(next: "chat" | "task") {
+    setAgentEnabled(next === "task")
+  }
 
   const listRef = useRef<HTMLDivElement | null>(null)
   /** 用户是否贴着底部。往上翻看旧消息时，新字进来不该把他拽回底部。 */
@@ -130,7 +145,10 @@ export function ChatPage() {
           否则用户看不出自己在哪一通里。没有话题时不占位置。 */}
       {activeTitle ? (
         <div className="flex shrink-0 items-center gap-2 px-1 pb-2">
-          <h1 className="min-w-0 truncate font-medium text-sm" title={activeTitle}>
+          <h1
+            className="min-w-0 flex-1 truncate font-medium text-sm"
+            title={activeTitle}
+          >
             {activeTitle}
           </h1>
         </div>
@@ -145,7 +163,7 @@ export function ChatPage() {
         onScroll={handleScroll}
       >
         {turns.length === 0 ? (
-          <EmptyState />
+          <EmptyState mode={mode} onPick={setDraft} />
         ) : (
           <div className="mx-auto flex w-full max-w-3xl flex-col gap-6 py-4">
             {turns.map((turn, index) => (
@@ -191,22 +209,15 @@ export function ChatPage() {
             </div>
           ) : null}
 
-          {turns.length === 0 ? (
-            <div className="flex flex-wrap items-center justify-center gap-1.5 pb-2">
-              {EXAMPLES.map((text) => (
-                <Button
-                  key={text}
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  className="text-muted-foreground"
-                  onClick={() => setDraft(text)}
-                >
-                  {text}
-                </Button>
-              ))}
-            </div>
-          ) : null}
+          {/* 模式开关放在输入框正上方、居中。
+              这个位置是刻意的：空对话时它正好落在 hero 标题下方（和参考图的
+              顺序一致），开始对话后它常驻输入框上方 —— 用户改主意时不用回头
+              找，"我现在在哪个档、怎么换"始终在那一个位置。
+              会话进行中就禁止切档：切了会让同一通对话里既有带工具的轮次、又有
+              不带的，回看时完全看不出哪句是查过资料说的。 */}
+          <div className="flex justify-center pb-2">
+            <ModeSwitch mode={mode} onChange={setMode} disabled={busy} />
+          </div>
 
           <form
             onSubmit={(event) => {
@@ -237,6 +248,11 @@ export function ChatPage() {
                 )}
               />
               <div className="flex items-center gap-1 pt-1">
+                {/* 工作目录只在任务档出现：对话档不调任何工具，摆一个选
+                    文件的入口只会让人以为这次提问能读文件。
+                    详见 workspace-picker.tsx。 */}
+                {mode === "task" ? <WorkspacePicker /> : null}
+
                 {/* 次要动作收进 ⋯：非流式是「对照实验」用的，不是每次都要点。
                     它留在这一页（交接文档 §8.1 要求），但不该和发送键抢位置。 */}
                 <DropdownMenu>
@@ -262,33 +278,6 @@ export function ChatPage() {
                     </DropdownMenuItem>
                   </DropdownMenuContent>
                 </DropdownMenu>
-
-                {/* 工具模式开关。
-                    放在 ⋯ 与模型选择器之间的空档里：它是「这次怎么问」的
-                    一个额外决定，既不该和发送键抢主位，也不该藏进菜单
-                    （藏进去用户永远想不起来有它）。
-                    开着时用 primary 观感，让状态一眼可辨 —— 这个开关会让
-                    每次提问多花几倍 token，不能让它悄悄开着。 */}
-                <Button
-                  type="button"
-                  variant={agentEnabled ? "secondary" : "ghost"}
-                  size="sm"
-                  className={cn(
-                    "h-7 gap-1 rounded-full px-2 text-xs",
-                    agentEnabled ? "text-foreground" : "text-muted-foreground"
-                  )}
-                  aria-pressed={agentEnabled}
-                  aria-label={agentEnabled ? "关闭工具调用" : "开启工具调用"}
-                  title={
-                    agentEnabled
-                      ? "工具调用已开启：模型会自己决定查知识库 / 算数 / 查工单"
-                      : "开启后模型可以调用工具（检索知识库、计算、查工单等）"
-                  }
-                  onClick={() => setAgentEnabled(!agentEnabled)}
-                >
-                  <WrenchIcon className="size-3.5" />
-                  工具
-                </Button>
 
                 {/* 模型选择贴在发送键左边（参考图的位置），用 ghost 观感，
                     让它看起来像输入框的一部分而不是一个表单控件。 */}
@@ -352,7 +341,25 @@ export function ChatPage() {
  * `min-h-full grid place-items-center`：内容少时垂直居中，内容超高时（390px
  * 矮屏）仍然是正常的从顶部开始滚，不会被裁掉。
  */
-function EmptyState() {
+function EmptyState({
+  mode,
+  onPick,
+}: {
+  mode: "chat" | "task"
+  onPick: (text: string) => void
+}) {
+  // 示例只在"任务"档给：那一档要做的事是具体的（查知识库、读文件、算数），
+  // 用户需要知道"它到底能干什么"；"对话"档就是聊天，给三条示例反而让这页
+  // 看起来像一个通用聊天框 —— 而它本来不是。
+  const examples =
+    mode === "task"
+      ? [
+          "看看这个工作目录里有哪些 markdown 文件",
+          "帮我算一下 2025 年成本涨 30% 后是多少",
+          "查一下 TK-1002 这张工单现在什么情况",
+        ]
+      : []
+
   return (
     <div className="grid min-h-full place-items-center px-2 py-8">
       <div className="flex max-w-md flex-col items-center gap-3 text-center">
@@ -361,8 +368,28 @@ function EmptyState() {
         </div>
         <p className="font-medium text-xl">你好，我是 LLM App Lab</p>
         <p className="text-muted-foreground text-sm">
-          从一个问题开始。下面随便点一句，或者直接输入你自己的。
+          {mode === "task"
+            ? "现在是任务模式：模型会自己决定要不要查知识库、算数、读文件。"
+            : "现在是对话模式：纯聊天，模型不会调用任何工具。"}
         </p>
+        {examples.length > 0 ? (
+          <div className="flex flex-wrap items-center justify-center gap-1.5 pt-1">
+            {examples.map((text) => (
+              <Button
+                key={text}
+                type="button"
+                variant="outline"
+                size="sm"
+                className="text-muted-foreground"
+                onClick={() => {
+                  onPick(text)
+                }}
+              >
+                {text}
+              </Button>
+            ))}
+          </div>
+        ) : null}
       </div>
     </div>
   )
@@ -466,6 +493,76 @@ function CopyAction({ text }: { text: string }) {
     >
       {copied ? <CheckIcon /> : <CopyIcon />}
     </Button>
+  )
+}
+
+/**
+ * 顶部那两档模式：对话 / 任务。
+ *
+ * 为什么是"两档"而不是"一个开关"：开关只能表达"开/关"，读者要在脑子里先记住
+ * 关的时候是什么行为。两档各自有名字，用户在按下去之前就知道会发生什么。
+ *
+ * 为什么不用 `Tabs`：`Tabs` 的语义是"切内容面板"，这里切的是**同一页的行为**，
+ * 面板没变。用 `role="group"` + `aria-pressed`，屏幕阅读器会念成"按下/未按下
+ * 的按钮组"，这才是实际语义。
+ *
+ * 为什么"任务"档要看工作目录：任务档才提供文件工具，而没配工作目录时那三个
+ * 工具压根不注册（见 `build_default_registry(file_root=...)`）。用户选了"任务"
+ * 却发现模型读不了文件，是这个界面最容易产生的误解，所以这一档下面要直接
+ * 写出当前能用的工具范围。
+ */
+function ModeSwitch({
+  mode,
+  onChange,
+  disabled,
+}: {
+  mode: "chat" | "task"
+  onChange: (next: "chat" | "task") => void
+  disabled: boolean
+}) {
+  return (
+    <div
+      role="group"
+      aria-label="对话模式"
+      className="inline-flex items-center gap-0.5 rounded-full bg-muted/60 p-0.5"
+    >
+      <button
+        type="button"
+        aria-pressed={mode === "chat"}
+        disabled={disabled}
+        onClick={() => {
+          onChange("chat")
+        }}
+        className={cn(
+          "inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs transition-colors",
+          "disabled:pointer-events-none disabled:opacity-50",
+          mode === "chat"
+            ? "bg-background font-medium text-foreground shadow-sm"
+            : "text-muted-foreground hover:text-foreground"
+        )}
+      >
+        <MessageSquareIcon className="size-3.5" />
+        对话
+      </button>
+      <button
+        type="button"
+        aria-pressed={mode === "task"}
+        disabled={disabled}
+        onClick={() => {
+          onChange("task")
+        }}
+        className={cn(
+          "inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs transition-colors",
+          "disabled:pointer-events-none disabled:opacity-50",
+          mode === "task"
+            ? "bg-background font-medium text-foreground shadow-sm"
+            : "text-muted-foreground hover:text-foreground"
+        )}
+      >
+        <WrenchIcon className="size-3.5" />
+        任务
+      </button>
+    </div>
   )
 }
 

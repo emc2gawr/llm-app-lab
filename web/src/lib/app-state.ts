@@ -13,11 +13,32 @@
 
 import { createContext, useContext } from "react"
 
-import type { ApiError, HealthPayload } from "@/lib/api"
+import type {
+  ApiError,
+  HealthPayload,
+  WorkingDirectoryResponse,
+} from "@/lib/api"
 
 export type HealthState =
   | { phase: "loading" }
   | { phase: "ok"; payload: HealthPayload }
+  | { phase: "error"; error: ApiError }
+
+/**
+ * 工作目录的三态。
+ *
+ * 它放在全局状态里，而不是让每个要用它的组件各自 `useWorkingDirectory()`：
+ * 这个仓里现在有三处要显示工作目录（侧栏页脚摘要、输入框选择器、设置抽屉），
+ * 各自持一份会有两个真问题 ——
+ *
+ * 1. **写后不同步**。在输入框里改完目录，侧栏摘要还写着"未设置工作目录"，
+ *    直到用户手动刷新页面。这个 bug 我实测撞到过。
+ * 2. **三份 GET**。打开对话页要打三次 `/admin/settings`，而它是个几乎不变的
+ *    配置。放在这一层只打一次。
+ */
+export type WorkingDirectoryState =
+  | { phase: "loading" }
+  | { phase: "ready"; data: WorkingDirectoryResponse }
   | { phase: "error"; error: ApiError }
 
 export type AppStateValue = {
@@ -43,21 +64,42 @@ export type AppStateValue = {
   token: string
   /** 保存并立即生效；传空串等于清除。 */
   saveToken: (next: string) => void
-  /** 设置抽屉是否打开。里面有两页：访问令牌、模型提供商。 */
+  /** 设置抽屉是否打开。里面有三页：工作目录、模型提供商、访问令牌。 */
   settingsOpen: boolean
   setSettingsOpen: (open: boolean) => void
-  /** 打开设置并直接落在某一页。左下角的「模型提供商」入口用这个。 */
+  /** 打开设置并直接落在某一页。左下角的设置入口和 401 提示都用这个。 */
   openSettings: (tab: SettingsTab) => void
   /** 当前选中哪一页。 */
   settingsTab: SettingsTab
   setSettingsTab: (tab: SettingsTab) => void
+  /**
+   * 当前工作目录。三处显示共用同一份，写操作之后一起变。
+   *
+   * 为什么不放进设置抽屉的局部状态：工作目录不是"设置页的参数"，而是
+   * **输入框旁边那个选择器的值**——它属于每一次提问，不属于某一页。
+   */
+  workspace: WorkingDirectoryState
+  /** 重新拉一次。设置抽屉的"重试"与侧栏的"重新检测"都调它。 */
+  refreshWorkspace: () => void
+  /**
+   * 把写接口的响应直接落地。
+   *
+   * `PUT` / `DELETE` 的响应体就是最新完整状态，所以写完之后不需要再 GET 一次；
+   * 补一次 GET 除了多一个 RTT，在"刚保存完、目录又被删了"这种时序里还会让
+   * 界面闪一下"目录找不到了"，用户会以为是保存动作弄坏的。
+   */
+  applyWorkspace: (data: WorkingDirectoryResponse) => void
 }
 
 /**
  * 设置抽屉的两页。
  *
- * `token` 页只在后端配了 `API_TOKEN` 时才显示（见 settings-sheet.tsx）：
- * 没配时那一栏填什么都不影响任何请求，是纯噪音。
+ * - `providers`：模型提供商（运行时登记第三方 OpenAI 兼容网关）
+ * - `token`：访问令牌，**只在后端配了 `API_TOKEN` 时才显示**（见
+ *   settings-sheet.tsx）：没配时那一栏填什么都不影响任何请求，是纯噪音。
+ *
+ * **工作目录不在这里**：它决定模型能读哪些文件，属于「这次提问要不要用
+ * 工具」的一部分，入口在输入框左下角（只有任务档出现）。
  */
 export type SettingsTab = "token" | "providers"
 
