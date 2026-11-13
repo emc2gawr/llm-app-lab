@@ -25,6 +25,7 @@ import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 from lab import paths
 from lab.app import docker as docker_mod
@@ -371,6 +372,89 @@ def _check_upstream() -> CheckResult:
     return CheckResult("LLM 上游", True, detail=f"{base} 可达（HTTP {status}）")
 
 
+def _check_mcp_servers() -> CheckResult:
+    """逐台连一遍用户配的 MCP 服务器。
+
+    为什么要真连：配置文件合法不代表服务器能起来。npx 包名打错、node 版本
+    不对、http 服务器没部署 —— 这些只有连一次才暴露。而 MCP 服务器是唯一
+    一类由用户在 JSON 里自己配、我们只在启动那一刻才去连的依赖，配错了
+    `lab serve` 只留一行 warning，用户不翻日志根本不知道工具为什么用不了。
+
+    阻断语义：全部连不上才阻断。一台搜索服务器挂了不该让整个应用起不来 ——
+    这和 manager 里「单台失败只跳过该台」是同一套判断。
+    """
+    import asyncio
+    import concurrent.futures
+
+    from lab.mcp import config as mcp_config
+    from lab.mcp.manager import build_manager
+
+    configs, problems = mcp_config.load_with_problems()
+    if not configs:
+        if problems:
+            detail = "\n".join(f"· {item}" for item in problems)
+            return CheckResult(
+                "MCP 服务器",
+                False,
+                detail=f"配置文件里有 {len(problems)} 处问题",
+                fix=f"检查 {mcp_config.servers_path()}：\n{detail}",
+            )
+        return CheckResult("MCP 服务器", True, detail="没有配置（不影响使用）")
+
+    async def _probe() -> list[Any]:
+        manager = build_manager(configs)
+        await manager.start()
+        try:
+            return list(manager.diagnostics())
+        finally:
+            await manager.stop()
+
+    try:
+        diagnostics = asyncio.run(_probe())
+    except RuntimeError:
+        # 已经在事件循环里（未来若从 Web 端点调 doctor），换线程跑。
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            diagnostics = pool.submit(lambda: asyncio.run(_probe())).result()
+
+    connected = [item for item in diagnostics if item.connected]
+    broken = [item for item in diagnostics if not item.connected]
+    total = len(diagnostics)
+
+    if not broken:
+        tools = sum(item.tool_count for item in connected)
+        if total == 1:
+            detail = f"已连上，共 {tools} 个工具"
+        else:
+            detail = f"{total} 台全部连上，共 {tools} 个工具"
+        return CheckResult("MCP 服务器", True, detail=detail)
+
+    lines: list[str] = []
+    for item in broken:
+        lines.append(f"· {item.label}（{item.server_id}）：{item.error}")
+        if item.detail:
+            lines.extend(f"  {line}" for line in item.detail.splitlines())
+
+    if not connected:
+        return CheckResult(
+            "MCP 服务器",
+            False,
+            detail=f"{total} 台都连不上",
+            fix="\n".join(lines)
+            + "\n改好 mcp-servers.json 后重跑 lab doctor；暂时用不到就先设 enabled=false。",
+        )
+
+    # 部分失败**不能**标成 passed=True：那一支不打印 fix 明细，用户看到
+    # 「2 台连不上」之后就没了 —— 哪台、为什么，全看不到。blocking=False
+    # 才是「不影响整体但要看一眼」，和端口占用走的是同一支。
+    return CheckResult(
+        "MCP 服务器",
+        False,
+        blocking=False,
+        detail=f"{len(connected)}/{total} 台可用，{len(broken)} 台连不上",
+        fix="\n".join(lines) + "\n其余服务器不受影响，仍可正常使用。",
+    )
+
+
 def _check_port(port: int) -> CheckResult:
     from lab.app.serve import port_is_free
 
@@ -410,6 +494,7 @@ def _collect(port: int) -> Report:
         ("数据库连接", _check_database_connection),
         ("迁移版本", _check_migrations),
         ("LLM 上游", _check_upstream),
+        ("MCP 服务器", _check_mcp_servers),
         ("端口", lambda: _check_port(port)),
     ]
     for name, check in checks:

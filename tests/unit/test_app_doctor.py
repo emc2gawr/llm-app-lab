@@ -554,7 +554,7 @@ def test_port_check_free(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_collect_runs_all_checks_in_order(monkeypatch: pytest.MonkeyPatch, isolated: Path) -> None:
-    """**必须跑完十条**：用户想知道「一共有几个问题」，
+    """**必须跑完所有检查**：用户想知道「一共有几个问题」，
     而不是修一个、再跑一次、发现还有第二个。"""
     names: list[str] = [
         "_check_data_dir",
@@ -566,13 +566,14 @@ def test_collect_runs_all_checks_in_order(monkeypatch: pytest.MonkeyPatch, isola
         "_check_database_connection",
         "_check_migrations",
         "_check_upstream",
+        "_check_mcp_servers",
     ]
     for name in names:
         monkeypatch.setattr(dr, name, lambda _n=name: dr.CheckResult(_n, True))
     monkeypatch.setattr(dr, "_check_port", lambda p: dr.CheckResult("端口", True))
 
     report = dr._collect(8000)
-    assert len(report.results) == 10
+    assert len(report.results) == 11
 
 
 def test_collect_survives_a_probe_that_raises(
@@ -588,7 +589,7 @@ def test_collect_survives_a_probe_that_raises(
         monkeypatch.setattr(dr, name, lambda: dr.CheckResult("ok", True))
 
     report = dr._collect(8000)
-    assert len(report.results) == 10
+    assert len(report.results) == 11
     assert any("探针炸了" in r.detail for r in report.results)
 
 
@@ -823,3 +824,237 @@ def test_upstream_still_checks_when_the_key_comes_from_the_shell(
 
     assert result.passed is True
     assert "跳过" not in result.detail
+
+
+# ----------------------------------------------------------------- MCP 服务器
+def _diagnostic(
+    server_id: str,
+    *,
+    connected: bool = True,
+    tools: int = 1,
+    error: str = "",
+    detail: str = "",
+    label: str = "",
+) -> object:
+    from lab.mcp.manager import ServerDiagnostic
+
+    return ServerDiagnostic(
+        server_id=server_id,
+        label=label or server_id,
+        connected=connected,
+        tool_count=tools if connected else 0,
+        error=error,
+        detail=detail,
+    )
+
+
+def _fake_mcp(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    configs: list[object],
+    diagnostics: list[object],
+    problems: list[str] | None = None,
+) -> list[str]:
+    """把 MCP 的配置层与连接层都换成替身，记下 start/stop 的调用顺序。"""
+    from lab.mcp import config as mcp_config
+    from lab.mcp import manager as mcp_manager
+
+    calls: list[str] = []
+    monkeypatch.setattr(
+        mcp_config,
+        "load_with_problems",
+        lambda: (configs, list(problems or [])),
+    )
+    monkeypatch.setattr(mcp_config, "servers_path", lambda: Path("/tmp/mcp-servers.json"))
+
+    class _FakeManager:
+        def __init__(self, given: object) -> None:
+            calls.append("init")
+
+        async def start(self) -> None:
+            calls.append("start")
+
+        async def stop(self) -> None:
+            calls.append("stop")
+
+        def diagnostics(self) -> list[object]:
+            return list(diagnostics)
+
+    monkeypatch.setattr(mcp_manager, "build_manager", _FakeManager)
+    return calls
+
+
+def test_mcp_without_any_config_is_not_a_problem(
+    isolated: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """没配 MCP 服务器是正常状态，不该报红。
+
+    B1 之前所有用户都是这个状态 —— 加一条检查不能把老用户全变成"诊断失败"。
+    """
+    from lab.mcp import config as mcp_config
+
+    monkeypatch.setattr(mcp_config, "load_with_problems", lambda: ([], []))
+    result = dr._check_mcp_servers()
+    assert result.passed is True
+    assert result.blocking is True  # 通过项 blocking 无意义，保持默认
+    assert "没有配置" in result.detail
+
+
+def test_mcp_config_file_errors_are_reported_with_the_file_path(
+    isolated: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """配置文件本身写坏了，要说清是哪一行、文件在哪。"""
+    monkeypatch.setattr("lab.mcp.config.load_with_problems", lambda: ([], ["第 2 台超时越界"]))
+    monkeypatch.setattr("lab.mcp.config.servers_path", lambda: Path("/tmp/mcp.json"))
+    result = dr._check_mcp_servers()
+    assert result.passed is False
+    assert "1 处问题" in result.detail
+    assert "/tmp/mcp.json" in result.fix
+    assert "第 2 台超时越界" in result.fix
+
+
+def test_mcp_single_healthy_server_says_how_many_tools(
+    isolated: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """一台时不能说「1 台都连上了」—— 那是病句。"""
+    _fake_mcp(
+        monkeypatch,
+        configs=[object()],
+        diagnostics=[_diagnostic("exa", tools=4)],
+    )
+    result = dr._check_mcp_servers()
+    assert result.passed is True
+    assert result.detail == "已连上，共 4 个工具"
+
+
+def test_mcp_several_healthy_servers_aggregate_tool_counts(
+    isolated: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _fake_mcp(
+        monkeypatch,
+        configs=[object(), object()],
+        diagnostics=[_diagnostic("a", tools=3), _diagnostic("b", tools=5)],
+    )
+    result = dr._check_mcp_servers()
+    assert result.passed is True
+    assert "2 台全部连上" in result.detail
+    assert "8 个工具" in result.detail
+
+
+def test_mcp_all_servers_down_blocks_and_lists_each_one(
+    isolated: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """全挂是阻断项：用户的工具全废了，必须停下来让他修。"""
+    _fake_mcp(
+        monkeypatch,
+        configs=[object(), object()],
+        diagnostics=[
+            _diagnostic("a", connected=False, error="a 连接失败：FileNotFoundError"),
+            _diagnostic(
+                "b",
+                connected=False,
+                error="b 连接失败：McpError: Connection closed",
+                detail="服务器输出：\n  Error: cannot install package",
+                label="第二台",
+            ),
+        ],
+    )
+    result = dr._check_mcp_servers()
+    assert result.passed is False
+    assert result.blocking is True
+    assert "2 台都连不上" in result.detail
+    assert "FileNotFoundError" in result.fix
+    assert "cannot install package" in result.fix
+    assert "enabled=false" in result.fix  # 给出"暂时关掉"的出路
+
+
+def test_mcp_partial_failure_is_a_warning_with_details(
+    isolated: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """部分失败是最常见的情形，必须能看出是哪台、为什么。
+
+    第一版把这一支标成 `passed=True`，于是 `_print_report` 不会打印 fix 明细，
+    用户只看到「1/3 台可用」—— 哪台坏了、为什么坏，一个字都没有。
+    现在必须是 `passed=False, blocking=False`（走「!」那一支）。
+    """
+    _fake_mcp(
+        monkeypatch,
+        configs=[object() for _ in range(3)],
+        diagnostics=[
+            _diagnostic("fs", tools=16),
+            _diagnostic("broken", connected=False, error="broken 连接失败：FileNotFoundError"),
+            _diagnostic("slow", connected=False, error="slow 连接失败：McpError: 已关闭"),
+        ],
+    )
+    result = dr._check_mcp_servers()
+    assert result.passed is False
+    assert result.blocking is False
+    assert "1/3 台可用" in result.detail
+    assert "FileNotFoundError" in result.fix
+    assert "其余服务器不受影响" in result.fix
+
+
+def test_mcp_partial_failure_does_not_fail_the_whole_report(
+    isolated: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """一台搜索服务器挂了，不该让 `lab doctor` 退出码变 1。
+
+    否则 `lab doctor && lab serve` 这种脚本写法会在地雷上停住，
+    而应用其实完全能用。
+    """
+    _fake_mcp(
+        monkeypatch,
+        configs=[object(), object()],
+        diagnostics=[
+            _diagnostic("fs", tools=16),
+            _diagnostic("broken", connected=False, error="broken 连接失败：boom"),
+        ],
+    )
+    report = dr.Report(results=[dr._check_mcp_servers()])
+    assert report.ok is True
+
+
+def test_mcp_probe_always_stops_the_connections(
+    isolated: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """连完必须关。
+
+    真机上每台服务器都是一个 node 子进程，doctor 连完不关会留下孤儿进程 ——
+    而 doctor 恰恰是用户"感觉不对劲就来跑一下"的命令，跑几次就攒一堆。
+    """
+    calls = _fake_mcp(monkeypatch, configs=[object()], diagnostics=[_diagnostic("a")])
+    dr._check_mcp_servers()
+    assert calls == ["init", "start", "stop"]
+
+
+def test_mcp_manager_crash_becomes_one_failed_check(
+    isolated: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """连接层整个炸了，也只能变成一条失败结果，不能让 doctor 断在中途。"""
+    monkeypatch.setattr("lab.mcp.config.load_with_problems", lambda: ([object()], []))
+    monkeypatch.setattr("lab.mcp.config.servers_path", lambda: Path("/tmp/mcp.json"))
+
+    def _boom(given: object) -> object:
+        raise RuntimeError("忘了装 npx")
+
+    monkeypatch.setattr("lab.mcp.manager.build_manager", _boom)
+    report = dr.Report(results=[dr._safe("MCP 服务器", dr._check_mcp_servers)])
+    assert len(report.results) == 1
+    assert report.results[0].name == "MCP 服务器"
+    assert report.results[0].passed is False
+    assert "RuntimeError" in report.results[0].detail
+
+
+def test_mcp_check_is_registered_in_collect(
+    isolated: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """光有函数不算接上：`_collect` 的列表里得有它。"""
+    from lab.mcp import config as mcp_config
+
+    monkeypatch.setattr(mcp_config, "load_with_problems", lambda: ([], []))
+    report = dr._collect(port=8000)
+    names = [item.name for item in report.results]
+    assert "MCP 服务器" in names
+    # 顺序：MCP 在「LLM 上游」之后、「端口」之前 —— 都是外部依赖，
+    # 但 MCP 是本机的，放在端口这种纯本地检查前面。
+    assert names.index("LLM 上游") < names.index("MCP 服务器") < names.index("端口")
