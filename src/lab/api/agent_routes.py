@@ -624,6 +624,14 @@ async def _build_response(
     # 工具注册表**每请求一份**：两个 RAG 工具要闭包捕获本次的 session 与检索依赖，
     # 做成模块级单例就会把上一个请求的 session 漏给下一个请求（连接池踩踏）。
     # 成本可忽略：7 个闭包 + 一张 dict。
+    #
+    # MCP 工具相反：连接是进程级的长连接（`npx` 冷启动要几秒到几十秒，每次请求重连
+    # 等于每问一句话先卡十秒），所以管理器挂在 `app.state` 上、由 lifespan 起停；
+    # 这里只取**当次请求的快照**。取快照而不是直接引用管理器内部的列表：请求跑的
+    # 过程中管理器可能被 reload（配置变更），那会让"发给模型的 schema"与"执行时的
+    # 注册表"对不上，模型可能调到一个刚被摘掉的工具。
+    manager = getattr(request.app.state, "mcp_manager", None)
+    mcp_specs = manager.tool_specs() if manager is not None else None
     registry: ToolRegistry = build_default_registry(
         usage_ledger=ledger,
         circuit_breaker=getattr(client, "cooldown", None),
@@ -635,6 +643,7 @@ async def _build_response(
             reranker=reranker,
         ),
         get_chunk_context=functools.partial(_get_chunk_context, session=session),
+        mcp_tools=mcp_specs,
     )
 
     events = run_agent(

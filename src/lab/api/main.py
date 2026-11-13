@@ -30,6 +30,7 @@ import logging
 import time
 import uuid
 from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -75,6 +76,8 @@ from lab.core.metrics import MetricsRegistry
 from lab.core.usage import UsageLedger, UsageRecord
 from lab.paths import web_assets_dir
 from lab.providers.base import LLMResponse, StreamUsage
+
+logger = logging.getLogger(__name__)
 
 APP_NAME = "llm-app-lab"
 APP_VERSION = "0.2.0"
@@ -433,6 +436,44 @@ async def _sse_stream(
         _close_iterator(iterator)
 
 
+@asynccontextmanager
+async def _mcp_lifespan(app: FastAPI) -> AsyncIterator[None]:
+    """应用生命周期里管 MCP 服务器的连接。
+
+    为什么必须放在 lifespan 而不是"第一次用到时懒加载"：
+
+    * MCP 服务器大多是 `npx` 起的子进程，冷启动 2～30 秒。放在请求路径里就是
+      "用户问第一句话，先卡十秒"；放在 lifespan 里，这段时间和 uvicorn 启动
+      重叠，用户看到的是"启动慢一点"而不是"提问没反应"。
+    * **子进程要有人收尸**。懒加载方案下没人知道该在什么时候 `close()`，
+      进程退出时留下一堆孤儿 node 进程 —— 这是本地应用最招骂的一类 bug。
+
+    连不上任何服务器都不该让应用起不来：`start()` 内部逐台隔离，失败只记
+    诊断（`lab doctor` 会把它们打出来）。没有配置文件时管理器是空的，
+    `start()` 立刻返回，等于这条路不存在 —— 没配 MCP 的用户行为完全不变。
+
+    `lab.mcp.manager` 在函数里 import：它会把 `mcp` SDK（连带 anyio /
+    jsonschema / httpx-sse）拉进来，而 `lab.api.main` 是 `lab doctor`、
+    `lab init` 都会 import 的模块。A3 实测过"重依赖只在用时 import"能把
+    `import lab.paths` 从 1.4 秒降到 0.1 秒，这里沿用同一取向。
+    """
+    from lab.mcp.manager import build_manager
+
+    manager = build_manager()
+    app.state.mcp_manager = manager
+    try:
+        await manager.start()
+    except Exception:  # noqa: BLE001 —— MCP 是增强功能，坏了也不能让服务起不来
+        logger.exception("MCP 服务器初始化失败，本次不带 MCP 工具运行")
+    try:
+        yield
+    finally:
+        try:
+            await manager.stop()
+        except Exception:  # noqa: BLE001 —— 关闭阶段的异常不该覆盖真正的退出原因
+            logger.exception("关闭 MCP 服务器时出错")
+
+
 def create_app(
     *,
     cors_origins: list[str] | None = None,
@@ -465,6 +506,7 @@ def create_app(
         title="llm-app-lab API",
         version=APP_VERSION,
         description="把 W1 的 LLMClient 包成 HTTP 服务：非流式 / SSE 流式 / 结构化输出。",
+        lifespan=_mcp_lifespan,
     )
     # 中间件注册顺序（后注册的越靠外层）：Metrics → AccessLog → RequestId → CORS。
     # Metrics 放最外层，才能统计到包含访问日志、请求 ID、CORS 在内的完整请求耗时。

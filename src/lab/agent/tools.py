@@ -22,6 +22,7 @@ from __future__ import annotations
 import ast
 import inspect
 import json
+import logging
 import math
 import operator
 from collections.abc import Awaitable, Callable, Sequence
@@ -30,6 +31,8 @@ from types import UnionType
 from typing import Any, Final, Literal, Union, get_args, get_origin, get_type_hints
 
 from pydantic import BaseModel
+
+logger = logging.getLogger(__name__)
 
 ToolKind = Literal["read", "write", "dangerous"]
 """工具的危险等级。
@@ -630,13 +633,19 @@ def build_default_registry(
     circuit_breaker: Any = None,
     search_knowledge: Callable[[str, str, int], Awaitable[ToolResult]] | None = None,
     get_chunk_context: Callable[[int, int], Awaitable[ToolResult]] | None = None,
+    mcp_tools: Sequence[ToolSpec] | None = None,
 ) -> ToolRegistry:
     """造一个带全部内置工具的注册表。
 
-    四个依赖都是**注入**而不是在工具内部 import：`UsageLedger` / `CircuitBreaker`
+    五个依赖都是**注入**而不是在工具内部 import：`UsageLedger` / `CircuitBreaker`
     是 API 层 `Depends` 管理的实例，工具自己 import 会拿到另一个对象，账本对不上、
     熔断状态对不上；检索需要 `AsyncSession` + `Embedder`，更是只能由调用方提供。
     这样也顺带让工具层能在没有数据库、没有网络的单测里跑 —— 传假函数就行。
+
+    `mcp_tools` 是**当次请求的工具快照**（B1-4）。为什么不在这里 import
+    `lab.mcp.manager` 自己去拿：MCP 服务器是进程级的长连接，而注册表是每请求一份
+    （见 `agent_routes` 里那句注释），注册表自己去连会变成"每问一句话重连一次
+    npx"。所以快照由调用方传进来，这一层只负责登记。
     """
     registry = ToolRegistry()
 
@@ -872,6 +881,16 @@ def build_default_registry(
             else:
                 parts.append("熔断状态：所有部署正常（无记录）")
         return ToolResult(content="；".join(parts), data=payload)
+
+    # ------------------------------------------------- 5. MCP 服务器带进来的工具
+    # 名字在 manager 那边已经拼好 `mcp__{server}__{tool}` 前缀并去重过，这里只登记。
+    # 仍然兜住 ValueError：这个参数是公开的，手写的 spec 可能撞名；而"一个工具撞名"
+    # 不该让整轮对话 500 —— 模型少一个工具还能用别的，对话直接失败就什么都没有了。
+    for mcp_spec in mcp_tools or ():
+        try:
+            registry.register(mcp_spec)
+        except ValueError:
+            logger.warning("跳过重名的 MCP 工具：%s", mcp_spec.name)
 
     return registry
 
