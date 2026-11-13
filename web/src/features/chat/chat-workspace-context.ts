@@ -23,7 +23,11 @@
 import { createContext, useContext } from "react"
 
 import type { ModelCatalogState } from "@/features/chat/use-model-catalog"
-import type { ChatState, ChatTurn } from "@/features/chat/use-chat"
+import type {
+  ChatState,
+  ChatTurn,
+  PendingApproval,
+} from "@/features/chat/use-chat"
 import type { SessionListState } from "@/features/chat/use-chat-sessions"
 import type { ConversationSummary } from "@/lib/api"
 
@@ -74,6 +78,20 @@ export type ChatWorkspaceValue = {
    */
   retryStream: (text: string, agent?: boolean) => void
   stop: () => void
+  /**
+   * 正在等用户答复的写操作审批。
+   *
+   * 正常情况下最多一张（后端一步里只串行执行工具），但用数组是因为
+   * "理论上只会有一张"这种假设一旦破了，界面上少显示一张就是静默丢事件。
+   */
+  pendingApprovals: PendingApproval[]
+  /** 正在提交答复的审批 id；没有提交中的就是 null。 */
+  answeringId: string | null
+  /** 答复一张审批卡。 */
+  answerApproval: (
+    approvalId: string,
+    decision: "allowed-once" | "rejected"
+  ) => void
   /** 撤回最后若干条消息，用于「重试」。 */
   rewindTo: (count: number) => void
 

@@ -70,6 +70,7 @@ import {
 } from "@/components/ui/dropdown-menu"
 import { Spinner } from "@/components/ui/spinner"
 import { Textarea } from "@/components/ui/textarea"
+import { ApprovalCard } from "@/features/chat/approval-card"
 import { useChatWorkspace } from "@/features/chat/chat-workspace-context"
 import { ModelPicker } from "@/features/chat/model-picker"
 import { ToolSteps } from "@/features/chat/tool-steps"
@@ -100,6 +101,9 @@ export function ChatPage() {
     activeTitle,
     agentEnabled,
     setAgentEnabled,
+    pendingApprovals,
+    answeringId,
+    answerApproval,
   } = useChatWorkspace()
 
   // 档位就是原来那个"工具开关"的两种取值，只是现在它有名字了。
@@ -208,6 +212,19 @@ export function ChatPage() {
               />
             </div>
           ) : null}
+
+          {/* 审批卡挂在输入框正上方（模式开关上面）：它是整页唯一**阻塞**
+              的东西 —— 模型停在那里等答复，120 秒后自动变成拒绝。放进消息流
+              会随滚动移出屏幕，用户只看到"对话卡住了"。详见 approval-card.tsx。 */}
+          {pendingApprovals.map((item) => (
+            <ApprovalCard
+              key={item.approvalId}
+              request={item}
+              argumentsText={item.argumentsText}
+              busy={answeringId === item.approvalId}
+              onAnswer={(decision) => answerApproval(item.approvalId, decision)}
+            />
+          ))}
 
           {/* 模式开关放在输入框正上方、居中。
               这个位置是刻意的：空对话时它正好落在 hero 标题下方（和参考图的

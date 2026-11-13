@@ -51,6 +51,8 @@ export type ErrorCode =
   | "provider_conflict"
   | "provider_not_found"
   | "invalid_working_directory"
+  /** 审批登记处没初始化（应用没走正常启动流程，只有直接构造 app 时才会发生）。 */
+  | "approval_unavailable"
   | "working_directory_not_found"
   | "directory_picker_unavailable"
   | "directory_picker_busy"
@@ -845,6 +847,25 @@ export function clearWorkingDirectory(
  *
  * 响应直接就是新状态，所以调用方拿到之后不需要再 GET 一次。
  */
+/**
+ * 答复一个写操作的审批请求。
+ *
+ * 返回 `{applied}`：`false` 表示这张单子已经不在登记处了（用户双击、
+ * 或 120 秒已过）。**这不算错误** —— 后端刻意返回 200 而不是 404，
+ * 因为"我点了，它生效了"就是用户对这件事的全部认知，弹个错只会让他
+ * 以为自己点错、再点一次。所以这里也不抛异常，只在返回值里说。
+ */
+export function respondToApproval(
+  approvalId: string,
+  decision: "allowed-once" | "rejected",
+  signal?: AbortSignal
+): Promise<{ applied: boolean; approval_id: string }> {
+  return request<{ applied: boolean; approval_id: string }>(
+    `/v1/agent/approvals/${encodeURIComponent(approvalId)}`,
+    { method: "POST", body: { decision }, signal }
+  )
+}
+
 export function createWorkspace(
   name: string,
   signal?: AbortSignal
@@ -1364,6 +1385,37 @@ export type AgentToolCall = {
   arguments: string
 }
 
+/**
+ * 一次写操作在等用户批准。
+ *
+ * 帧里**没有工具参数副本**：参数已经在前面那条 `tool_call` 帧里给过了，
+ * 再带一份只会有两个版本对不上的风险（后端 `_approval_frame` 的 docstring
+ * 写了同一件事）。界面要展示参数就从 `toolCallId` 去找那条 `tool_call`。
+ */
+export type AgentApprovalRequest = {
+  step: number
+  /** 这条审批单的 id。答复它时要原样回传。 */
+  approvalId: string
+  /** 对应哪一次工具调用。用来把审批和已经出现的工具卡片连起来。 */
+  toolCallId: string
+  toolName: string
+  /** 参数的简短预览（后端截到 400 字）。只用于日志式的摘要展示。 */
+  preview: string
+}
+
+/**
+ * 审批的结局。前两个是**用户**给的，后三个是**服务端**产生的。
+ *
+ * 界面必须把它们分开说：`rejected` 是"你不让"，`unavailable` 是"没人答复"，
+ * `cancelled` 是"会话断了"。混成一句"操作失败"，用户会以为工具自己坏了，
+ * 然后反复重试一个永远不会通过的操作。
+ */
+export type AgentApprovalOutcome =
+  | "allowed-once"
+  | "rejected"
+  | "cancelled"
+  | "unavailable"
+
 /** 一次工具执行结果。`blocked` 是护栏拦下的重复调用，不是失败。 */
 export type AgentToolResult = {
   step: number
@@ -1374,6 +1426,14 @@ export type AgentToolResult = {
   content: string
   error: string | null
   durationMs: number
+  /**
+   * 这次调用的审批结局。`null`/缺省表示"这次调用不需要审批"（读工具）。
+   *
+   * 必须和 `ok` 分开：`ok === false` 有六七种原因（审批被拒、参数错误、
+   * 路径越界、超时……），其中只有审批那几种是用户自己做的决定。混在一起
+   * 显示成"失败"，用户会以为是自己没填对参数。
+   */
+  approval: AgentApprovalOutcome | null
 }
 
 /** 护栏为什么停下。`final` 之外的两个都意味着答案是被截断的。 */
@@ -1393,6 +1453,7 @@ type StreamAgentOptions = ChatRequest & {
   onUsage?: (usage: Usage) => void
   onToolCall?: (event: AgentToolCall) => void
   onToolResult?: (event: AgentToolResult) => void
+  onApprovalRequest?: (event: AgentApprovalRequest) => void
   onFinished?: (event: AgentFinished) => void
 }
 
@@ -1426,6 +1487,31 @@ function readToolResult(record: Record<string, unknown>): AgentToolResult {
     content: readString(record, "content"),
     error: typeof error === "string" ? error : null,
     durationMs: readNumber(record, "duration_ms"),
+    approval: readApprovalOutcome(record.approval),
+  }
+}
+
+const APPROVAL_OUTCOMES: readonly AgentApprovalOutcome[] = [
+  "allowed-once",
+  "rejected",
+  "cancelled",
+  "unavailable",
+]
+
+function readApprovalOutcome(value: unknown): AgentApprovalOutcome | null {
+  if (typeof value !== "string") {
+    return null
+  }
+  return APPROVAL_OUTCOMES.find((item) => item === value) ?? null
+}
+
+function readApprovalRequest(record: Record<string, unknown>): AgentApprovalRequest {
+  return {
+    step: readNumber(record, "step"),
+    approvalId: readString(record, "approval_id"),
+    toolCallId: readString(record, "tool_call_id"),
+    toolName: readString(record, "tool_name"),
+    preview: readString(record, "preview"),
   }
 }
 
@@ -1444,7 +1530,8 @@ function readFinished(record: Record<string, unknown>): AgentFinished {
  * 流式对话 + 工具调用（`POST /v1/agent/chat`）。
  *
  * 与 `streamChat` 的差别只有一个：这个端点在正文帧之外**多下发几种带
- * `type` 的帧**（`tool_call` / `tool_result` / `agent_finished`），正文仍然走
+ * `type` 的帧**（`tool_call` / `tool_result` / `approval_request` /
+ * `agent_finished`），正文仍然走
  * `choices[0].delta.content`。所以分派顺序必须是「先看 type，再看 OpenAI
  * 字段」—— 反过来会把工具帧当成空正文悄悄丢掉，页面看起来一切正常，只是
  * 永远不显示它调了什么。
@@ -1460,6 +1547,7 @@ export async function streamAgent(options: StreamAgentOptions): Promise<string> 
     onUsage,
     onToolCall,
     onToolResult,
+    onApprovalRequest,
     onFinished,
     signal,
     ...payload
@@ -1479,6 +1567,10 @@ export async function streamAgent(options: StreamAgentOptions): Promise<string> 
       }
       if (type === "tool_result") {
         onToolResult?.(readToolResult(frame))
+        return
+      }
+      if (type === "approval_request") {
+        onApprovalRequest?.(readApprovalRequest(frame))
         return
       }
       if (type === "agent_finished") {

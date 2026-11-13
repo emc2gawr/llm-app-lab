@@ -21,8 +21,11 @@ import { useAppState } from "@/lib/app-state"
 import {
   ApiError,
   chatCompletion,
+  respondToApproval,
   streamAgent,
   streamChat,
+  type AgentApprovalOutcome,
+  type AgentApprovalRequest,
   type AgentStopReason,
   type ChatMessage,
   type Usage,
@@ -54,6 +57,13 @@ export type ToolStep = {
   content: string
   error: string | null
   durationMs: number
+  /**
+   * 这次调用的审批结局。`null` 表示不需要审批（读工具）或还在等。
+   *
+   * 必须和 `ok` 分开：`ok === false` 有六七种原因，其中只有审批那几种是
+   * 用户自己做过的决定。混在一起说成"失败"，用户会去找参数错误。
+   */
+  approval: AgentApprovalOutcome | null
 }
 
 /** 一条助手消息的调用元信息。两条路径都可能有 usage，流式拿不到时为空。 */
@@ -118,6 +128,19 @@ type TurnDraft = {
   stopReason?: AgentStopReason
 }
 
+/**
+ * 一张等待答复的审批卡。
+ *
+ * 除了帧里给的字段，还带上 `arguments`：审批帧刻意不带参数副本（见
+ * `api.ts` 里 `AgentApprovalRequest` 的说明），但界面上必须让用户看见
+ * "它到底要做什么"。所以注册时按 `toolCallId` 去轨迹里捞一次原文，
+ * 捞不到就退回帧里的 `preview`。
+ */
+export type PendingApproval = AgentApprovalRequest & {
+  /** 参数原文。空串表示没找到那次 `tool_call`。 */
+  argumentsText: string
+}
+
 export type ChatTurn = {
   id: string
   role: "user" | "assistant"
@@ -161,6 +184,17 @@ export function useChat() {
   const { reportHealth } = useAppState()
   const [state, setState] = useState<ChatState>({ phase: "idle" })
   const [turns, setTurns] = useState<ChatTurn[]>([])
+  /**
+   * 正在等用户答复的审批。
+   *
+   * 放在 hook 里而不是审批卡组件里：对话页在切 Tab 时是**隐藏而不是卸载**
+   * （见 `app.tsx`），但一旦哪天改成卸载，组件内的队列会跟着消失 —— 卡片
+   * 没了，后端还在 120 秒里等一个永远不会来的答复。状态跟着数据层走，
+   * 这个失效模式就不存在。
+   */
+  const [pendingApprovals, setPendingApprovals] = useState<PendingApproval[]>([])
+  /** 正在提交答复的审批 id。点过之后按钮要立刻失效，否则会连点两次。 */
+  const [answeringId, setAnsweringId] = useState<string | null>(null)
   const controllerRef = useRef<AbortController | null>(null)
   /**
    * `turns` 的镜像，但**同步**更新。
@@ -422,6 +456,7 @@ export function useChat() {
               content: "",
               error: null,
               durationMs: 0,
+              approval: null,
             })
             flushSteps()
           },
@@ -443,6 +478,7 @@ export function useChat() {
               content: result.content,
               error: result.error,
               durationMs: result.durationMs,
+              approval: result.approval,
             }
             if (index >= 0) {
               draft.steps[index] = entry
@@ -453,6 +489,17 @@ export function useChat() {
               draft.steps.push(entry)
             }
             flushSteps()
+          },
+          onApprovalRequest: (request) => {
+            // 参数从轨迹里按 id 找回来：审批帧不带参数副本（会让两份拷贝漂移），
+            // 但用户要判断"这件事该不该做"，必须看得见路径和内容。
+            const source = draft.steps.find(
+              (item) => item.toolCallId === request.toolCallId
+            )
+            setPendingApprovals((current) => [
+              ...current.filter((item) => item.approvalId !== request.approvalId),
+              { ...request, argumentsText: source?.arguments ?? "" },
+            ])
           },
           onFinished: (finished) => {
             draft.stopReason = finished.stopReason
@@ -529,13 +576,45 @@ export function useChat() {
     [append, reportHealth]
   )
 
-  /** 中途停止：只对流式有意义，非流式请求本身很快就回来了。 */
+  /**
+   * 答复一张审批卡。
+   *
+   * 失败不弹错：网络断掉时后端那边会超时变成 `unavailable`（拒绝），
+   * 该做的事本来就不会发生。这里只把卡片从队列里拿掉 —— 留着它让用户
+   * 反复点一个永远发不出去的请求，比拿掉更糟。
+   */
+  const answerApproval = useCallback(
+    async (approvalId: string, decision: "allowed-once" | "rejected") => {
+      setAnsweringId(approvalId)
+      try {
+        await respondToApproval(approvalId, decision)
+      } catch {
+        // 见上：静默。真正需要用户知道的结局会由 `tool_result` 帧带来。
+      } finally {
+        setAnsweringId(null)
+        setPendingApprovals((current) =>
+          current.filter((item) => item.approvalId !== approvalId)
+        )
+      }
+    },
+    []
+  )
+
+  /**
+   * 中途停止：只对流式有意义，非流式请求本身很快就回来了。
+   *
+   * 顺手清空待审批：abort 之后后端那边 `_agent_sse` 的 finally 会把登记的
+   * 单子全撤掉，那些 id 再答复过去只会拿到 `applied: false`。留着卡片
+   * 等于让用户点一个必定无效的按钮。
+   */
   const stop = useCallback(() => {
     controllerRef.current?.abort()
+    setPendingApprovals([])
   }, [])
 
   const clear = useCallback(() => {
     controllerRef.current?.abort()
+    setPendingApprovals([])
     commit([])
     setState({ phase: "idle" })
   }, [commit])
@@ -550,6 +629,8 @@ export function useChat() {
   const replaceTurns = useCallback(
     (next: ChatTurn[]) => {
       controllerRef.current?.abort()
+      // 换了一通对话，上一通留下的审批单在新对话里既没意义也不好回答。
+      setPendingApprovals([])
       commit(next)
       setState({ phase: "idle" })
     },
@@ -569,6 +650,7 @@ export function useChat() {
   const rewindTo = useCallback(
     (count: number) => {
       controllerRef.current?.abort()
+      setPendingApprovals([])
       const next = turnsRef.current.slice(0, Math.max(0, count))
       commit(next)
       setState({ phase: "idle" })
@@ -579,6 +661,9 @@ export function useChat() {
   return {
     state,
     turns,
+    pendingApprovals,
+    answeringId,
+    answerApproval,
     busy: state.phase === "sending" || state.phase === "streaming",
     streaming: state.phase === "streaming",
     sendStream,

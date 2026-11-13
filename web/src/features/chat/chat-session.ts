@@ -10,7 +10,11 @@
  * 做一遍防御式读取 —— 库里的 JSON 可能来自旧版本前端，字段少几个不该让整页崩。
  */
 
-import type { AgentStopReason, ConversationDetail } from "@/lib/api"
+import type {
+  AgentApprovalOutcome,
+  AgentStopReason,
+  ConversationDetail,
+} from "@/lib/api"
 import type { ChatTurn, ToolStep, TurnMeta } from "@/features/chat/use-chat"
 
 /** 标题用首条提问的前这么多字。侧栏一行放得下，再长也没意义。 */
@@ -102,7 +106,29 @@ function readStep(raw: unknown): ToolStep | undefined {
     content: asString(record.content) ?? "",
     error: asString(record.error) ?? null,
     durationMs: asNumber(record.durationMs) ?? 0,
+    // 旧版本存下的轨迹没有这个字段，`?? null` 就是"这次调用不需要审批"。
+    approval: asApprovalOutcome(record.approval),
   }
+}
+
+const APPROVAL_OUTCOMES: readonly AgentApprovalOutcome[] = [
+  "allowed-once",
+  "rejected",
+  "cancelled",
+  "unavailable",
+]
+
+/**
+ * 库里的审批结局 → 联合类型。
+ *
+ * 认不出的一律当 `null`：宁可界面上少写一句"为什么没执行"，也不能因为库里
+ * 存了一个未来版本的取值就让整段轨迹读不出来（`readStep` 会整条丢掉）。
+ */
+function asApprovalOutcome(value: unknown): AgentApprovalOutcome | null {
+  if (typeof value !== "string") {
+    return null
+  }
+  return APPROVAL_OUTCOMES.find((item) => item === value) ?? null
 }
 
 function readSteps(raw: unknown): ToolStep[] | undefined {
