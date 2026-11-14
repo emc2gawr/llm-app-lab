@@ -1,5 +1,5 @@
 /**
- * 设置抽屉 —— 两页：模型提供商 / 访问令牌（最后这页按需出现）。
+ * 设置抽屉 —— 模型提供商 / MCP 服务器 / 访问令牌（最后这页按需出现）。
  *
  * 为什么把原来的「令牌」面板扩成两页 tabs，而不是新加一个 tab 到左侧导航：
  * 交接文档 §0.3 记过「5 tab 被推翻两次最终 4 页」——左侧那四个是**工作区**
@@ -14,7 +14,8 @@
  * 为什么用 Sheet 而不是 Dialog：仓库里没装 `dialog.tsx`（`sheet.tsx` 是基于
  * Radix Dialog 封装的），硬写一个 Dialog 会引入两套并存的无障碍实现。
  *
- * 为什么后端没要求令牌时连 tablist 都不画：那时抽屉里只有提供商一页，
+ * 为什么后端没要求令牌时只剩两页：那时抽屉里是提供商 + MCP，两页的
+ * tablist 是有意义的。早前只有提供商一页时连 tablist 都不画 ——
  * 一个撑满宽度的单 tab 看起来像按钮、点了什么都不会发生。
  *
  * 安全边界（交接文档 §7.2）：**访问令牌**只存 `localStorage`，不发往任何第三方；
@@ -49,6 +50,7 @@ import {
   SheetTitle,
 } from "@/components/ui/sheet"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
+import { McpServersSection } from "@/features/settings/mcp-servers-section"
 import { ProvidersSection } from "@/features/settings/providers-section"
 import { useAppState } from "@/lib/app-state"
 
@@ -70,15 +72,18 @@ export function SettingsSheet() {
     <Sheet open={settingsOpen} onOpenChange={setSettingsOpen}>
       <SheetContent
         side="right"
-        // 两个 `!` 都是必须的：sheet.tsx 内建了 `data-[side=right]:w-3/4` 与
-        // `data-[side=right]:sm:max-w-sm`，**属性选择器 + sm 变体的优先级高于
-        // 普通类**，不加 `!` 时窄屏（390px）抽屉只有 3/4 宽、右边露出背景，
-        // 宽屏则被钉死在 384px（实测过，别只看 className 里写了什么）。
-        className="data-[side=right]:w-full! data-[side=right]:sm:max-w-lg!"
+        // 宽度已由 `sheet.tsx` 在中央定义（窄屏全宽、`sm` 起 `w-3/4` 且封顶
+        // `max-w-lg`），这里不再用 `!` 覆盖 —— 页面级 `!important` 会让以后
+        // 想统一调整抽屉宽度的人必须先去翻每个调用点。
+        // gap-0：标题 / tablist / 内容三段各自控间距，不让 content 的 gap-4
+        // 和 header 的内边距叠加成两倍留白。
+        className="gap-0"
       >
-        <SheetHeader>
-          <SheetTitle>设置</SheetTitle>
-          <SheetDescription>
+        <SheetHeader className="gap-1 border-b border-border/60 px-4 pt-4 pb-3">
+          <SheetTitle className="font-medium text-[15px] tracking-tight">
+            设置
+          </SheetTitle>
+          <SheetDescription className="text-xs leading-relaxed">
             {authRequired
               ? "令牌存在这台浏览器；提供商密钥只存在服务端。"
               : "提供商密钥只存在服务端，不会回传到浏览器。"}
@@ -91,23 +96,29 @@ export function SettingsSheet() {
           value={activeTab}
           onValueChange={(next) => {
             // 取值来自我们自己写的 TabTrigger，这里只做一次收窄给 TS 看。
+            if (next === "mcp") {
+              setSettingsTab("mcp")
+              return
+            }
             if (next === "token") {
               setSettingsTab(next)
               return
             }
             setSettingsTab("providers")
           }}
-          className="min-h-0 flex-1 gap-3 px-4"
+          className="min-h-0 flex-1 gap-3 px-4 pt-3 pb-4"
         >
-          {/* 只有两页都在时才画 tablist。只剩提供商一页时它是个撑满宽度、
-              点了没反应的框 —— 按本文件头注释那条理由（"单页 tablist 是装饰品"）
-              直接不渲染，提供商页铺满整个抽屉。 */}
-          {authRequired ? (
-            <TabsList className="w-full">
-              <TabsTrigger value="providers">模型提供商</TabsTrigger>
+          {/* W8-F2 起永远有「模型提供商」与「MCP 服务器」两页，tablist 不再是
+              装饰品；令牌页只在后端要令牌时出现，那时是三页。
+              `tabs.tsx` 自己就是药丸分段控件（foreground 透明度阶、激活态
+              反白），这里只负责撑满宽度，不再覆盖视觉。 */}
+          <TabsList className="w-full shrink-0">
+            <TabsTrigger value="providers">模型提供商</TabsTrigger>
+            <TabsTrigger value="mcp">MCP 服务器</TabsTrigger>
+            {authRequired ? (
               <TabsTrigger value="token">访问令牌</TabsTrigger>
-            </TabsList>
-          ) : null}
+            ) : null}
+          </TabsList>
 
           {authRequired ? (
             <TabsContent
@@ -123,6 +134,10 @@ export function SettingsSheet() {
             className="min-h-0 flex-1 overflow-y-auto"
           >
             <ProvidersSection />
+          </TabsContent>
+
+          <TabsContent value="mcp" className="min-h-0 flex-1 overflow-y-auto">
+            <McpServersSection />
           </TabsContent>
         </Tabs>
       </SheetContent>
@@ -154,9 +169,12 @@ function TokenPanel() {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-4">
-      <FieldGroup>
-        <Field>
-          <FieldLabel htmlFor="api-token">令牌</FieldLabel>
+      {/* 一整块表单，不再套第二层带边框的卡：FieldGroup 的 gap 就是分组依据。 */}
+      <FieldGroup className="gap-4">
+        <Field className="gap-1.5">
+          <FieldLabel htmlFor="api-token" className="text-foreground/80">
+            令牌
+          </FieldLabel>
           <div className="flex items-center gap-2">
             <Input
               id="api-token"
@@ -171,13 +189,16 @@ function TokenPanel() {
               autoComplete="off"
               spellCheck={false}
               className={
-                revealed ? "font-mono" : "font-mono [-webkit-text-security:disc]"
+                revealed
+                  ? "font-mono"
+                  : "font-mono [-webkit-text-security:disc]"
               }
             />
             <Button
               type="button"
-              variant="outline"
-              size="icon"
+              variant="ghost"
+              size="icon-sm"
+              className="text-muted-foreground"
               onClick={() => {
                 setRevealed((current) => !current)
               }}
@@ -186,36 +207,46 @@ function TokenPanel() {
               {revealed ? <EyeOffIcon /> : <EyeIcon />}
             </Button>
           </div>
-          <FieldDescription>
+          <FieldDescription className="text-xs leading-relaxed">
             仅保存在当前浏览器，用于访问受保护接口。
           </FieldDescription>
         </Field>
 
-        <Field orientation="horizontal">
+        <Field orientation="horizontal" className="gap-2">
           <Button
-            variant="outline"
+            variant="ghost"
             size="sm"
+            className="text-muted-foreground"
             onClick={handleClear}
             disabled={token === "" && trimmed === ""}
           >
             <Trash2Icon />
             清除
           </Button>
-          <FieldDescription>{token ? "已配置" : "未配置"}</FieldDescription>
+          <FieldDescription className="text-xs">
+            {token ? "已配置" : "未配置"}
+          </FieldDescription>
         </Field>
       </FieldGroup>
 
-      <div className="mt-auto flex items-center justify-end gap-2 pt-2">
+      <div className="mt-auto flex items-center justify-end gap-2 border-t border-border/60 pt-3">
         <Button
-          variant="outline"
+          variant="ghost"
           size="sm"
+          className="text-muted-foreground"
           onClick={() => {
             setSettingsOpen(false)
           }}
         >
           取消
         </Button>
-        <Button size="sm" onClick={handleSave} disabled={!dirty}>
+        {/* 主动作走 ink 观感：前景色底 + 背景色字，全站唯一的一档"实心"。 */}
+        <Button
+          size="sm"
+          className="bg-foreground text-background hover:bg-foreground/90"
+          onClick={handleSave}
+          disabled={!dirty}
+        >
           <KeyRoundIcon />
           保存
         </Button>
