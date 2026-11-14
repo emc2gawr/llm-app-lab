@@ -1,13 +1,67 @@
+/**
+ * 全局样式：assistant-ui 的 token 体系（MIT，见 apps/registry/app/globals.css）。
+ *
+ * ## 为什么整份换掉，而不是叠一层
+ *
+ * 上一版用的是 shadcn neutral 的灰阶（`--foreground: oklch(0.145 0 0)`）——
+ * 纯灰，sRGB 三通道相等。assistant-ui 的每个中性色都带一点点蓝紫
+ * （`oklch(0.141 0.005 285.823)`，chroma 0.005、hue 285.8），这一点点色相
+ * 让整片灰读起来不"脏"。把两套混着用是不行的：`@theme inline` 里
+ * `--color-*: var(--*)` 是直接映射，同名 token 一半来自 A 一半来自 B，
+ * 结果是侧栏一种灰、卡片另一种灰，相邻两块之间出现说不清的色差。
+ *
+ * ## 圆角整体放大
+ *
+ * assistant-ui 的面板都是 `rounded-2xl`/`rounded-[20px]` 级别的圆角，而 shadcn
+ * 的 `--radius: 0.625rem` 配 `calc(var(--radius) * 0.8)` 这类乘数，`rounded-xl`
+ * 只有 14px。这里改成上游的加减法阶梯（`--radius-sm: calc(var(--radius) - 4px)`
+ * …），`rounded-xl` 落 14px→与 `rounded-2xl` 的 18px 形成能看出差别的两级。
+ *
+ * ## tw-shimmer 是必须的
+ *
+ * `surfaces.tsx` 的 `ShimmerLabel` 用 `shimmer` 这个 class 表示"正在生成"。
+ * 不 import 这个包时那条 class 是**纯 no-op**：不报错、不白屏，但所有"生成中"
+ * 的标签看起来和静止的一模一样 —— 用户就会以为卡住了。所以这里必须引。
+ *
+ * `@custom-variant data-open` / `data-closed` 是给 `composer.tsx:212` 的
+ * `data-open` 用的（挂在普通 div 上，不是 Collapsible）。
+ */
+
 @import "tailwindcss";
 @import "tw-animate-css";
+@import "tw-shimmer";
 @import "shadcn/tailwind.css";
 @import "@fontsource-variable/geist";
 
 @custom-variant dark (&:is(.dark *));
+@custom-variant data-open (&:where([data-state="open"], [data-open]:not([data-open="false"])));
+@custom-variant data-closed (&:where([data-state="closed"], [data-closed]:not([data-closed="false"])));
 
 @theme inline {
     --font-heading: var(--font-sans);
     --font-sans: 'Geist Variable', sans-serif;
+
+    /* 折叠区高度动画的起点/终点。Radix 只给 CSS 变量不给 max-height，
+     * 所以必须由 keyframes 把 0 ↔ 实测高度补出来。 */
+    @keyframes collapsible-down {
+        from { height: 0; }
+        to {
+            height: var(
+                --radix-collapsible-content-height,
+                var(--collapsible-panel-height, auto)
+            );
+        }
+    }
+    @keyframes collapsible-up {
+        from {
+            height: var(
+                --radix-collapsible-content-height,
+                var(--collapsible-panel-height, auto)
+            );
+        }
+        to { height: 0; }
+    }
+
     --color-sidebar-ring: var(--sidebar-ring);
     --color-sidebar-border: var(--sidebar-border);
     --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
@@ -39,97 +93,99 @@
     --color-card: var(--card);
     --color-foreground: var(--foreground);
     --color-background: var(--background);
-    --radius-sm: calc(var(--radius) * 0.6);
-    --radius-md: calc(var(--radius) * 0.8);
+
+    /* 上游的加减法阶梯。原先的乘法阶梯会让 rounded-md/lg/xl 挤在 8/10/14px
+     * 三档里，几乎看不出差别；换成 6/8/10/14/18/R(24)/30 之后每一级都能看出来。 */
+    --radius-sm: calc(var(--radius) - 4px);
+    --radius-md: calc(var(--radius) - 2px);
     --radius-lg: var(--radius);
-    --radius-xl: calc(var(--radius) * 1.4);
-    --radius-2xl: calc(var(--radius) * 1.8);
-    --radius-3xl: calc(var(--radius) * 2.2);
-    --radius-4xl: calc(var(--radius) * 2.6);
+    --radius-xl: calc(var(--radius) + 4px);
+    --radius-2xl: calc(var(--radius) + 8px);
+    --radius-3xl: calc(var(--radius) + 14px);
+    --radius-4xl: calc(var(--radius) + 20px);
 }
 
 :root {
-    --background: oklch(1 0 0);
-    --foreground: oklch(0.145 0 0);
-    --card: oklch(1 0 0);
-    --card-foreground: oklch(0.145 0 0);
-    --popover: oklch(1 0 0);
-    --popover-foreground: oklch(0.145 0 0);
-    --primary: oklch(0.205 0 0);
-    --primary-foreground: oklch(0.985 0 0);
-    --secondary: oklch(0.97 0 0);
-    --secondary-foreground: oklch(0.205 0 0);
-    --muted: oklch(0.97 0 0);
-    --muted-foreground: oklch(0.556 0 0);
-    --accent: oklch(0.97 0 0);
-    --accent-foreground: oklch(0.205 0 0);
-    --destructive: oklch(0.577 0.245 27.325);
-    --border: oklch(0.922 0 0);
-    --input: oklch(0.922 0 0);
-    --ring: oklch(0.708 0 0);
-    --chart-1: oklch(0.87 0 0);
-    --chart-2: oklch(0.556 0 0);
-    --chart-3: oklch(0.439 0 0);
-    --chart-4: oklch(0.371 0 0);
-    --chart-5: oklch(0.269 0 0);
     --radius: 0.625rem;
+    --background: oklch(1 0 0);
+    --foreground: oklch(0.141 0.005 285.823);
+    --card: oklch(1 0 0);
+    --card-foreground: oklch(0.141 0.005 285.823);
+    --popover: oklch(1 0 0);
+    --popover-foreground: oklch(0.141 0.005 285.823);
+    --primary: oklch(0.21 0.006 285.885);
+    --primary-foreground: oklch(0.985 0 0);
+    --secondary: oklch(0.967 0.001 286.375);
+    --secondary-foreground: oklch(0.21 0.006 285.885);
+    --muted: oklch(0.967 0.001 286.375);
+    --muted-foreground: oklch(0.552 0.016 285.938);
+    --accent: oklch(0.967 0.001 286.375);
+    --accent-foreground: oklch(0.21 0.006 285.885);
+    --destructive: oklch(0.577 0.245 27.325);
+    --border: oklch(0.92 0.004 286.32);
+    --input: oklch(0.92 0.004 286.32);
+    --ring: oklch(0.705 0.015 286.067);
+    --chart-1: oklch(0.646 0.222 41.116);
+    --chart-2: oklch(0.6 0.118 184.704);
+    --chart-3: oklch(0.398 0.07 227.392);
+    --chart-4: oklch(0.828 0.189 84.429);
+    --chart-5: oklch(0.769 0.188 70.08);
     --sidebar: oklch(0.985 0 0);
-    --sidebar-foreground: oklch(0.145 0 0);
-    --sidebar-primary: oklch(0.205 0 0);
+    --sidebar-foreground: oklch(0.141 0.005 285.823);
+    --sidebar-primary: oklch(0.21 0.006 285.885);
     --sidebar-primary-foreground: oklch(0.985 0 0);
-    --sidebar-accent: oklch(0.97 0 0);
-    --sidebar-accent-foreground: oklch(0.205 0 0);
-    --sidebar-border: oklch(0.922 0 0);
-    --sidebar-ring: oklch(0.708 0 0);
+    --sidebar-accent: oklch(0.967 0.001 286.375);
+    --sidebar-accent-foreground: oklch(0.21 0.006 285.885);
+    --sidebar-border: oklch(0.92 0.004 286.32);
+    --sidebar-ring: oklch(0.705 0.015 286.067);
 }
 
 .dark {
-    --background: oklch(0.145 0 0);
+    --background: oklch(0.141 0.005 285.823);
     --foreground: oklch(0.985 0 0);
-    --card: oklch(0.205 0 0);
+    --card: oklch(0.21 0.006 285.885);
     --card-foreground: oklch(0.985 0 0);
-    --popover: oklch(0.205 0 0);
+    --popover: oklch(0.21 0.006 285.885);
     --popover-foreground: oklch(0.985 0 0);
-    --primary: oklch(0.922 0 0);
-    --primary-foreground: oklch(0.205 0 0);
-    --secondary: oklch(0.269 0 0);
+    --primary: oklch(0.92 0.004 286.32);
+    --primary-foreground: oklch(0.21 0.006 285.885);
+    --secondary: oklch(0.274 0.006 286.033);
     --secondary-foreground: oklch(0.985 0 0);
-    --muted: oklch(0.269 0 0);
-    --muted-foreground: oklch(0.708 0 0);
-    --accent: oklch(0.269 0 0);
+    --muted: oklch(0.274 0.006 286.033);
+    --muted-foreground: oklch(0.705 0.015 286.067);
+    --accent: oklch(0.274 0.006 286.033);
     --accent-foreground: oklch(0.985 0 0);
     --destructive: oklch(0.704 0.191 22.216);
     --border: oklch(1 0 0 / 10%);
     --input: oklch(1 0 0 / 15%);
-    --ring: oklch(0.556 0 0);
+    --ring: oklch(0.552 0.016 285.938);
     /* 深色下把图表灰阶镜像成「深底向浅」。
      * 两段原本写同一套阶梯（0.87…0.269），在深色卡片 oklch(0.205) 上
      * chart-4 只有 1.73:1、chart-5 只有 1.18:1，低于图形元素要求的 3:1，
-     * 曲线末端会融进背景。镜像后五档实测 17.18 / 12.09 / 8.94 / 6.21 / 4.54。
-     * 浅色段不动。 */
+     * 曲线末端会融进背景。镜像后五档实测 17.18 / 12.09 / 8.94 / 6.21 / 4.54。 */
     --chart-1: oklch(0.985 0 0);
     --chart-2: oklch(0.87 0 0);
     --chart-3: oklch(0.78 0 0);
     --chart-4: oklch(0.68 0 0);
     --chart-5: oklch(0.6 0 0);
-    --sidebar: oklch(0.205 0 0);
+    --sidebar: oklch(0.21 0.006 285.885);
     --sidebar-foreground: oklch(0.985 0 0);
     --sidebar-primary: oklch(0.488 0.243 264.376);
     --sidebar-primary-foreground: oklch(0.985 0 0);
-    --sidebar-accent: oklch(0.269 0 0);
+    --sidebar-accent: oklch(0.274 0.006 286.033);
     --sidebar-accent-foreground: oklch(0.985 0 0);
     --sidebar-border: oklch(1 0 0 / 10%);
-    --sidebar-ring: oklch(0.556 0 0);
+    --sidebar-ring: oklch(0.552 0.016 285.938);
 }
 
 @layer base {
-  * {
-    @apply border-border outline-ring/50;
+    * {
+        @apply border-border outline-ring/50;
     }
-  body {
-    @apply bg-background text-foreground;
+    body {
+        @apply bg-background text-foreground;
     }
-  html {
-    @apply font-sans;
+    html {
+        @apply font-sans;
     }
 }
