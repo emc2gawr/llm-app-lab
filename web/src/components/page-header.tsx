@@ -1,8 +1,12 @@
 /**
  * 页面级标题区：标题 + 一句话描述 + 右侧动作区。
  *
- * 为什么不做成 Frame：Frame 是"一块数据/一个工具面板"，而这里是页面的
+ * 为什么不做成 Panel：Panel 是"一块数据/一个工具面板"，而这里是页面的
  * 框架层。给标题套一个边框会让每个页面顶部多一条与内容无关的线。
+ *
+ * 字重分级照 assistant-ui `EmptyStateGreeting` 的做法：标题只到
+ * font-medium + tracking-tight，靠字号（而不是粗体）建立层级。
+ * 原来 `font-semibold` 在 18px 上会把小标题压成一块黑，整页看很吵。
  */
 
 import { cn } from "cn"
@@ -25,18 +29,20 @@ export function PageHeader({
     <div
       className={cn(
         // flex-wrap + gap：窄屏下动作区自动换到下一行，不会把标题挤变形。
-        "flex flex-wrap items-start justify-between gap-3",
+        "flex flex-wrap items-end justify-between gap-3",
         className
       )}
     >
-      <div className="flex min-w-0 flex-col gap-0.5">
-        <h1 className="font-semibold text-lg tracking-tight">{title}</h1>
+      <div className="flex min-w-0 flex-col gap-1">
+        <h1 className="font-medium text-xl tracking-tight">{title}</h1>
         {description ? (
-          <p className="text-muted-foreground text-sm">{description}</p>
+          <p className="text-muted-foreground text-[13px]">{description}</p>
         ) : null}
       </div>
       {actions ? (
-        <div className="flex shrink-0 flex-wrap items-center gap-2">{actions}</div>
+        <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+          {actions}
+        </div>
       ) : null}
     </div>
   )

@@ -1,5 +1,5 @@
 /**
- * App 布局骨架：侧栏 + 顶栏 + 单列内容区。
+ * App 布局骨架：侧栏 + 顶栏 + 单列内容区 + 窄屏底部导航。
  *
  * 没有 react-router：页面用 `useState<TabId>` 切换。理由（交接文档 §7.1）：
  * 省掉 SPA fallback 配置、页面之间共享同一份会话状态（尤其 RAG 的 session_id）、
@@ -17,6 +17,18 @@
  * 为什么是"访问过才挂载"而不是"一开始全挂载"：避免没人看的页面也去发请求。
  * 运行状态页更特殊 —— 它不保活（见 `KEEP_ALIVE`），每次打开都是新数据。
  *
+ * ## 布局（2026-11 重做）
+ *
+ * 内容区不再是"通铺满宽 + p-3/p-4"，而是**每页自己决定列宽并居中**
+ * （对话 `max-w-[36rem]`、知识库/检索 `max-w-[52rem]`、运行状态
+ * `max-w-[58rem]`）。所以这一层只负责给出剩余高度和滚动容器，内边距给到
+ * 各页自己的 `px-6` —— 如果这里再加一层 padding，页面的 `mx-auto` 就会
+ * 相对一个已经缩进过的盒子居中，两侧留白和设计稿对不上。
+ *
+ * 窄屏底部的 `MobileTabBar` 是这一层的**最后一个 flex 子项**而不是 fixed
+ * 浮层：它自己占 56px，内容区自动缩到它上面，所有页面都不需要知道它存在
+ * （也就不可能出现"某个页面忘了补底部安全距离"）。
+ *
  * 两个 Provider 挂的位置不同，因为它们的作用范围不同：
  * - `RagWorkspaceProvider` 在内容区**内部**：检索与问答是两个 tab，参数、
  *   检索词、命中结果、问答实例必须活在两页之上，否则点「同页上下文」跳过去
@@ -30,6 +42,7 @@ import { useCallback, useState } from "react"
 
 import { AppSidebar } from "@/components/app-sidebar"
 import { AppStateProvider } from "@/components/app-state-provider"
+import { MobileTabBar } from "@/components/mobile-tab-bar"
 import { SettingsSheet } from "@/features/settings/settings-sheet"
 import { TopBar } from "@/components/top-bar"
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar"
@@ -87,7 +100,7 @@ export default function App() {
     selectTab("search")
   }, [selectTab])
 
-  // 侧栏里点话题 / 点「开启新话题」时切到对话页。
+  // 侧栏里点话题 / 点「新对话」时切到对话页。
   const openChatTab = useCallback(() => {
     selectTab("chat")
   }, [selectTab])
@@ -118,8 +131,14 @@ export default function App() {
                   在 390px 下产生横向滚动。
                   min-h-0 + flex-1 让内容区拿到"视窗剩余高度"这个确定值：
                   对话页要把输入框钉在底部，它需要知道可用高度到底有多高。
-                  普通页面内容更高时由这层自己滚（overflow-y-auto）。 */}
-              <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto p-3 md:p-4">
+                  普通页面内容更高时由这层自己滚（overflow-y-auto）。
+
+                  注意这里**没有**内边距：各页自己写 `mx-auto ... px-6`，
+                  列宽由页面决定。见文件头「布局」一节。
+
+                  也没有 gap：保活页在树上始终是兄弟节点，加 gap 只会影响被
+                  `hidden` 掉的那些（不可见），对可见布局零收益。 */}
+              <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto">
                 <RagWorkspaceProvider
                   onOpenSearch={openSearchTab}
                   openKnowledge={openKnowledgeTab}
@@ -150,6 +169,9 @@ export default function App() {
                   })}
                 </RagWorkspaceProvider>
               </div>
+              {/* 窄屏底部导航。它是最后一个 flex 子项，不是浮层：
+                  自己占 56px，内容区自动缩到它上面。宽屏由 `md:hidden` 隐藏。 */}
+              <MobileTabBar activeTab={activeTab} onSelectTab={selectTab} />
             </SidebarInset>
             <SettingsSheet />
           </SidebarProvider>

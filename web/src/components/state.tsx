@@ -8,6 +8,15 @@
  * 三者的共同底线：**都在区域内**渲染，绝不整页替换成一个大 spinner ——
  * 整页 spinner 会让用户在等待时失去所有上下文（看不到自己在哪个页面、
  * 也点不了别的按钮）。
+ *
+ * 视觉语言换成 assistant-ui：
+ * - 空态用 `EmptyState` 那套（圆形淡底图标块 + 居中标题 + 一行 muted 说明），
+ *   不再用 shadcn `Empty` 的虚线边框 —— 虚线框会让"还没有数据"看起来像
+ *   一个坏掉的区域，而它其实是正常状态。
+ * - 错误态用 `ErrorState` 那套（`rounded-2xl bg-red-500/[0.06]` 淡红底，
+ *   无边框）。原来 `border-destructive/30` + 边框内浅红，看起来像一个
+ *   需要填写的输入框；去掉边框之后它才读起来是"一条信息"。
+ * - 加载态统一骨架行高，且 `aria-busy`。
  */
 
 import {
@@ -20,14 +29,6 @@ import {
 } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
-import {
-  Empty,
-  EmptyContent,
-  EmptyDescription,
-  EmptyHeader,
-  EmptyMedia,
-  EmptyTitle,
-} from "@/components/ui/empty"
 import { Skeleton } from "@/components/ui/skeleton"
 import { ApiError } from "@/lib/api"
 import { cn } from "cn"
@@ -39,7 +40,7 @@ import { cn } from "cn"
 type StateEmptyProps = {
   title: string
   description?: string
-  icon?: React.ComponentProps<typeof EmptyMedia>["children"]
+  icon?: React.ReactNode
   /** 一个动作，通常是"上传第一个文档"这种下一步。 */
   action?: React.ReactNode
   className?: string
@@ -53,18 +54,27 @@ export function StateEmpty({
   className,
 }: StateEmptyProps) {
   return (
-    <Empty className={cn("border", className)}>
-      <EmptyHeader>
-        <EmptyMedia variant="icon">
-          {icon ?? <FileTextIcon />}
-        </EmptyMedia>
-        <EmptyTitle>{title}</EmptyTitle>
+    <div
+      className={cn(
+        "flex flex-col items-center gap-4 px-6 py-12 text-center",
+        className
+      )}
+    >
+      {/* 图标块：size-11 圆角方块 + 极淡前景底。
+          assistant-ui 的空态里没有边框，靠这一点点底色把图标托起来。 */}
+      <div className="flex size-11 items-center justify-center rounded-2xl bg-foreground/[0.05] text-muted-foreground [&_svg]:size-5 dark:bg-foreground/[0.06]">
+        {icon ?? <FileTextIcon />}
+      </div>
+      <div className="flex flex-col gap-1">
+        <h3 className="font-medium text-[13.5px] tracking-tight">{title}</h3>
         {description ? (
-          <EmptyDescription>{description}</EmptyDescription>
+          <p className="max-w-sm text-muted-foreground text-xs leading-relaxed">
+            {description}
+          </p>
         ) : null}
-      </EmptyHeader>
-      {action ? <EmptyContent>{action}</EmptyContent> : null}
-    </Empty>
+      </div>
+      {action ? <div className="flex items-center gap-2">{action}</div> : null}
+    </div>
   )
 }
 
@@ -92,10 +102,7 @@ export function StateLoading({
   return (
     <div className={cn("flex flex-col gap-2", className)} aria-busy="true">
       {Array.from({ length: rows }).map((_, index) => (
-        <Skeleton
-          key={index}
-          className={cn("h-9 w-full", rowClassName)}
-        />
+        <Skeleton key={index} className={cn("h-9 w-full rounded-xl", rowClassName)} />
       ))}
     </div>
   )
@@ -110,8 +117,8 @@ export function StateLoadingKpi({ className }: { className?: string }) {
     >
       {Array.from({ length: 4 }).map((_, index) => (
         <div key={index} className="flex flex-col gap-2">
-          <Skeleton className="h-3 w-14" />
-          <Skeleton className="h-7 w-24" />
+          <Skeleton className="h-2.5 w-14 rounded-md" />
+          <Skeleton className="h-6 w-24 rounded-lg" />
         </div>
       ))}
     </div>
@@ -213,24 +220,28 @@ export function StateError({
 
   return (
     <div
+      role="alert"
       className={cn(
-        "flex flex-col gap-3 rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-3",
+        // assistant-ui ErrorState 的做法：淡红底 + 无边框 + rounded-2xl。
+        "flex flex-col gap-3 rounded-2xl bg-red-500/[0.06] px-4 py-3 dark:bg-red-500/10",
         className
       )}
     >
       <div className="flex items-start gap-2.5">
-        <span className="mt-0.5 shrink-0 text-destructive [&_svg]:size-4">
+        <span className="mt-0.5 shrink-0 text-red-600 [&_svg]:size-4 dark:text-red-400">
           {info.icon}
         </span>
-        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <span className="font-medium text-sm">{info.title}</span>
-          <span className="text-muted-foreground text-xs break-words">
+        <div className="flex min-w-0 flex-1 flex-col gap-1">
+          <span className="font-medium text-[13px] text-red-600 dark:text-red-400">
+            {info.title}
+          </span>
+          <span className="text-[12px] text-red-600/60 break-words dark:text-red-400/60">
             {info.hint}
           </span>
           {/* 只有内部错误才需要 request id：其余错误原因已经写清楚了，
               再堆一串 id 只是噪音。 */}
           {error.isOpaqueFailure && error.requestId ? (
-            <span className="text-muted-foreground font-mono text-xs break-all">
+            <span className="font-mono text-[11px] text-red-600/50 break-all dark:text-red-400/50">
               {error.requestId}
             </span>
           ) : null}
