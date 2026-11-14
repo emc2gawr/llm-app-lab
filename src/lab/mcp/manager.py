@@ -252,6 +252,9 @@ class McpManager:
 
     configs: Sequence[McpServerConfig] = ()
     connect_timeout_s: float = CONNECT_TIMEOUT_S
+    #: 配置是否跟着 `mcp-servers.json` 走（`build_manager()` 默认如此）。
+    #: 显式 pin 了 `configs` 时为 False —— 那时 `reload()` 只重启这几台。
+    follow_disk: bool = False
     _connections: dict[str, McpConnection] = field(default_factory=dict)
     _specs: list[ToolSpec] = field(default_factory=list)
     _diagnostics: list[ServerDiagnostic] = field(default_factory=list)
@@ -262,6 +265,10 @@ class McpManager:
         if self._started:
             return
         self._started = True
+        # 这里**不**清 `_diagnostics`：清空只发生在 `stop()`。
+        # `start()` 只在两种状态下被调用 —— 刚构造（诊断本来就是空的）或
+        # `stop()` 之后（`stop()` 已经清过）—— 在这里再清一次没有任何路径
+        # 能区分出来，只会让人以为有两道防线。
         if not self.configs:
             return
         results = await asyncio.gather(
@@ -337,6 +344,8 @@ class McpManager:
         connections = list(self._connections.values())
         self._connections.clear()
         self._specs = []
+        # 诊断也一起清：stop 之后没有任何一台是「连着」的，留着就是假状态。
+        self._diagnostics = []
         self._started = False
         for connection in connections:
             try:
@@ -356,7 +365,14 @@ class McpManager:
         return list(self._diagnostics)
 
     async def reload(self) -> None:
-        """断开后按当前配置重连（配置变更时用）。"""
+        """断开后按当前配置重连（配置变更时用）。
+
+        **从磁盘读的配置要重新读一次**，否则界面新增一台服务器后这里等于
+        「断开再从启动时那份旧列表重连」，新那台永远连不上，而接口还会报
+        成功。只重连不重读是这里最容易犯的错，因为重连本身看起来完全正常。
+        """
+        if self.follow_disk:
+            self.configs = enabled_servers()
         await self.stop()
         await self.start()
 
@@ -401,9 +417,15 @@ def _renamed(spec: ToolSpec, name: str) -> ToolSpec:
 
 
 def build_manager(configs: Sequence[McpServerConfig] | None = None) -> McpManager:
-    """按当前配置文件造一个管理器（不连接）。"""
+    """按当前配置文件造一个管理器（不连接）。
+
+    不传 `configs` 时记住「跟着磁盘走」：这样 `reload()` 会重新读
+    `mcp-servers.json`，界面上增删的服务器立刻生效。传了 `configs` 就维持
+    「只重连这几台」的语义 —— 显式给了一份列表，再偷偷去读文件会否定调用方
+    的意图（测试尤其需要这种确定性）。
+    """
     if configs is None:
-        configs = enabled_servers()
+        return McpManager(configs=list(enabled_servers()), follow_disk=True)
     return McpManager(configs=list(configs))
 
 

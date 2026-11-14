@@ -92,16 +92,17 @@ export type AppStateValue = {
 }
 
 /**
- * 设置抽屉的两页。
+ * 设置抽屉的三页。
  *
  * - `providers`：模型提供商（运行时登记第三方 OpenAI 兼容网关）
+ * - `mcp`：MCP 服务器（把别人写好的一套工具接进来给模型用）
  * - `token`：访问令牌，**只在后端配了 `API_TOKEN` 时才显示**（见
  *   settings-sheet.tsx）：没配时那一栏填什么都不影响任何请求，是纯噪音。
  *
  * **工作目录不在这里**：它决定模型能读哪些文件，属于「这次提问要不要用
  * 工具」的一部分，入口在输入框左下角（只有任务档出现）。
  */
-export type SettingsTab = "token" | "providers"
+export type SettingsTab = "token" | "providers" | "mcp"
 
 export const AppStateContext = createContext<AppStateValue | null>(null)
 

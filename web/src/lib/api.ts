@@ -56,6 +56,10 @@ export type ErrorCode =
   | "working_directory_not_found"
   | "directory_picker_unavailable"
   | "directory_picker_busy"
+  // W8-F2：MCP 服务器配置。填错 command/transport 是 422，重名 409，找不到 404。
+  | "invalid_mcp_server"
+  | "mcp_server_conflict"
+  | "mcp_server_not_found"
   | "app_error"
   | "internal_error"
 
@@ -863,6 +867,144 @@ export function respondToApproval(
   return request<{ applied: boolean; approval_id: string }>(
     `/v1/agent/approvals/${encodeURIComponent(approvalId)}`,
     { method: "POST", body: { decision }, signal }
+  )
+}
+
+/**
+ * 设置 · MCP 服务器（W8-F2）。
+ *
+ * 密钥与 provider 同一条底线：后端 GET 只回 `env_keys` 与 `env_hints`（末四位），
+ * 所以这里也没有「查看密钥」——想换就整把重填，想清空要显式传 `env: {}`。
+ *
+ * `config_path` 是给「不想用界面、想直接改文件」的用户用的：界面上要把它显示
+ * 出来，否则用户只能去翻文档猜 `data/mcp-servers.json` 在哪。
+ */
+export type McpTransport = "stdio" | "http"
+export type McpKind = "read" | "write" | "dangerous"
+
+/**
+ * 运行时状态：这一台最近一次连接的结果。应用没走 lifespan 时为 null。
+ *
+ * 注意字段名是 `id`（与 `McpServerPublic.id` 一致），不是 `server_id` ——
+ * 后者是后端 dataclass 的字段名，`to_public()` 输出的是 `id`。这里照着
+ * **线上 JSON** 写，否则界面上永远是 `undefined`，而且不会报错。
+ *
+ * `error` / `detail` 是**可选**的：后端在它们为空串时整个键都不发。
+ */
+export type McpServerDiagnostic = {
+  id: string
+  label: string
+  connected: boolean
+  tool_count: number
+  error?: string
+  detail?: string
+}
+
+/** 公共形态：没有明文 env，只有键名与末四位提示。 */
+export type McpServerPublic = {
+  id: string
+  label: string
+  transport: McpTransport
+  command: string
+  args: string[]
+  env_keys: string[]
+  env_hints: Record<string, string>
+  has_env: boolean
+  url: string
+  enabled: boolean
+  kind: McpKind
+  timeout_s: number
+  created_at: number
+  diagnostic: McpServerDiagnostic | null
+}
+
+export type McpServerListResponse = {
+  servers: McpServerPublic[]
+  /** 整文件级的问题（json 坏了、某条记录不合法），不属于任何一台。 */
+  problems: string[]
+  transports: McpTransport[]
+  kinds: McpKind[]
+  max_servers: number
+  default_timeout_s: number
+  config_path: string
+}
+
+/** 新建 / 修改的请求体。`env` 在 PATCH 里是三态，见 `updateMcpServer`。 */
+export type McpServerInput = {
+  id?: string
+  label?: string
+  transport?: McpTransport
+  command?: string
+  args?: string[]
+  env?: Record<string, string>
+  url?: string
+  enabled?: boolean
+  kind?: McpKind
+  timeout_s?: number | null
+}
+
+export type McpProbeResponse = {
+  ok: boolean
+  tools: string[]
+  error: string | null
+  detail: string | null
+}
+
+export function fetchMcpServers(
+  signal?: AbortSignal
+): Promise<McpServerListResponse> {
+  return request<McpServerListResponse>("/admin/mcp-servers", { signal })
+}
+
+export function createMcpServer(
+  input: McpServerInput & { id: string },
+  signal?: AbortSignal
+): Promise<{ server: McpServerPublic; reload_error: string | null }> {
+  return request("/admin/mcp-servers", { method: "POST", body: input, signal })
+}
+
+/**
+ * 修改一台服务器。
+ *
+ * `env` 的三态是刻意的：不传 = 别动我的密钥；传 `{}` = 清空；传字典 = 整体替换。
+ * 没有「只改其中一个键」——那要求后端先把明文回传，与"密钥只写不读"直接冲突。
+ */
+export function updateMcpServer(
+  serverId: string,
+  input: McpServerInput,
+  signal?: AbortSignal
+): Promise<{ server: McpServerPublic; reload_error: string | null }> {
+  return request(`/admin/mcp-servers/${encodeURIComponent(serverId)}`, {
+    method: "PATCH",
+    body: input,
+    signal,
+  })
+}
+
+export function deleteMcpServer(
+  serverId: string,
+  signal?: AbortSignal
+): Promise<{ deleted: string; reload_error: string | null }> {
+  return request(`/admin/mcp-servers/${encodeURIComponent(serverId)}`, {
+    method: "DELETE",
+    signal,
+  })
+}
+
+/**
+ * 试连一次，把发现到的远端工具名报回来。
+ *
+ * **POST 不是 GET**：它真会拉起一个 node 子进程（stdio）或做一次 HTTP 握手，
+ * 有外部副作用，也不该被任何中间层缓存重放。最长可能等 30 秒，所以按钮上
+ * 要显示"正在连接"。
+ */
+export function probeMcpServer(
+  serverId: string,
+  signal?: AbortSignal
+): Promise<McpProbeResponse> {
+  return request<McpProbeResponse>(
+    `/admin/mcp-servers/${encodeURIComponent(serverId)}/probe`,
+    { method: "POST", signal }
   )
 }
 

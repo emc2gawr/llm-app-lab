@@ -71,6 +71,11 @@ _STATUS_BY_CODE: dict[str, int] = {
     # 目录不存在是 404 —— 都不是 500，不该让用户以为服务挂了。
     "invalid_working_directory": 422,
     "working_directory_not_found": 404,
+    # W8-F2：设置页里的 MCP 服务器。填错 command/transport 是 422（请求体问题），
+    # 重名是 409，找不到是 404 —— 都不是 500。
+    "invalid_mcp_server": 422,
+    "mcp_server_conflict": 409,
+    "mcp_server_not_found": 404,
     # W7 补：知识库删文档时那条记录不存在。理由同上。
     "document_not_found": 404,
     "app_error": 500,

@@ -49,6 +49,7 @@ from lab.api.auth import require_token
 from lab.api.chat_routes import register_chat_routes
 from lab.api.deps import ClientDep, UsageLedgerDep
 from lab.api.errors import ExtractionError, error_body, register_exception_handlers
+from lab.api.mcp_routes import register_mcp_routes
 from lab.api.middleware import AccessLogMiddleware, MetricsMiddleware, RequestIdMiddleware
 from lab.api.page import INDEX_HTML
 from lab.api.provider_routes import register_provider_routes
@@ -555,6 +556,8 @@ def create_app(
     # W6.5 二期：自定义 provider 的 CRUD + `/v1/models`。
     register_provider_routes(app)
     register_settings_routes(app)
+    # W8-F2：MCP 服务器的 CRUD + 连通性探测。
+    register_mcp_routes(app)
     # W6.5 补 3：对话页的多会话读写。
     register_chat_routes(app)
     # W7-D4：带工具调用的 Agent 端点（SSE，多下发工具轨迹帧）。
