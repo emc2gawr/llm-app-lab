@@ -15,17 +15,21 @@
  * 前置条件一句话说清 + 一个跳转，比把上传面板一直摊在这儿更好 ——
  * 检索结果才是这一页的主体，不该每次都先滚过一块上传区。
  *
- * 上传搬走的另一半原因：语料管理要"看有什么、删掉传错的"，那是知识库的
- * 职责；把「加」留在检索页、「看和删」放在另一页，等于把一件事拆到两处。
+ * 2026-11-15 第三次调整：52rem 窄列 + 页首行内联 + 去掉外层 Panel。
+ * 窄的理由是这一页从上到下只有一条主轴（输入 → 命中 1..5），宽屏下拉通栏
+ * 会让条目变成横跨半个屏幕的长条，相似度条飘到视线之外 —— 而那张条正是
+ * 用来比较的。窄列把"摘要—元信息—相似度"锁进一屏之内。
  *
  * 这里**刻意不显示"库里 N 份文档"**：检索页是保活的（`App.tsx` 的
  * `KEEP_ALIVE`），挂载一次之后不会再拉数据，去知识库删了几份回来，
  * 这里的数字还是旧的。一个会悄悄说谎的数字，不如不显示 ——
- * 真正需要准确数字的地方是知识库页自己那一行徽标。
+ * 真正需要准确数字的地方是知识库页自己那一行说明。
  */
 
 import { DatabaseIcon } from "lucide-react"
+import { cn } from "cn"
 
+import { ghostButton } from "@/components/assistant-ui/elements/surfaces"
 import { PageHeader } from "@/components/page-header"
 import { IndexInfoBar } from "@/features/rag/index-info"
 import { SearchSection } from "@/features/rag/search-section"
@@ -40,24 +44,32 @@ export function RagPage() {
   const indexInfo = useIndexInfo()
 
   return (
-    <div className="flex flex-col gap-4">
+    <div className="mx-auto flex w-full max-w-[52rem] flex-col px-6 pb-16 pt-4">
+      {/* 标题与索引说明绑成一组：说明行是标题的注解，不是独立的一块。 */}
       <PageHeader
         title="检索"
+        description="只跑召回与精排，不生成回答。用来调参和核对命中。"
+        className="[&_h1]:text-[19px]"
         actions={
+          // 页头右侧的次级入口：用 `ghostButton` 的 hover/按压手感，
+          // 但它是「跳到另一页」而不是图标按钮，所以补上字号与横向内边距。
           <button
             type="button"
             onClick={openKnowledge}
-            className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-muted-foreground text-xs transition-colors hover:border-foreground/20 hover:text-foreground"
+            className={cn(ghostButton, "h-7 gap-1.5 px-2.5 text-[11px]")}
           >
-            <DatabaseIcon className="size-3" />
+            <DatabaseIcon className="size-3.5" />
             管理知识库文档
           </button>
         }
       />
+      <div className="mt-2">
+        <IndexInfoBar state={indexInfo.state} />
+      </div>
 
-      <IndexInfoBar state={indexInfo.state} />
-
-      <div id="rag-search-section" className="flex flex-col gap-4">
+      {/* `rag-search-section` 这个 id 必须保留：问答页的「同页上下文」
+          靠它 `scrollIntoView`（见 `rag-workspace-provider.tsx`）。 */}
+      <div id="rag-search-section" className="mt-5 flex flex-col">
         <SearchSection
           params={params}
           onParamsChange={setParams}

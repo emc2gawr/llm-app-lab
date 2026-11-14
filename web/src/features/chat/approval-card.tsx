@@ -20,10 +20,32 @@
  * `~/project/README.md` 和写进 `~/.ssh/authorized_keys` 是同一句工具名。
  * 后端刻意不在审批帧里复制一份参数（会与 `tool_call` 帧漂移），所以这里
  * 用帧里给的 `preview` 摘要，或者由调用方从轨迹里找出那次调用的原文。
+ *
+ * ## 外观（2026-11 布局落版）
+ *
+ * 不再用 shadcn `Alert`：`Alert` 是一个「通知条」，它把图标、标题、正文
+ * 全挤在一行左对齐的栅格里，而这张卡要表达的是「一件事 + 一个决定」。
+ * 卡面照 demo `chat-thread` 里那张审批卡：
+ * `max-w-[26rem] rounded-2xl border border-border/60 bg-background p-3.5
+ * dark:bg-popover` —— 左侧 `size-8 rounded-xl` 图标块、标题 `text-[13px]
+ * font-medium leading-tight` / 说明 `mt-1 text-[11px]`、参数块
+ * `mt-3 rounded-xl bg-foreground/[0.04] px-3 py-2 font-mono text-[11px]`、
+ * 右下角一排 `h-7` 药丸按钮（拒绝在前、允许一次在后）。
+ *
+ * 宽度 `max-w-[26rem]`（416px）刻意比正文列（36rem）窄得多：它是**插入**
+ * 在对话里的一张"确认单"，不是一条消息 —— 同宽会让人以为它是回答的一部分。
+ *
+ * 颜色只剩两种状态（DESIGN.md 规则 5，琥珀色整套退役）：
+ * - 删除类操作 = 破坏性 = 淡红底 + 红图标 + 红色主按钮；
+ * - 其余写操作 = 中性 = 淡前景底 + muted 图标 + 墨色主按钮。
+ *
+ * 「2 分钟内不答复会自动取消」这行提示留在按钮行右侧：它是这张卡存在
+ * 时限的唯一说明，删掉之后用户会以为它可以一直挂着。
  */
 
 import { useState } from "react"
 import {
+  ChevronRightIcon,
   CircleAlertIcon,
   LoaderCircleIcon,
   PenLineIcon,
@@ -33,8 +55,13 @@ import {
   Trash2Icon,
 } from "lucide-react"
 
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
+import {
+  field,
+  ghostButton,
+  inkButton,
+  mono,
+} from "@/components/assistant-ui/elements/surfaces"
 import { cn } from "cn"
 import type { AgentApprovalRequest } from "@/lib/api"
 
@@ -42,6 +69,8 @@ type ToolDescription = {
   /** 一句人话，用在标题上。 */
   verb: string
   icon: typeof PenLineIcon
+  /** 删除类操作按破坏性配色；其余写操作走中性色。 */
+  destructive: boolean
 }
 
 /**
@@ -53,15 +82,15 @@ type ToolDescription = {
  */
 function describeTool(name: string): ToolDescription {
   if (name === "write_file") {
-    return { verb: "写入文件", icon: PenLineIcon }
+    return { verb: "写入文件", icon: PenLineIcon, destructive: false }
   }
   if (name === "edit_file") {
-    return { verb: "修改文件", icon: PenLineIcon }
+    return { verb: "修改文件", icon: PenLineIcon, destructive: false }
   }
   if (name === "delete_file") {
-    return { verb: "删除文件", icon: Trash2Icon }
+    return { verb: "删除文件", icon: Trash2Icon, destructive: true }
   }
-  return { verb: "执行写操作", icon: ShieldQuestionIcon }
+  return { verb: "执行写操作", icon: ShieldQuestionIcon, destructive: false }
 }
 
 export type ApprovalCardProps = {
@@ -80,80 +109,121 @@ export function ApprovalCard({
   onAnswer,
 }: ApprovalCardProps) {
   const [expanded, setExpanded] = useState(false)
-  const { verb, icon: Icon } = describeTool(request.toolName)
+  const { verb, icon: Icon, destructive } = describeTool(request.toolName)
   const preview = argumentsText.length > 0 ? argumentsText : request.preview
   const long = preview.length > 320
   const shown = expanded || !long ? preview : `${preview.slice(0, 320)}…`
 
   return (
-    <Alert
-      className={cn(
-        "mb-2 border-amber-500/40 bg-amber-500/5",
-        "[&>svg]:text-amber-600 dark:[&>svg]:text-amber-500"
-      )}
+    <div
+      role="group"
+      aria-label={`需要你确认：${verb}`}
+      // 卡面照 demo 的审批卡：窄卡（26rem）+ 淡描边 + `p-3.5`。
+      // `mb-2`：它和输入框之间要留一指缝，紧贴会让两个描边糊成一条。
+      className="mb-2 flex w-full max-w-[26rem] flex-col gap-3 rounded-2xl border border-border/60 bg-background p-3.5 dark:bg-popover"
     >
-      <Icon />
-      <AlertTitle>需要你确认：{verb}</AlertTitle>
-      <AlertDescription>
-        <p className="text-muted-foreground text-xs">
-          模型想调用{" "}
-          <code className="rounded bg-muted px-1 py-0.5 font-mono text-[11px]">
-            {request.toolName}
-          </code>
-          。批准只对这一次生效；拒绝之后它不会重试，也不会换个写法重来。
-        </p>
-
-        {preview.length > 0 ? (
-          <div className="mt-2">
-            <pre className="max-h-40 overflow-y-auto whitespace-pre-wrap break-words rounded-md bg-muted/60 px-2 py-1.5 font-mono text-[11px]">
-              {shown}
-            </pre>
-            {long ? (
-              <button
-                type="button"
-                className="mt-1 text-[11px] text-muted-foreground underline underline-offset-2 hover:text-foreground"
-                onClick={() => setExpanded((value) => !value)}
-              >
-                {expanded ? "收起" : "展开全部参数"}
-              </button>
-            ) : null}
-          </div>
-        ) : (
-          <p className="mt-1 text-muted-foreground text-xs">
-            （这次调用的参数没有拿到。批准前请确认你要让它做什么。）
-          </p>
-        )}
-
-        <div className="mt-2.5 flex items-center gap-1.5">
-          <Button
-            type="button"
-            size="sm"
-            disabled={busy}
-            onClick={() => onAnswer("allowed-once")}
-          >
-            {busy ? (
-              <LoaderCircleIcon className="animate-spin" />
-            ) : (
-              <ShieldCheckIcon />
-            )}
-            允许一次
-          </Button>
-          <Button
-            type="button"
-            size="sm"
-            variant="ghost"
-            disabled={busy}
-            onClick={() => onAnswer("rejected")}
-          >
-            <CircleAlertIcon />
-            拒绝
-          </Button>
-          <span className="ml-auto text-[11px] text-muted-foreground">
-            2 分钟内不答复会自动取消
-          </span>
+      <div className="flex items-start gap-2.5">
+        <div
+          className={cn(
+            "flex size-8 shrink-0 items-center justify-center rounded-xl",
+            destructive
+              ? "bg-red-600/10 text-red-600 dark:bg-red-400/10 dark:text-red-400"
+              : "bg-foreground/[0.05] text-muted-foreground dark:bg-foreground/[0.06]"
+          )}
+        >
+          <Icon className="size-4" />
         </div>
-      </AlertDescription>
-    </Alert>
+        <div className="flex min-w-0 flex-1 flex-col gap-1">
+          <p className="text-[13px] leading-tight font-medium">需要你确认：{verb}</p>
+          <p className="text-muted-foreground text-[11px] leading-relaxed">
+            模型想调用{" "}
+            <code className={cn(mono, "text-foreground/70")}>
+              {request.toolName}
+            </code>
+            。批准只对这一次生效；拒绝之后它不会重试，也不会换个写法重来。
+          </p>
+        </div>
+      </div>
+
+      {preview.length > 0 ? (
+        <div className="flex flex-col gap-1.5">
+          {/* 参数块照 demo：`mt-3` 那层的等价物是外层 `gap-3`；
+              底色用 `field`（`bg-foreground/[0.04]`）而不是描边卡 ——
+              它是"被朗读的原文"，不是另一个容器。 */}
+          <pre
+            className={cn(
+              field,
+              "max-h-40 overflow-y-auto rounded-xl px-3 py-2 whitespace-pre-wrap break-words font-mono text-[11px] leading-relaxed text-foreground/70"
+            )}
+          >
+            {shown}
+          </pre>
+          {long ? (
+            <button
+              type="button"
+              onClick={() => setExpanded((value) => !value)}
+              className="text-muted-foreground hover:text-foreground inline-flex w-fit items-center gap-1 text-[11px] transition-colors motion-reduce:transition-none"
+            >
+              <ChevronRightIcon
+                className={cn(
+                  "size-3 transition-transform duration-200 motion-reduce:transition-none",
+                  expanded && "rotate-90"
+                )}
+              />
+              {expanded ? "收起" : "展开全部参数"}
+            </button>
+          ) : null}
+        </div>
+      ) : (
+        <p className={cn(field, "rounded-xl px-3 py-2 text-muted-foreground text-[11px]")}>
+          （这次调用的参数没有拿到。批准前请确认你要让它做什么。）
+        </p>
+      )}
+
+      {/* 按钮行照 demo 的顺序：拒绝在左、允许一次在右，都靠右对齐 ——
+          主操作落在右下角，那是最容易按到的位置。
+          提示文字排在更右边、`h-7` 那一行的基线里：它只是标注，不该
+          跟按钮抢一条线。窄屏会换行，靠 `flex-wrap` 兜住。 */}
+      <div className="flex flex-wrap items-center justify-end gap-1.5">
+        <span className="text-muted-foreground mr-auto text-[11px] tabular-nums">
+          2 分钟内不答复会自动取消
+        </span>
+        <Button
+          type="button"
+          variant="ghost"
+          disabled={busy}
+          onClick={() => onAnswer("rejected")}
+          className={cn(ghostButton, "h-7 gap-1.5 px-2.5 text-[11px] font-medium")}
+        >
+          <CircleAlertIcon className="size-3.5" />
+          拒绝
+        </Button>
+        {/* `variant="ghost"` 而不是默认变体：默认变体带 `bg-primary`（深色实心），
+            会和下面 `inkButton` 的 `bg-foreground` 争同一个 `background-color`
+            属性 —— 谁赢取决于 Tailwind 生成顺序，属于不该依赖的东西。ghost
+            变体不设背景色，墨色只由 `inkButton` 提供，destructive 分支只由
+            那串红色提供，两条路都只有一个背景声明。 */}
+        <Button
+          type="button"
+          variant="ghost"
+          disabled={busy}
+          onClick={() => onAnswer("allowed-once")}
+          className={cn(
+            "h-7 gap-1.5 px-3 text-[11px] font-medium",
+            destructive
+              ? "bg-red-600 text-white hover:bg-red-600/90 dark:bg-red-500 dark:hover:bg-red-500/90"
+              : inkButton
+          )}
+        >
+          {busy ? (
+            <LoaderCircleIcon className="size-3.5 animate-spin motion-reduce:animate-none" />
+          ) : (
+            <ShieldCheckIcon className="size-3.5" />
+          )}
+          允许一次
+        </Button>
+      </div>
+    </div>
   )
 }
 
@@ -178,16 +248,18 @@ export function ApprovalResultNote({
         : outcome === "cancelled"
           ? `${toolName} 的审批被取消（会话中断或页面关闭）`
           : `${toolName} 的审批超时，没有执行`
-  // 只有服务端产生的两种结局用琥珀色强调：它们是"你什么都没做，但操作也没发生"，
+  // 只有服务端产生的两种结局用红色强调：它们是"你什么都没做，但操作也没发生"，
   // 最容易让人以为工具坏了。用户自己点的那两种用中性色，因为用户知道发生了什么。
+  // （原来这两种是琥珀色；DESIGN.md 规则 5 把琥珀色整套退役，改成淡红 ——
+  // 它们确实属于"异常"那一档。）
   const tone =
     outcome === "cancelled" || outcome === "unavailable"
-      ? "text-amber-600 dark:text-amber-500"
+      ? "text-red-600 dark:text-red-400"
       : "text-muted-foreground"
 
   return (
     <p className={cn("mb-2 flex items-center gap-1.5 text-xs", tone)}>
-      <ShieldAlertIcon className="size-3.5" />
+      <ShieldAlertIcon className="size-3.5 shrink-0" />
       {text}
     </p>
   )

@@ -65,9 +65,14 @@ export function MatchedByBadge({ matchedBy }: { matchedBy: SearchHit["matched_by
  * bm25（原始分）、hybrid（RRF 分）之间量纲不同，做成进度条会让三个模式
  * 互相矛盾。bm25 命中没有 `distance`，此时不画条。
  *
- * 条子固定 48px 宽、和百分比同行内联：早先让它 `flex-1` 撑满，
- * 结果 1500px 宽屏上一条进度条横跨整页，百分比飘到屏幕最右边，
- * 眼睛根本连不起来。
+ * ## 为什么保留 `Progress` 而不是自己写 track + fill
+ *
+ * 设计稿里是 `<div class="h-1 w-8 …"><div style="width:91%"></div></div>`，
+ * 手写一遍要自己处理圆角、深色模式的底色、宽度夹取。`ui/progress` 已经是
+ * 同一套配方（`h-1` 轨道 `bg-foreground/[0.06]`、指示条 `bg-foreground`、
+ * 两端 `rounded-full`），只是用 `translateX` 而不是 `width` 表达进度 ——
+ * 视觉结果一致，还多带了 `aria-label` 与阈值夹取。宽度按设计稿给
+ * `w-8 sm:w-12`：条子固定宽、和百分比同一行，比 `flex-1` 撑满整页好读。
  */
 export function SimilarityBar({
   distance,
@@ -80,20 +85,29 @@ export function SimilarityBar({
 
   if (similarity === null) {
     return (
-      <span className={cn("text-muted-foreground text-xs", className)}>
+      <span
+        className={cn(
+          "truncate text-[11px] text-muted-foreground",
+          className
+        )}
+      >
         无相似度
       </span>
     )
   }
 
   return (
-    <span className={cn("inline-flex items-center gap-1.5", className)}>
+    <span className={cn("inline-flex min-w-0 items-center gap-1.5", className)}>
       <Progress
         value={toProgressValue(similarity)}
-        className="w-12"
+        // 轨道宽度与右侧百分比的固定宽度是配对的：两者合计 14/20，
+        // 五个结果对齐在同一列，才看得出谁更靠前。
+        className="w-8 shrink-0 sm:w-12"
         aria-label={`相似度 ${formatPct(similarity)}`}
       />
-      <span className="text-xs tabular-nums">{formatPct(similarity)}</span>
+      <span className="w-6 shrink-0 text-right font-mono text-[11px] tabular-nums text-muted-foreground sm:w-7">
+        {formatPct(similarity)}
+      </span>
     </span>
   )
 }

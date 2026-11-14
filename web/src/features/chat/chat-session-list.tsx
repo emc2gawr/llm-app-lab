@@ -33,6 +33,7 @@ import {
 } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
+import { field } from "@/components/assistant-ui/elements/surfaces"
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -142,8 +143,6 @@ export function ChatSessionNav() {
   )
   const total = sessions.phase === "ready" ? sessions.sessions.length : 0
 
-  /** 整块「话题」是否收起。默认展开 —— 这是这个应用的主动作区。 */
-  const [sectionOpen, setSectionOpen] = useState(true)
   /** 收起的日期分组标签集合。 */
   const [closedGroups, setClosedGroups] = useState<ReadonlySet<string>>(
     () => new Set<string>()
@@ -167,104 +166,93 @@ export function ChatSessionNav() {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      {/* 区块头：chevron + 名字 + 条数。折叠时只剩它。 */}
-      <button
-        type="button"
-        className="mx-2 mt-1 flex h-8 shrink-0 items-center gap-1 rounded-md px-2 text-sidebar-foreground/70 text-xs hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
-        aria-expanded={sectionOpen}
-        onClick={() => setSectionOpen((current) => !current)}
-      >
-        <span className="font-medium">话题</span>
-        {total > 0 ? (
-          <span className="tabular-nums">{formatInt(total)}</span>
+      {/* 没有「话题 N」区块头：布局重做后侧栏顺序是「导航 → 新对话 → 话题列表」，
+          上一个元素「新对话」本身已经是这一块的标题，再加一行「话题 12」会把
+          真正要看的东西（今天有哪些对话）往下推 32px，而它只重复"这里放的是
+          话题"这一件显然的事。总条数改由日期分组自己说明。
+          日期分组仍可点折叠 —— 这个能力没有视觉入口（分组标题本来就一眼可读），
+          但要保留：一个分组攒到几十条时，折叠是唯一能收起来的办法。 */}
+      <div className="no-scrollbar flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-2 pt-0.5 pb-2">
+        {sessions.phase === "loading" ? (
+          <p className="flex items-center gap-1.5 px-2.5 py-2 text-[11px] text-muted-foreground">
+            <Spinner className="size-3" />
+            正在读取会话…
+          </p>
         ) : null}
-        <ChevronRightIcon
-          className={cn(
-            "ml-auto size-3.5 transition-transform duration-200",
-            sectionOpen && "rotate-90"
-          )}
-        />
-      </button>
 
-      {sectionOpen ? (
-        <div className="no-scrollbar flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-2 pb-2">
-          {sessions.phase === "loading" ? (
-            <p className="flex items-center gap-1.5 px-1 py-2 text-sidebar-foreground/70 text-xs">
-              <Spinner className="size-3" />
-              正在读取会话…
+        {sessions.phase === "error" ? (
+          // 列表读不出来不挡住聊天：这里就是一句说明 + 一个重试按钮，
+          // 对话页的输入框照常能用。
+          // 用 `field` 淡底而不是虚线边框：虚线框在这套语言里是空态的语汇，
+          // 一条"读取失败"的提示不该长得像空态卡片。
+          <div
+            className={cn("flex flex-col gap-1 rounded-xl px-2.5 py-2", field)}
+          >
+            <p className="text-[11px] text-muted-foreground leading-relaxed">
+              话题列表没读出来（{sessions.error.displayMessage}）
             </p>
-          ) : null}
+            <p className="text-[11px] text-muted-foreground/70 leading-relaxed">
+              不影响聊天，只是这些对话暂时看不到。
+            </p>
+            <Button
+              variant="outline"
+              size="xs"
+              className="self-start"
+              onClick={refreshSessions}
+            >
+              重试
+            </Button>
+          </div>
+        ) : null}
 
-          {sessions.phase === "error" ? (
-            // 列表读不出来不挡住聊天：这里就是一句说明 + 一个重试按钮，
-            // 对话页的输入框照常能用。
-            <div className="flex flex-col gap-1 rounded-lg border border-dashed px-2 py-2">
-              <p className="text-sidebar-foreground/70 text-xs">
-                话题列表没读出来（{sessions.error.displayMessage}）
-              </p>
-              <p className="text-sidebar-foreground/70 text-xs">
-                不影响聊天，只是这些对话暂时看不到。
-              </p>
-              <Button
-                variant="outline"
-                size="xs"
-                className="self-start"
-                onClick={refreshSessions}
+        {sessions.phase === "ready" && total === 0 ? (
+          <p className="px-2.5 py-2 text-[11px] text-muted-foreground leading-relaxed">
+            还没有存下来的对话。发出第一条消息就会自动保存。
+          </p>
+        ) : null}
+
+        {groups.map((group) => {
+          const open = !closedGroups.has(group.label)
+          return (
+            <div key={group.label} className="flex flex-col">
+              <button
+                type="button"
+                className="flex h-6 items-center gap-1 rounded-lg px-2.5 text-[11px] text-muted-foreground/70 transition-colors duration-200 hover:text-foreground motion-reduce:transition-none"
+                aria-expanded={open}
+                onClick={() => toggleGroup(group.label)}
               >
-                重试
-              </Button>
+                <span>{group.label}</span>
+                <ChevronRightIcon
+                  className={cn(
+                    "size-3 transition-transform duration-200 motion-reduce:transition-none",
+                    open && "rotate-90"
+                  )}
+                />
+              </button>
+              {open ? (
+                <SidebarMenu className="gap-1">
+                  {group.items.map((session) => (
+                    <SessionRow
+                      key={session.id}
+                      session={session}
+                      todayStart={todayStart}
+                      active={session.id === activeId}
+                      loading={session.id === loadingId}
+                      saving={session.id === savingId}
+                      onSelect={(session) => {
+                        setOpenMobile(false)
+                        openSession(session)
+                      }}
+                      onRename={renameSession}
+                      onDelete={deleteSession}
+                    />
+                  ))}
+                </SidebarMenu>
+              ) : null}
             </div>
-          ) : null}
-
-          {sessions.phase === "ready" && total === 0 ? (
-            <p className="px-1 py-2 text-sidebar-foreground/70 text-xs">
-              还没有存下来的对话。发出第一条消息就会自动保存。
-            </p>
-          ) : null}
-
-          {groups.map((group) => {
-            const open = !closedGroups.has(group.label)
-            return (
-              <div key={group.label} className="flex flex-col">
-                <button
-                  type="button"
-                  className="flex h-6 items-center gap-1 rounded px-1 text-sidebar-foreground/60 text-[11px] hover:text-sidebar-foreground"
-                  aria-expanded={open}
-                  onClick={() => toggleGroup(group.label)}
-                >
-                  <span>{group.label}</span>
-                  <ChevronRightIcon
-                    className={cn(
-                      "size-3 transition-transform duration-200",
-                      open && "rotate-90"
-                    )}
-                  />
-                </button>
-                {open ? (
-                  <SidebarMenu className="gap-0.5">
-                    {group.items.map((session) => (
-                      <SessionRow
-                        key={session.id}
-                        session={session}
-                        todayStart={todayStart}
-                        active={session.id === activeId}
-                        loading={session.id === loadingId}
-                        saving={session.id === savingId}
-                        onSelect={(session) => {
-                          setOpenMobile(false)
-                          openSession(session)
-                        }}
-                        onRename={renameSession}
-                        onDelete={deleteSession}
-                      />
-                    ))}
-                  </SidebarMenu>
-                ) : null}
-              </div>
-            )
-          })}
-        </div>
-      ) : null}
+          )
+        })}
+      </div>
     </div>
   )
 }
@@ -310,7 +298,11 @@ function SessionRow({
   if (mode === "rename") {
     return (
       <SidebarMenuItem>
-        <div className="flex items-center gap-1 rounded-md border border-sidebar-ring px-1 py-1">
+        {/* 就地改名：整行换成一个 `field` 淡底输入，几何与普通行完全一致
+            （`px-2.5 py-1.5` + `rounded-xl`），所以进入/退出编辑时列表不跳。
+            用淡底而不是 `border-sidebar-ring` 的描边框：这套语言里"选中/活动"
+            一律是底色，边框只属于 `paper` 那一档容器。 */}
+        <div className="flex items-center gap-1 rounded-xl bg-foreground/[0.06] px-2.5 py-1.5">
           <input
             value={draft}
             maxLength={120}
@@ -329,7 +321,7 @@ function SessionRow({
             }}
             // 原生 input 而不是 <Input>：这里要的是「就地编辑」的行内观感，
             // ui/input.tsx 的 h-8 + 边框会把这一行撑高、与相邻行错位。
-            className="min-w-0 flex-1 rounded border-0 bg-transparent px-1 py-0.5 text-sm outline-none"
+            className="min-w-0 flex-1 rounded border-0 bg-transparent px-0 py-0 text-[13px] outline-none"
           />
           <Button
             variant="ghost"
@@ -359,27 +351,35 @@ function SessionRow({
 
   return (
     <SidebarMenuItem>
+      {/* 平铺行：不是每项一个卡片，靠 `hover:bg-foreground/[0.04]` 标出可点。
+          选中态 `bg-foreground/[0.06]` —— 所有状态都用前景透明度，不用
+          `--sidebar-accent`（那是另一档底色，会让相邻两行看起来不属于同一层）。
+
+          `group/row` 是给 ⋯ 按钮用的：桌面端它默认 `opacity-0`，悬停/聚焦该行
+          才浮现。用 `md:` 前缀把「默认隐藏」限制在有 hover 的指针设备上 ——
+          窄屏侧栏是个 Sheet，触摸屏没有 hover，那边它必须一直可见，
+          否则删除/改名的入口在手机上等于不存在。 */}
       <div
         className={cn(
-          "flex items-center rounded-md transition-colors",
+          "group/row flex items-center rounded-xl transition-colors duration-200 motion-reduce:transition-none",
           active
-            ? "bg-sidebar-accent text-sidebar-accent-foreground"
-            : "hover:bg-sidebar-accent/60"
+            ? "bg-foreground/[0.06] text-foreground"
+            : "text-muted-foreground hover:bg-foreground/[0.04] hover:text-foreground"
         )}
       >
         <button
           type="button"
-          className="flex min-w-0 flex-1 items-center gap-1.5 px-2 py-1.5 text-left text-sm"
+          className="flex min-w-0 flex-1 items-center gap-1.5 px-2.5 py-1.5 text-left text-[13px]"
           onClick={() => onSelect(session)}
           aria-current={active ? "true" : undefined}
           title={title}
         >
           <span className="min-w-0 flex-1 truncate">{title}</span>
           {loading ? (
-            <LoaderCircleIcon className="size-3 shrink-0 animate-spin text-sidebar-foreground/60" />
+            <LoaderCircleIcon className="size-3 shrink-0 animate-spin text-muted-foreground/70" />
           ) : null}
           {saving && active ? (
-            <span className="shrink-0 text-sidebar-foreground/60 text-xs">
+            <span className="shrink-0 text-[11px] text-muted-foreground/70">
               保存中
             </span>
           ) : null}
@@ -402,14 +402,17 @@ function SessionRow({
             </Button>
           </div>
         ) : (
-          // ⋯ 常驻但很窄（20px）：两个图标按钮要占掉这一列 21% 的宽度，
-          // 标题因此被截到只剩七八个字。收成一个之后标题不再截断。
+          // ⋯ 平时不占视觉：桌面端悬停/聚焦该行才浮现，所以标题不再被两个
+          // 图标按钮挤掉 21% 的宽度。选中行恒显示（那是用户正在看的那条）。
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Button
                 variant="ghost"
                 size="icon-xs"
-                className="mr-0.5 shrink-0 text-sidebar-foreground/60"
+                className={cn(
+                  "mr-1 shrink-0 text-muted-foreground transition-opacity duration-200 group-hover/row:opacity-100 group-focus-within/row:opacity-100 focus-visible:opacity-100 motion-reduce:transition-none",
+                  active ? "opacity-100" : "md:opacity-0"
+                )}
                 aria-label={`${title} 的更多操作`}
                 title="更多操作"
               >
@@ -417,7 +420,7 @@ function SessionRow({
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="w-44">
-              <DropdownMenuLabel className="font-normal text-muted-foreground text-xs">
+              <DropdownMenuLabel className="font-normal text-[11px] text-muted-foreground tabular-nums">
                 {formatUpdated(session.updated_at, todayStart)} ·{" "}
                 {formatInt(session.message_count)} 条
               </DropdownMenuLabel>

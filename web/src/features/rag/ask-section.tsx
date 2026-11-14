@@ -11,15 +11,26 @@
  *
  * 三者可以同时为真（实测就出现过 `uncited && no_evidence`），所以这里用
  * 一组可叠加的提示条，而不是三选一的分支。
+ *
+ * ## 2026-11-15：composer + 平铺引用
+ *
+ * - **输入是一块 composer**（设计稿同款）：`rounded-2xl` 细边框的一张纸，
+ *   上半是输入文字，下半是工具行（top-k / 精排 / 模型 / 发送）。原来输入框、
+ *   参数栏、提交按钮各占一行，像三行表单；composer 把"我在问什么"和
+ *   "按什么参数问"收进同一个盒子 —— 它们是同一次提交的两半。
+ * - **引用行是平铺行**（`divide-y` + 上下 `border-y`），不是卡片。理由和
+ *   检索结果一样：引用要按编号一条条读下来，卡片会把它们切碎。
+ *
+ * 生成中的等待态、三种拒答提示、成本元信息全部原样保留 —— 它们是这一页
+ * 的取证材料，去掉等于把"这个答案凭什么可信"藏起来。
  */
 
 import { useState } from "react"
 import {
+  ArrowUpIcon,
   CircleSlashIcon,
-  CornerDownLeftIcon,
   MessageCircleIcon,
   PlusIcon,
-  QuoteIcon,
   SearchIcon,
   TriangleAlertIcon,
 } from "lucide-react"
@@ -29,11 +40,10 @@ import type { ModelCatalogState } from "@/features/chat/use-model-catalog"
 import { RagParamsBar } from "@/features/rag/rag-params"
 import { ASK_SAMPLES } from "@/features/rag/ask-samples"
 import { modeLabel } from "@/features/rag/rag-labels"
-import { Panel, PanelBody } from "@/components/panel"
+import { ShimmerLabel, mono } from "@/components/assistant-ui/elements/surfaces"
 import { StateEmpty, StateError, StateLoading } from "@/components/state"
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
-import { Button } from "@/components/ui/button"
 import { Textarea } from "@/components/ui/textarea"
 import type { AskResponse, Citation, SearchMode } from "@/lib/api"
 import { useAppState } from "@/lib/app-state"
@@ -42,6 +52,19 @@ import { RerankNote } from "@/features/rag/search-hits"
 import { SimilarityBar } from "@/features/rag/rag-badges"
 import { useAsk } from "@/features/rag/use-rag"
 import type { RagParams } from "@/features/rag/use-rag"
+import { cn } from "cn"
+
+/** 次级小药丸（示例、展开原文、同页上下文、新会话）。 */
+const quietPill =
+  "inline-flex h-6 shrink-0 items-center gap-1 rounded-full px-2 text-[11px] font-medium text-muted-foreground transition-colors duration-200 hover:bg-foreground/[0.06] hover:text-foreground motion-reduce:transition-none disabled:pointer-events-none disabled:opacity-50"
+
+/** composer 里的输入：剥掉 textarea 自己的底色/边框/圆角/聚焦环。 */
+const bareComposerInput =
+  "min-h-0 resize-none overflow-y-auto border-0 bg-transparent px-2 py-1.5 text-[13.5px] leading-relaxed text-foreground shadow-none placeholder:text-muted-foreground/60 hover:bg-transparent focus-visible:bg-transparent focus-visible:ring-0 md:text-[13.5px] dark:bg-transparent dark:hover:bg-transparent dark:focus-visible:bg-transparent"
+
+/** 发送键：实心前景色圆键，一眼是"这一页唯一的主动作"。 */
+const sendButton =
+  "grid size-7 shrink-0 place-items-center rounded-full bg-foreground text-background transition-[opacity,scale] duration-200 hover:opacity-90 active:scale-[0.96] disabled:pointer-events-none disabled:opacity-40 motion-reduce:transition-none"
 
 export function AskSection({
   params,
@@ -96,39 +119,43 @@ export function AskSection({
     }
   }
 
-  return (
-    <Panel
-      actions={
-        <div className="flex items-center gap-1.5">
-          {turnLabel ? (
-            <Badge variant="outline" className="font-mono text-xs">
-              第 {turnLabel} 轮
-            </Badge>
-          ) : null}
-          <Button variant="ghost" size="sm" onClick={resetSession} disabled={loading}>
-            <PlusIcon />
-            新会话
-          </Button>
-        </div>
-      }
-    >
-      <PanelBody>
-        <RagParamsBar
-          value={params}
-          onChange={onParamsChange}
-          disabled={loading}
-          modelSlot={
-            <ModelPicker
-              catalog={askModelCatalog}
-              selected={askModel}
-              onSelect={onAskModelChange}
-              label="选择回答模型"
-              className="w-44"
-            />
-          }
-        />
+  function submitByShortcut() {
+    if (canSubmit) {
+      void run(question, params, askModel)
+    }
+  }
 
-        <form onSubmit={handleSubmit} className="flex flex-col gap-2">
+  return (
+    <div className="flex flex-col gap-6">
+      {/* 这一页没有 Panel：新会话与轮次放在一行小字里，而不是挂在卡片标题栏上。 */}
+      <div className="flex items-center justify-between gap-3">
+        <div className="flex min-w-0 items-center gap-1.5 text-[11px] text-muted-foreground">
+          {/* 「第 N 轮」是一个整体，用等宽且不加 gap —— 拆成三个带 gap
+              的 span 会读成「第 1 轮」三个散字。 */}
+          {turnLabel ? (
+            <span className="shrink-0 font-mono whitespace-nowrap">
+              第 <span className="tabular-nums text-foreground/70">{turnLabel}</span> 轮
+              <span className="ml-1.5 text-border">·</span>
+            </span>
+          ) : null}
+          <span className="min-w-0 truncate">
+            答案由库内原文支撑，引用可回溯到页
+          </span>
+        </div>
+        <button
+          type="button"
+          className={quietPill}
+          onClick={resetSession}
+          disabled={loading}
+        >
+          <PlusIcon className="size-3" />
+          新会话
+        </button>
+      </div>
+
+      <form onSubmit={handleSubmit} className="flex flex-col gap-2">
+        {/* composer：一张纸，上半输入、下半工具行。 */}
+        <div className="rounded-2xl border border-border/60 bg-background p-2 transition-colors duration-200 focus-within:border-foreground/20 dark:bg-popover">
           <Textarea
             value={question}
             onChange={(event) => setQuestion(event.target.value)}
@@ -137,65 +164,94 @@ export function AskSection({
             maxLength={500}
             disabled={loading}
             aria-label="提问"
+            className={cn(bareComposerInput, "max-h-40")}
             onKeyDown={(event) => {
               if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
                 event.preventDefault()
-                if (canSubmit) {
-                  void run(question, params)
-                }
+                submitByShortcut()
               }
             }}
           />
-          <div className="flex flex-wrap items-center gap-2">
-            <Button type="submit" size="sm" disabled={!canSubmit}>
-              <CornerDownLeftIcon />
-              {loading ? "生成中" : "提问"}
-            </Button>
-          </div>
 
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="text-muted-foreground text-xs">示例</span>
-            {ASK_SAMPLES.map((sample) => (
-              <Button
-                key={sample.label}
-                // 必须显式写 type="button"：这个按钮在 <form> 里，
-                // 默认 type 是 submit —— 点示例会顺手拿旧问题提交一次，
-                // 白白多花一轮后端调用（实测就是这么把首轮变成第 2 轮的）。
-                type="button"
-                variant="outline"
-                size="xs"
-                disabled={loading}
-                onClick={() => setQuestion(sample.question)}
+          <div className="mt-1 flex flex-wrap items-center gap-1">
+            <RagParamsBar
+              value={params}
+              onChange={onParamsChange}
+              disabled={loading}
+            />
+            <div className="ml-auto flex items-center gap-1">
+              <ModelPicker
+                catalog={askModelCatalog}
+                selected={askModel}
+                onSelect={onAskModelChange}
+                label="选择回答模型"
+                className="w-40"
+              />
+              <button
+                type="submit"
+                disabled={!canSubmit}
+                aria-label={loading ? "生成中" : "提问"}
+                title={loading ? "生成中" : "提问"}
+                className={sendButton}
               >
-                {sample.label}
-              </Button>
-            ))}
+                <ArrowUpIcon className="size-4" />
+              </button>
+            </div>
           </div>
-        </form>
+        </div>
 
-        {loading ? <StateLoading rows={3} rowClassName="h-16" /> : null}
+        {/* 示例：给了四个现成的问题，省掉"这能问什么"的犹豫。
+            必须显式写 type="button" —— 这个按钮在 <form> 里，默认 type 是
+            submit，点示例会顺手拿旧问题提交一次，白白多花一轮后端调用
+            （实测就是这么把首轮变成第 2 轮的）。 */}
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="text-[11px] text-muted-foreground">示例</span>
+          {ASK_SAMPLES.map((sample) => (
+            <button
+              key={sample.label}
+              type="button"
+              disabled={loading}
+              onClick={() => setQuestion(sample.question)}
+              className={quietPill}
+            >
+              {sample.label}
+            </button>
+          ))}
+        </div>
+      </form>
 
-        {state.phase === "error" ? (
-          <StateError
-            error={state.error}
-            onRetry={() => void run(question, params, askModel)}
-            onOpenToken={() => openSettings("token")}
-          />
-        ) : null}
+      {/* 生成中的等待态：一行文字在流动 + 三行骨架。
+          `ShimmerLabel` 是这套 UI 里"正在生成"的唯一合法表达（蓝色只给
+          流式文本，不该拿来当通用加载色）。 */}
+      {loading ? (
+        <div className="flex flex-col gap-3" aria-busy="true">
+          <ShimmerLabel className="relative inline-block w-fit text-[11px] text-muted-foreground">
+            正在生成回答…
+          </ShimmerLabel>
+          <StateLoading rows={3} rowClassName="h-16" />
+        </div>
+      ) : null}
 
-        {state.phase === "ready" ? (
-          <AnswerView data={state.data} onSearchSimilar={onSearchSimilar} />
-        ) : null}
+      {state.phase === "error" ? (
+        <StateError
+          error={state.error}
+          onRetry={() => void run(question, params, askModel)}
+          onOpenToken={() => openSettings("token")}
+        />
+      ) : null}
 
-        {state.phase === "idle" ? (
-          <StateEmpty
-            icon={<MessageCircleIcon />}
-            title="输入问题开始提问"
-            description="回答会附上原文引用。"
-          />
-        ) : null}
-      </PanelBody>
-    </Panel>
+      {state.phase === "ready" ? (
+        <AnswerView data={state.data} onSearchSimilar={onSearchSimilar} />
+      ) : null}
+
+      {state.phase === "idle" ? (
+        <StateEmpty
+          icon={<MessageCircleIcon />}
+          title="输入问题开始提问"
+          description="回答会附上原文引用。"
+        />
+      ) : null}
+    </div>
   )
 }
 
@@ -211,32 +267,35 @@ function AnswerView({
   onSearchSimilar: (query: string, mode: SearchMode) => void
 }) {
   return (
-    <div className="flex flex-col gap-3 duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-safe:animate-in motion-safe:fade-in">
+    <div className="flex flex-col gap-3 duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] motion-safe:animate-in motion-safe:fade-in motion-reduce:animate-none">
       <AnswerSignals data={data} />
 
-      <div className="flex flex-col gap-1.5">
-        <div className="text-muted-foreground text-xs">答案</div>
-        <p className="max-h-80 overflow-auto whitespace-pre-wrap break-words text-sm leading-relaxed">
-          {data.answer}
-        </p>
-      </div>
+      {/* 参考答案的排版：13.5px、行高 1.8、前景色降到 90% —— 比正文略松，
+          因为答案段落更长；降一点对比度让它读起来不像"标题"。 */}
+      <p className="max-h-80 overflow-auto whitespace-pre-wrap break-words text-[13.5px] leading-[1.8] text-foreground/90">
+        {data.answer}
+      </p>
 
       {data.rewritten_question ? (
-        <div className="flex min-w-0 items-baseline gap-1.5 text-xs">
-          <span className="shrink-0 text-muted-foreground">实际检索：</span>
-          <span className="truncate">{data.rewritten_question}</span>
+        <div className="flex min-w-0 items-baseline gap-1.5 font-mono text-[11px] text-muted-foreground">
+          <span className="shrink-0">实际检索：</span>
+          <span className="truncate" title={data.rewritten_question}>
+            {data.rewritten_question}
+          </span>
         </div>
       ) : null}
 
       {data.citations.length > 0 ? (
-        <div className="flex flex-col gap-2">
-          <div className="flex items-center gap-1.5 text-muted-foreground text-xs">
-            <QuoteIcon className="size-3" />
+        <div className="mt-1 flex flex-col">
+          {/* 引用标签用等宽大写：它是一条"分组标题"，不是一句正文。 */}
+          <p className="mb-1 font-mono text-[11px] tracking-tight text-muted-foreground uppercase">
             引用 {formatInt(data.citations.length)} 条
-          </div>
-          <div className="grid gap-2 lg:grid-cols-2">
+          </p>
+          {/* 引用是一条一条的证据，不是一组卡片：上下 `border-y` 框住整组，
+              内部 `divide-y` 分开每一条。 */}
+          <div className="flex flex-col divide-y divide-border/60 border-y border-border/60">
             {data.citations.map((citation) => (
-              <CitationCard
+              <CitationRow
                 key={citation.chunk_id}
                 citation={citation}
                 onSearchSimilar={onSearchSimilar}
@@ -354,12 +413,16 @@ function AnswerMeta({ data }: { data: AskResponse }) {
   ]
 
   return (
-    <div className="flex flex-col gap-1.5 border-t pt-2">
-      <dl className="flex flex-wrap gap-x-4 gap-y-1 text-muted-foreground text-xs">
+    <div className="flex flex-col gap-1.5 border-border/60 border-t pt-2.5">
+      <dl className="flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-muted-foreground">
         {items.map((item) => (
           <div key={item.label} className="flex items-baseline gap-1">
             <dt>{item.label}</dt>
-            <dd className={item.mono ? "font-mono tabular-nums" : "tabular-nums"}>
+            <dd
+              className={
+                item.mono ? `${mono} text-foreground/70` : "tabular-nums text-foreground/70"
+              }
+            >
               {item.value}
             </dd>
           </div>
@@ -371,13 +434,14 @@ function AnswerMeta({ data }: { data: AskResponse }) {
 }
 
 /**
- * 引用卡片。
+ * 一条引用 = 一条证据行。
  *
- * 「查看同页上下文」是旧页面的交互（`page.py:76` 的 hint）：点一下就把
- * 这条片段送回检索区块再查一次 —— 那是"从引用回原文"的唯一路径。
+ * 结构照设计稿：左边序号块、中间截断的原文 + `文件 · 页 · 小节` 的等宽元信息、
+ * 右侧一个指向原文的箭头。「查看同页上下文」的动作仍然保留在行下方 ——
+ * 那是旧页面的交互（`page.py:76` 的 hint），也是"从引用回原文"的唯一路径。
  * 这里用 `section || 前 60 字` 当查询词，与旧页面一致。
  */
-function CitationCard({
+function CitationRow({
   citation,
   onSearchSimilar,
   mode,
@@ -390,51 +454,67 @@ function CitationCard({
   const query = citation.section ?? citation.quote.slice(0, 60)
 
   return (
-    <div className="flex flex-col gap-2 rounded-lg border p-3">
-      <div className="flex flex-wrap items-center gap-1.5">
-        <Badge variant="secondary" className="tabular-nums">
-          [{citation.index}]
-        </Badge>
-        <span className="min-w-0 truncate font-medium text-xs" title={citation.filename}>
-          {citation.filename}
+    <div className="flex flex-col gap-1 px-1 py-2.5 transition-colors duration-200 hover:bg-foreground/[0.03] motion-reduce:transition-none">
+      <div className="flex items-start gap-3">
+        <span className="mt-0.5 shrink-0 rounded-md bg-foreground/[0.06] px-1.5 py-0.5 font-mono text-[10.5px] tabular-nums text-muted-foreground">
+          {citation.index}
         </span>
-        <span className="shrink-0 text-muted-foreground text-xs tabular-nums">
-          p{formatInt(citation.page)}
-        </span>
+
+        <div className="min-w-0 flex-1">
+          <p
+            className={cn(
+              "text-[13px] leading-relaxed",
+              expanded
+                ? "whitespace-pre-wrap break-words text-foreground/90"
+                : "truncate"
+            )}
+            title={citation.quote}
+          >
+            {expanded
+              ? citation.quote
+              : collapseWhitespace(citation.quote)}
+          </p>
+          <p className="mt-1 flex min-w-0 flex-wrap items-center gap-x-1.5 font-mono text-[11px] text-muted-foreground">
+            <span className="min-w-0 truncate" title={citation.filename}>
+              {citation.filename}
+            </span>
+            <span className="shrink-0 tabular-nums">
+              · 第 {formatInt(citation.page)} 页
+            </span>
+            {citation.section ? (
+              <span className="min-w-0 truncate" title={citation.section}>
+                · {citation.section}
+              </span>
+            ) : null}
+            <SimilarityBar distance={citation.distance} className="shrink-0" />
+          </p>
+        </div>
       </div>
 
-      {citation.section ? (
-        <div className="truncate text-muted-foreground text-xs" title={citation.section}>
-          {citation.section}
-        </div>
-      ) : null}
-
-      <p className="whitespace-pre-wrap break-words text-xs leading-relaxed">
-        {expanded ? citation.quote : citation.quote.slice(0, 160)}
-        {!expanded && citation.quote.length > 160 ? "…" : null}
-      </p>
-
-      <SimilarityBar distance={citation.distance} />
-
-      <div className="flex flex-wrap items-center gap-1">
+      <div className="flex flex-wrap items-center gap-1 pl-9">
         {citation.quote.length > 160 ? (
-          <Button
-            variant="ghost"
-            size="xs"
+          <button
+            type="button"
+            className={quietPill}
             onClick={() => setExpanded((value) => !value)}
           >
             {expanded ? "收起" : "展开原文"}
-          </Button>
+          </button>
         ) : null}
-        <Button
-          variant="ghost"
-          size="xs"
+        <button
+          type="button"
+          className={quietPill}
           onClick={() => onSearchSimilar(query, mode)}
         >
-          <SearchIcon />
+          <SearchIcon className="size-3" />
           同页上下文
-        </Button>
+        </button>
       </div>
     </div>
   )
+}
+
+/** PDF 抽出来的文本带硬换行，压成单行才适合做单行截断。 */
+function collapseWhitespace(text: string): string {
+  return text.replace(/\s+/g, " ").trim()
 }

@@ -2,24 +2,17 @@
  * ① 对话页 —— 开放布局的聊天界面。
  *
  * 布局按「对话产品」的样子来（参考 LobeChat），不是运维控制台：
- * - 整页没有边框大盒子，对话区就是页面本身，内容居中一列（max-w-3xl）；
- * - 只有用户消息是灰底气泡，助手回答是正文（可选中、可换行、无边框）；
- *   助手消息带一个小头像方块，和参考图一致 —— 一眼能分出「谁在说」；
+ * - 整页没有边框大盒子，对话区就是页面本身，内容居中一列（max-w-36rem）；
+ * - 只有用户消息是淡底气泡，助手回答是正文（可选中、可换行、无边框）；
  * - 输入框常驻底部、浮起一层，不随消息滚走；
  * - 元信息压成一行小灰字，不占版面；
- * - 空对话时是**居中的 hero**（应用头像 + 一句话 + 示例），不是一句
+ * - 空对话时是**居中的 hero**（一句话 + 一行说明 + 示例），不是一句
  *   「开始新的对话」—— 空态是第一印象，它该看起来像这个产品，而不是像
  *   「还没有数据」的后台表格。
  *
  * **W6.5 补 4：会话列表搬到侧栏了**。原来这一页左边有一个 `w-56` 的常驻列，
  * 现在它在 `AppSidebar` 里（`chat-session-list.tsx` 的 `ChatSessionNav`），
  * 当前是哪通对话由 `ChatWorkspaceProvider` 持有。这一页只负责渲染消息与输入。
- *
- * 输入框的样子（照参考图）：
- * - 一个**大圆角容器**（`rounded-[1.75rem]`），没聚焦时是淡淡填充、没有边框；
- * - 里面上半是 textarea，下半是工具行；
- * - 工具行左边是次要动作（⋯ 菜单），右边是模型选择 + 实心圆形发送键；
- * - 发送键是实心圆形，因为它是这一页唯一的主操作，该比别的东西都显眼。
  *
  * 两种发送方式都留着（交接文档 §8.1 要求）：圆形箭头 = 流式，⋯ 菜单里
  * 「非流式」= 一次性返回。这是唯一能当场对照「流式逐字到达 / 非流式一次给全」
@@ -39,6 +32,28 @@
  * 档位放在页面顶部而不是输入框里，还有一个实际理由：切换它意味着"接下来这通
  * 对话的性质变了"，用户应该在心里明确地做这个动作，而不是在按发送前顺手一点。
  *
+ * ## 外观（2026-11 布局落版）
+ *
+ * 视觉真源是 demo 的 `chat-empty` / `chat-thread` 两屏，这一版把「药丸输入框 +
+ * 通栏底部」换成了**圆角矩形输入框 + 窄列居中 + 有内容时悬浮贴底**：
+ *
+ * 1. 输入框从药丸（`rounded-[26px]`）改成圆角矩形（`rounded-2xl`），并且
+ *    **两行结构**：占位行独占一行（`px-4 pt-3.5`），工具行在下面
+ *    （`flex items-center gap-1.5 overflow-hidden px-2 pt-2 pb-2`）。
+ *    一行放不下"打字的地方 + 模型 + 发送"，挤在一行会让输入区永远只有一行高。
+ * 2. 发送键不再是墨色实心：`bg-foreground/[0.10]` + hover `/[0.16]`。
+ *    这一页唯一的强调色留给"正在流式"的蓝色，一颗黑色发送键会跟它抢。
+ *    箭头与方块两个图标都常驻，靠 `iconSwap` 交叉淡入，不条件渲染（切换时会闪）。
+ * 3. 内容窄列居中：`mx-auto w-full max-w-[36rem] px-6`。对话是"读句子"的场景，
+ *    行宽超过 ~60 字眼睛就要来回找行首。
+ * 4. **输入框有两种位置**，不是一种：空态时它贴着问候语（`mt-7`，和问候语一起
+ *    垂直居中），**有内容时才**改成 `absolute` 贴底 + 一层渐变遮罩。空态就把
+ *    输入框钉在底边，会让页面中上部空出半屏，看起来像加载失败。
+ * 5. 消息区补 `pb-40`：贴底输入框是 absolute 的，不占流内高度，不补这层
+ *    最后一条消息会被压在输入框下面。
+ * 6. 用户消息右对齐气泡；助手回答**不套气泡**，正文直排
+ *    `text-[13.5px] leading-[1.8] text-foreground/90`。
+ *
  * 流式路径的三个坑（都是踩过的）：
  * 1. `: ping` 心跳注释行必须跳过 —— `JSON.parse("ping")` 会抛；
  * 2. 请求号只在响应头 `X-Request-ID` 里，响应体全是 chunk；
@@ -48,7 +63,6 @@
 import { useEffect, useRef, useState } from "react"
 import {
   ArrowUpIcon,
-  BoxIcon,
   CheckIcon,
   CopyIcon,
   EllipsisIcon,
@@ -59,8 +73,18 @@ import {
   ZapIcon,
 } from "lucide-react"
 
+import {
+  EmptyStateSuggestion,
+  EmptyStateSuggestions,
+} from "@/components/assistant-ui/elements/empty-state"
+import {
+  ghostButton,
+  iconSwap,
+  iconSwapIn,
+  iconSwapOut,
+  ShimmerLabel,
+} from "@/components/assistant-ui/elements/surfaces"
 import { StateError } from "@/components/state"
-import { Bubble, BubbleContent } from "@/components/ui/bubble"
 import { Button } from "@/components/ui/button"
 import {
   DropdownMenu,
@@ -143,14 +167,194 @@ export function ChatPage() {
       node.scrollHeight - node.scrollTop - node.clientHeight < 40
   }
 
+  // 有内容之后输入框才离开流内、改成贴底悬浮。这一个布尔值决定两处结构：
+  // 消息区要不要补 pb-40、输入框是不是 absolute。
+  const hasTurns = turns.length > 0
+
+  /**
+   * 输入区整块（错误条 + 审批卡 + 档位开关 + 输入框 + 字数提示）。
+   *
+   * 抽成一个变量是因为它要出现在**两个位置**：空态时在居中 hero 里（问候语
+   * 下面 `mt-7`），有内容时在底部的 absolute 悬浮层里。两处共用同一份结构，
+   * 免得样式改一处忘一处。
+   */
+  const composer = (
+    <div className="flex flex-col">
+      {state.phase === "error" ? (
+        <div className="pb-2">
+          <StateError
+            error={state.error}
+            onRetry={submitStream}
+            onOpenToken={() => openSettings("token")}
+          />
+        </div>
+      ) : null}
+
+      {/* 审批卡挂在输入框正上方（模式开关上面）：它是整页唯一**阻塞**
+          的东西 —— 模型停在那里等答复，120 秒后自动变成拒绝。放进消息流
+          会随滚动移出屏幕，用户只看到"对话卡住了"。详见 approval-card.tsx。 */}
+      {pendingApprovals.map((item) => (
+        <ApprovalCard
+          key={item.approvalId}
+          request={item}
+          argumentsText={item.argumentsText}
+          busy={answeringId === item.approvalId}
+          onAnswer={(decision) => answerApproval(item.approvalId, decision)}
+        />
+      ))}
+
+      {/* 模式开关放在输入框正上方、居中。
+          这个位置是刻意的：空对话时它正好落在 hero 标题下方（和参考图的
+          顺序一致），开始对话后它常驻输入框上方 —— 用户改主意时不用回头
+          找，"我现在在哪个档、怎么换"始终在那一个位置。
+          会话进行中就禁止切档：切了会让同一通对话里既有带工具的轮次、又有
+          不带的，回看时完全看不出哪句是查过资料说的。 */}
+      <div className="flex justify-center pb-2">
+        <ModeSwitch mode={mode} onChange={setMode} disabled={busy} />
+      </div>
+
+      <form
+        onSubmit={(event) => {
+          event.preventDefault()
+          submitStream()
+        }}
+      >
+        {/* 输入框：圆角矩形（不是药丸）+ 两行结构。
+            表面照 demo 的 `.composer-box`：`rounded-2xl` + 一层淡描边 +
+            极淡的投影；聚焦只把描边提到 `border-foreground/20`，不加 ring ——
+            输入区是常驻的，一圈环会让整页底部一直在闪。
+            不再用 `bg-muted/50`：`--muted` 在这套设计里只给文字颜色。 */}
+        <div
+          className={cn(
+            "rounded-2xl border border-border/60 bg-background shadow-sm shadow-black/[0.02]",
+            "transition-colors duration-200 focus-within:border-foreground/20",
+            "dark:bg-popover dark:shadow-black/20 motion-reduce:transition-none"
+          )}
+        >
+          <Textarea
+            value={draft}
+            onChange={(event) => setDraft(event.target.value)}
+            placeholder="发消息，@ 指定文件，/ 调命令"
+            rows={1}
+            disabled={busy}
+            aria-label="提示词"
+            onKeyDown={handleKeyDown}
+            className={cn(
+              // 把 Textarea 自带的 field 表面整个盖掉：输入框已经在圆角矩形里，
+              // 里面不该再有自己的一层底色和圆角，否则是"盒子里套盒子"。
+              //
+              // `dark:bg-transparent` 不能省 —— 基件里写的是
+              // `dark:bg-foreground/[0.06]`，那是深色下的**近白色** 6% 底，
+              // 只盖 `bg-transparent` 挡不住它（`dark:` 变体优先级在同一个
+              // 属性上更高），结果深色模式里圆角矩形内又浮出一层浅色块。
+              "max-h-40 min-h-0 resize-none rounded-none border-0 bg-transparent px-4 pt-3.5 pb-0",
+              "text-[13.5px] leading-relaxed caret-blue-500 shadow-none dark:caret-blue-400",
+              "placeholder:text-muted-foreground/60",
+              "hover:bg-transparent focus-visible:bg-transparent focus-visible:ring-0",
+              "dark:bg-transparent dark:hover:bg-transparent dark:focus-visible:bg-transparent"
+            )}
+          />
+          {/* 工具行：永远在占位行下面单独一行。左边是「这次对话能碰什么」，
+              右边是「用哪个模型发」，中间 `ml-auto` 把它们分开。 */}
+          <div className="flex items-center gap-1.5 overflow-hidden px-2 pt-2 pb-2">
+            <div className="flex min-w-0 items-center gap-1">
+              {/* 工作目录只在任务档出现：对话档不调任何工具，摆一个选
+                  文件的入口只会让人以为这次提问能读文件。
+                  详见 workspace-picker.tsx。 */}
+              {mode === "task" ? <WorkspacePicker /> : null}
+
+              {/* 次要动作收进 ⋯：非流式是「对照实验」用的，不是每次都要点。
+                  它留在这一页（交接文档 §8.1 要求），但不该和发送键抢位置。 */}
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-sm"
+                    className="text-muted-foreground"
+                    aria-label="更多发送方式"
+                    title="更多发送方式"
+                  >
+                    <EllipsisIcon className="size-4" />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="start" className="w-52">
+                  <DropdownMenuItem disabled={!canSend} onSelect={submitOnce}>
+                    <ZapIcon />
+                    非流式发送
+                    {sendingOnce ? (
+                      <Spinner className="ml-auto size-3" />
+                    ) : null}
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            </div>
+
+            {/* 模型选择贴在发送键左边（参考图的位置），用 `chip` 档：
+                无填充底、`h-7`、12px、前置状态点 —— 看起来是输入框的
+                一部分，而不是嵌进去的一个表单控件。见 model-picker.tsx。 */}
+            <div className="ml-auto flex shrink-0 items-center gap-1">
+              <ModelPicker
+                catalog={catalog}
+                selected={selectedModel}
+                onSelect={setSelectedModel}
+                chip
+                className="max-w-56"
+              />
+              {/* 发送 / 停止是同一颗键：图标交叉淡入淡出，不换节点。
+                  行为照旧 —— 忙时 `type="button"`（点它只停、不提交），
+                  闲时 `type="submit"`（提交表单）。
+                  底色是淡前景底（不是墨色）：这一页的蓝色只属于「正在流式」。 */}
+              <Button
+                type={busy ? "button" : "submit"}
+                size="icon-sm"
+                disabled={!busy && !canSend}
+                onClick={busy ? stop : undefined}
+                aria-label={busy ? "停止" : "发送"}
+                title={busy ? "停止" : "发送"}
+                className="grid size-7 shrink-0 place-items-center rounded-full bg-foreground/[0.10] text-foreground hover:bg-foreground/[0.16]"
+              >
+                <span className="grid place-items-center">
+                  <ArrowUpIcon
+                    className={cn(iconSwap, "size-4", busy ? iconSwapOut : iconSwapIn)}
+                  />
+                  <SquareIcon
+                    className={cn(
+                      iconSwap,
+                      "size-3 fill-current",
+                      busy ? iconSwapIn : iconSwapOut
+                    )}
+                  />
+                </span>
+              </Button>
+            </div>
+          </div>
+        </div>
+      </form>
+
+      {/* 输入框下面一行极小的提示：字数是唯一「输入时想知道」的即时信息，
+          放在输入框外面，不占它里面的位置。 */}
+      <div className="flex items-center justify-center pt-1.5 pb-1">
+        <span className="text-muted-foreground/60 text-[11px] tabular-nums">
+          {draft.trim().length > 0
+            ? `${draft.trim().length} 字`
+            : "Enter 换行 · ⌘/Ctrl + Enter 发送"}
+        </span>
+      </div>
+    </div>
+  )
+
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
+    // relative：有内容时输入框和渐变遮罩都是 absolute，锚在这一层上。
+    <div className="relative flex min-h-0 flex-1 flex-col">
       {/* 页面标题：顶栏已经写着「对话」，所以这里放的是**当前话题名**，
-          否则用户看不出自己在哪一通里。没有话题时不占位置。 */}
+          否则用户看不出自己在哪一通里。没有话题时不占位置。
+          字号跟块级标题同档（13px medium）：它是这一页的话题名，不是
+          页面 h1 —— 页面级的身份已经由顶栏给过了。 */}
       {activeTitle ? (
-        <div className="flex shrink-0 items-center gap-2 px-1 pb-2">
+        <div className="flex shrink-0 items-center gap-2 px-1 pb-2.5">
           <h1
-            className="min-w-0 flex-1 truncate font-medium text-sm"
+            className="min-w-0 flex-1 truncate text-[13px] font-medium tracking-tight"
             title={activeTitle}
           >
             {activeTitle}
@@ -160,214 +364,97 @@ export function ChatPage() {
         <h1 className="sr-only">对话</h1>
       )}
 
-      {/* 对话区：唯一会滚动的地方，内容居中一列 */}
-      <div
-        ref={listRef}
-        className="min-h-0 flex-1 overflow-y-auto"
-        onScroll={handleScroll}
-      >
-        {turns.length === 0 ? (
-          <EmptyState mode={mode} onPick={setDraft} />
-        ) : (
-          <div className="mx-auto flex w-full max-w-3xl flex-col gap-6 py-4">
-            {turns.map((turn, index) => (
-              <TurnRow
-                key={turn.id}
-                turn={turn}
-                isLast={index === turns.length - 1}
-                onRetry={() => {
-                  // 重试 = 撤回这一轮再重发一遍。先截断到那条提问之前：
-                  // 否则同一句话会在列表里出现两次，失败留下的空回复也会卡在中间。
-                  const previous = turns[index - 1]
-                  if (!previous || previous.role !== "user") {
-                    return
-                  }
-                  // 沿用这条消息**原来的**方式重跑，而不是读当前开关：
-                  // 用户改了开关再点重试时，用另一种方式重跑同一句提问会让
-                  // 两次结果不可比 —— 而「可比」正是重试按钮的意义。
-                  const wasAgent = turns[index]?.meta?.mode === "agent"
-                  rewindTo(index - 1)
-                  retryStream(previous.content, wasAgent)
-                }}
-                previousUser={
-                  turns[index - 1]?.role === "user"
-                    ? turns[index - 1].content
-                    : null
-                }
-              />
-            ))}
-          </div>
-        )}
-      </div>
-
-      {/* 输入区：常驻底部 */}
-      <div className="shrink-0 pt-2">
-        <div className="mx-auto w-full max-w-3xl">
-          {state.phase === "error" ? (
-            <div className="pb-2">
-              <StateError
-                error={state.error}
-                onRetry={submitStream}
-                onOpenToken={() => openSettings("token")}
-              />
-            </div>
-          ) : null}
-
-          {/* 审批卡挂在输入框正上方（模式开关上面）：它是整页唯一**阻塞**
-              的东西 —— 模型停在那里等答复，120 秒后自动变成拒绝。放进消息流
-              会随滚动移出屏幕，用户只看到"对话卡住了"。详见 approval-card.tsx。 */}
-          {pendingApprovals.map((item) => (
-            <ApprovalCard
-              key={item.approvalId}
-              request={item}
-              argumentsText={item.argumentsText}
-              busy={answeringId === item.approvalId}
-              onAnswer={(decision) => answerApproval(item.approvalId, decision)}
-            />
-          ))}
-
-          {/* 模式开关放在输入框正上方、居中。
-              这个位置是刻意的：空对话时它正好落在 hero 标题下方（和参考图的
-              顺序一致），开始对话后它常驻输入框上方 —— 用户改主意时不用回头
-              找，"我现在在哪个档、怎么换"始终在那一个位置。
-              会话进行中就禁止切档：切了会让同一通对话里既有带工具的轮次、又有
-              不带的，回看时完全看不出哪句是查过资料说的。 */}
-          <div className="flex justify-center pb-2">
-            <ModeSwitch mode={mode} onChange={setMode} disabled={busy} />
-          </div>
-
-          <form
-            onSubmit={(event) => {
-              event.preventDefault()
-              submitStream()
-            }}
+      {hasTurns ? (
+        <>
+          {/* 对话区：唯一会滚动的地方。窄列居中 + 底部留出悬浮输入框的高度。 */}
+          <div
+            ref={listRef}
+            className="min-h-0 flex-1 overflow-y-auto"
+            onScroll={handleScroll}
           >
-            {/* 大圆角容器：没聚焦时是淡填充、无边框；聚焦才描一圈环。
-                参考图里这个盒子是「浮起的一块面」，不是带边框的输入框。 */}
-            <div
-              className={cn(
-                "rounded-[1.75rem] bg-muted/50 px-4 pt-3 pb-2.5",
-                "transition-colors focus-within:bg-muted/70 focus-within:ring-3 focus-within:ring-ring/20"
-              )}
-            >
-              <Textarea
-                value={draft}
-                onChange={(event) => setDraft(event.target.value)}
-                placeholder="提问，或直接说你想做什么"
-                rows={1}
-                disabled={busy}
-                aria-label="提示词"
-                onKeyDown={handleKeyDown}
-                className={cn(
-                  "max-h-40 min-h-11 resize-none border-0 bg-transparent px-0 py-1",
-                  "text-base shadow-none placeholder:text-muted-foreground/70",
-                  "focus-visible:border-transparent focus-visible:ring-0"
-                )}
-              />
-              <div className="flex items-center gap-1 pt-1">
-                {/* 工作目录只在任务档出现：对话档不调任何工具，摆一个选
-                    文件的入口只会让人以为这次提问能读文件。
-                    详见 workspace-picker.tsx。 */}
-                {mode === "task" ? <WorkspacePicker /> : null}
-
-                {/* 次要动作收进 ⋯：非流式是「对照实验」用的，不是每次都要点。
-                    它留在这一页（交接文档 §8.1 要求），但不该和发送键抢位置。 */}
-                <DropdownMenu>
-                  <DropdownMenuTrigger asChild>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon-xs"
-                      className="rounded-full text-muted-foreground"
-                      aria-label="更多发送方式"
-                      title="更多发送方式"
-                    >
-                      <EllipsisIcon />
-                    </Button>
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent align="start" className="w-52">
-                    <DropdownMenuItem disabled={!canSend} onSelect={submitOnce}>
-                      <ZapIcon />
-                      非流式发送
-                      {sendingOnce ? (
-                        <Spinner className="ml-auto size-3" />
-                      ) : null}
-                    </DropdownMenuItem>
-                  </DropdownMenuContent>
-                </DropdownMenu>
-
-                {/* 模型选择贴在发送键左边（参考图的位置），用 ghost 观感，
-                    让它看起来像输入框的一部分而不是一个表单控件。 */}
-                <div className="ml-auto flex items-center gap-1">
-                  <ModelPicker
-                    catalog={catalog}
-                    selected={selectedModel}
-                    onSelect={setSelectedModel}
-                    className="h-7 max-w-52 border-0 bg-transparent px-2 text-muted-foreground shadow-none hover:bg-accent"
-                  />
-                  {busy ? (
-                    <Button
-                      type="button"
-                      size="icon-sm"
-                      className="rounded-full"
-                      onClick={stop}
-                      aria-label="停止"
-                      title="停止"
-                    >
-                      <SquareIcon />
-                    </Button>
-                  ) : (
-                    <Button
-                      type="submit"
-                      size="icon-sm"
-                      className="rounded-full"
-                      disabled={!canSend}
-                      aria-label="发送"
-                      title="发送"
-                    >
-                      <ArrowUpIcon />
-                    </Button>
-                  )}
-                </div>
-              </div>
+            <div className="mx-auto w-full max-w-[36rem] px-6 pt-6 pb-40">
+              {turns.map((turn, index) => (
+                <TurnRow
+                  key={turn.id}
+                  turn={turn}
+                  isLast={index === turns.length - 1}
+                  onRetry={() => {
+                    // 重试 = 撤回这一轮再重发一遍。先截断到那条提问之前：
+                    // 否则同一句话会在列表里出现两次，失败留下的空回复也会卡在中间。
+                    const previous = turns[index - 1]
+                    if (!previous || previous.role !== "user") {
+                      return
+                    }
+                    // 沿用这条消息**原来的**方式重跑，而不是读当前开关：
+                    // 用户改了开关再点重试时，用另一种方式重跑同一句提问会让
+                    // 两次结果不可比 —— 而「可比」正是重试按钮的意义。
+                    const wasAgent = turns[index]?.meta?.mode === "agent"
+                    rewindTo(index - 1)
+                    retryStream(previous.content, wasAgent)
+                  }}
+                  previousUser={
+                    turns[index - 1]?.role === "user"
+                      ? turns[index - 1].content
+                      : null
+                  }
+                />
+              ))}
             </div>
-          </form>
+          </div>
 
-          {/* 输入框下面一行极小的提示：字数是唯一「输入时想知道」的即时信息，
-              放在盒子外面，不占盒子里的位置。 */}
-          <div className="flex items-center justify-center pt-1.5 pb-1">
-            <span className="text-muted-foreground/60 text-[11px] tabular-nums">
-              {draft.trim().length > 0
-                ? `${draft.trim().length} 字`
-                : "Enter 换行 · ⌘/Ctrl + Enter 发送"}
-            </span>
+          {/* 渐变遮罩：让消息在输入框上方**淡出**而不是被硬切一刀。
+              `pointer-events-none` 是必须的 —— 否则它会把这一条上的滚动/选中
+              全吃掉（它盖在滚动区上）。 */}
+          <div className="pointer-events-none absolute inset-x-0 bottom-0 h-32 bg-gradient-to-t from-background via-background/90 to-transparent" />
+
+          {/* 贴底悬浮层：只有"有内容"时才这样。空态输入框跟着问候语走。 */}
+          <div className="composer-dock absolute inset-x-0 bottom-0">
+            <div className="mx-auto w-full max-w-[36rem] px-6 pb-4">{composer}</div>
+          </div>
+        </>
+      ) : (
+        // 空态：整块（问候语 + 输入框）垂直居中。`pb-16` 让视觉重心略高于
+        // 几何中心 —— 完全居中看起来会偏低。
+        // `overflow-y-auto` 兜住矮屏（390px）：Grid 的 `place-items-center` 在
+        // 内容超高时是正常从顶部滚，不像 Flex 的 `justify-content:center`
+        // 会把上端裁掉。
+        <div className="grid min-h-0 flex-1 place-items-center overflow-y-auto px-6 pb-16">
+          <div className="w-full max-w-[36rem]">
+            <h2 className="text-center text-[28px] leading-tight font-medium tracking-tight">
+              你好，我是 LLM App Lab
+            </h2>
+            <p className="text-muted-foreground mt-2.5 text-center text-[13px] leading-relaxed">
+              {mode === "task"
+                ? "现在是任务模式：模型会自己决定要不要查知识库、算数、读文件。"
+                : "现在是对话模式：纯聊天，模型不会调用任何工具。"}
+            </p>
+            {/* mt-7：输入框贴着问候语，不是钉在底边。 */}
+            <div className="mt-7">{composer}</div>
+            <EmptyHeroSuggestions mode={mode} onPick={setDraft} />
           </div>
         </div>
-      </div>
+      )}
     </div>
   )
 }
 
 /**
- * 空对话的样子：居中的头像 + 一句话 + 提示。
+ * 空态下方的示例（只在"任务"档给）。
  *
- * 为什么不是一行「开始新的对话」：空态是第一印象，它会决定用户觉得这是
- * 「一个还没加载出来的后台页面」还是「一个可以马上开始的产品」。输入框下方
- * 还有三段示例可点，比让他自己想第一句该问什么友好。
+ * 示例只在任务档给：那一档要做的事是具体的（查知识库、读文件、算数），
+ * 用户需要知道"它到底能干什么"；"对话"档就是聊天，给三条示例反而让这页
+ * 看起来像一个通用聊天框 —— 而它本来不是。
  *
- * `min-h-full grid place-items-center`：内容少时垂直居中，内容超高时（390px
- * 矮屏）仍然是正常的从顶部开始滚，不会被裁掉。
+ * 位置从「问候语和输入框之间」挪到**输入框下面**：新版布局要求输入框紧贴
+ * 问候语（`mt-7`），夹在中间会把那 28px 的间距撑成一大块。
  */
-function EmptyState({
+function EmptyHeroSuggestions({
   mode,
   onPick,
 }: {
   mode: "chat" | "task"
   onPick: (text: string) => void
 }) {
-  // 示例只在"任务"档给：那一档要做的事是具体的（查知识库、读文件、算数），
-  // 用户需要知道"它到底能干什么"；"对话"档就是聊天，给三条示例反而让这页
-  // 看起来像一个通用聊天框 —— 而它本来不是。
   const examples =
     mode === "task"
       ? [
@@ -377,38 +464,24 @@ function EmptyState({
         ]
       : []
 
+  if (examples.length === 0) {
+    return null
+  }
+
   return (
-    <div className="grid min-h-full place-items-center px-2 py-8">
-      <div className="flex max-w-md flex-col items-center gap-3 text-center">
-        <div className="flex size-14 items-center justify-center rounded-2xl bg-primary text-primary-foreground">
-          <BoxIcon className="size-7" />
-        </div>
-        <p className="font-medium text-xl">你好，我是 LLM App Lab</p>
-        <p className="text-muted-foreground text-sm">
-          {mode === "task"
-            ? "现在是任务模式：模型会自己决定要不要查知识库、算数、读文件。"
-            : "现在是对话模式：纯聊天，模型不会调用任何工具。"}
-        </p>
-        {examples.length > 0 ? (
-          <div className="flex flex-wrap items-center justify-center gap-1.5 pt-1">
-            {examples.map((text) => (
-              <Button
-                key={text}
-                type="button"
-                variant="outline"
-                size="sm"
-                className="text-muted-foreground"
-                onClick={() => {
-                  onPick(text)
-                }}
-              >
-                {text}
-              </Button>
-            ))}
-          </div>
-        ) : null}
-      </div>
-    </div>
+    <EmptyStateSuggestions className="mt-5">
+      {examples.map((text, index) => (
+        <EmptyStateSuggestion
+          key={text}
+          index={index}
+          onClick={() => {
+            onPick(text)
+          }}
+        >
+          {text}
+        </EmptyStateSuggestion>
+      ))}
+    </EmptyStateSuggestions>
   )
 }
 
@@ -424,18 +497,18 @@ function TurnRow({
   previousUser: string | null
 }) {
   if (turn.role === "user") {
+    // 用户消息：右对齐淡底气泡。宽度上限 85% —— 再宽就和助手正文一样长了，
+    // 读起来分不清"我说的"和"它说的"。
     return (
       <div className="flex justify-end">
-        <Bubble variant="muted" align="end" className="max-w-[85%]">
-          <BubbleContent>
-            <span className="whitespace-pre-wrap">{turn.content}</span>
-          </BubbleContent>
-        </Bubble>
+        <div className="max-w-[85%] rounded-2xl bg-foreground/[0.06] px-3.5 py-2 text-[13.5px] leading-relaxed dark:bg-foreground/[0.08]">
+          <span className="whitespace-pre-wrap">{turn.content}</span>
+        </div>
       </div>
     )
   }
 
-  // 助手：不带头像、不带头部行 —— 一条消息直接就是正文。
+  // 助手：不套气泡、不带头部行 —— 一条消息直接就是正文。
   //
   // 试过照参考图加「模型名 + 几秒前」，去掉了：这里一条回复只有一个来源，
   // 头部那行信息在整页里重复出现，读起来像噪声；模型名与耗时本来就在底部
@@ -451,30 +524,47 @@ function TurnRow({
           一行，不会把正文推下去。展开后才占版面 —— 那是用户的主动选择。 */}
       <ToolSteps steps={steps} stopReason={turn.meta?.stopReason} />
       {awaitingFirstToken ? (
-        <p className="flex items-center gap-1.5 text-muted-foreground text-sm">
-          <Spinner className="size-3" />
-          正在输入
+        // 等第一个字：不打裸 Spinner，改成一串会走动的光（`shimmer`）。
+        // 转圈在这里是错的信息 —— 请求已经回来了，正在长的是文字。
+        <p className="text-muted-foreground flex items-center gap-2 text-[13.5px]">
+          <ShimmerLabel active className="relative inline-block leading-none">
+            正在输入
+          </ShimmerLabel>
         </p>
       ) : (
-        <p className="whitespace-pre-wrap break-words text-sm leading-relaxed">
+        // 助手正文**不套气泡**：直排、可选中、可换行。行高 1.8 是中文的
+        // 舒适值（1.5 会显得挤，2.0 又太散）。
+        <p className="whitespace-pre-wrap break-words text-[13.5px] leading-[1.8] text-foreground/90">
           {turn.content}
         </p>
       )}
 
-      {/* 操作行：和参考产品一样，图标一行、元信息下一行 */}
-      <div className="flex items-center gap-0.5">
+      {/* 操作行：和参考产品一样，图标一行、元信息下一行。
+          按钮用 `ghostButton size-7` 的圆形淡底 —— 照 vendor `MessageActions`
+          的观感（它自己的 props 是写死的四个动作，这里只要复制 + 重试两个，
+          套它的 props 会改行为）。
+          耗时放在这一行右边（`font-mono tabular-nums`）：它是"这一条回答花了
+          多久"，和复制/重试一样是**对这一条**的操作反馈；其余元信息（用量、
+          模型、是否被截断）仍走下面那行 MetaLine。 */}
+      <div className="mt-2.5 flex items-center gap-0.5">
         <CopyAction text={turn.content} />
         {isLast && !awaitingFirstToken && previousUser ? (
           <Button
             type="button"
             variant="ghost"
-            size="icon-xs"
+            size="icon-sm"
             aria-label="重试"
             title="重试"
             onClick={onRetry}
+            className={ghostButton}
           >
-            <RotateCcwIcon />
+            <RotateCcwIcon className="size-3.5" />
           </Button>
+        ) : null}
+        {turn.meta ? (
+          <span className="text-muted-foreground/70 ml-1 font-mono text-[11px] tabular-nums">
+            {formatMs(turn.meta.latencyMs)}
+          </span>
         ) : null}
       </div>
       {turn.meta ? <MetaLine meta={turn.meta} /> : null}
@@ -482,7 +572,15 @@ function TurnRow({
   )
 }
 
-/** 复制按钮：点完变成对勾，1.5 秒复原。 */
+/** 复制按钮：点完变成对勾，1.5 秒复原。
+ *
+ * `variant="ghost"` 是必须的：`<Button>` 默认 `variant="default"`，那是
+ * `bg-primary`（深色实心）。`ghostButton` 这个配方本身只写 hover 态、不写
+ * 静止态背景，于是默认变体的 `bg-primary` 会赢 —— 结果就是两个 28px 的
+ * 黑色实心圆，和 demo 里「淡灰圆形按钮」完全不是一个东西。
+ * ghost 变体不设背景色，静止态才透出页面底色，hover 才按 `ghostButton`
+ * 的 `hover:bg-foreground/[0.06]` 出淡灰。
+ */
 function CopyAction({ text }: { text: string }) {
   const [copied, setCopied] = useState(false)
 
@@ -502,13 +600,18 @@ function CopyAction({ text }: { text: string }) {
     <Button
       type="button"
       variant="ghost"
-      size="icon-xs"
+      size="icon-sm"
       aria-label="复制"
       title="复制"
       disabled={text.length === 0}
       onClick={() => void handleCopy()}
+      className={ghostButton}
     >
-      {copied ? <CheckIcon /> : <CopyIcon />}
+      {copied ? (
+        <CheckIcon className="size-3.5" />
+      ) : (
+        <CopyIcon className="size-3.5" />
+      )}
     </Button>
   )
 }
@@ -522,6 +625,10 @@ function CopyAction({ text }: { text: string }) {
  * 为什么不用 `Tabs`：`Tabs` 的语义是"切内容面板"，这里切的是**同一页的行为**，
  * 面板没变。用 `role="group"` + `aria-pressed`，屏幕阅读器会念成"按下/未按下
  * 的按钮组"，这才是实际语义。
+ *
+ * 观感照 `TabsList` 那套分段控件：外壳是 `bg-foreground/[0.03]` 的药丸，
+ * 选中的那档是再深一档的前景底 + `text-foreground` —— 一眼能看出"当前在哪一档"，
+ * 但不加阴影、不换底色（药丸嵌在输入框上方，凸起来会和输入框抢层次）。
  *
  * 为什么"任务"档要看工作目录：任务档才提供文件工具，而没配工作目录时那三个
  * 工具压根不注册（见 `build_default_registry(file_root=...)`）。用户选了"任务"
@@ -537,11 +644,23 @@ function ModeSwitch({
   onChange: (next: "chat" | "task") => void
   disabled: boolean
 }) {
+  const optionClass = (active: boolean) =>
+    cn(
+      "inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[12.5px] transition-colors duration-150 motion-reduce:transition-none",
+      "disabled:pointer-events-none disabled:opacity-50",
+      // 选中 = 再深一档的前景底，不换底色也不加阴影：外壳已经是
+      // `bg-foreground/[0.03]`，选中项用 `/[0.06]` 压上去就够了，
+      // 靠 `text-foreground` vs `text-muted-foreground` 分清前后。
+      active
+        ? "bg-foreground/[0.06] font-medium text-foreground dark:bg-foreground/[0.09]"
+        : "text-muted-foreground hover:text-foreground"
+    )
+
   return (
     <div
       role="group"
       aria-label="对话模式"
-      className="inline-flex items-center gap-0.5 rounded-full bg-muted/60 p-0.5"
+      className="inline-flex items-center gap-0.5 rounded-full bg-foreground/[0.03] p-[3px] dark:bg-foreground/[0.05]"
     >
       <button
         type="button"
@@ -550,13 +669,7 @@ function ModeSwitch({
         onClick={() => {
           onChange("chat")
         }}
-        className={cn(
-          "inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs transition-colors",
-          "disabled:pointer-events-none disabled:opacity-50",
-          mode === "chat"
-            ? "bg-background font-medium text-foreground shadow-sm"
-            : "text-muted-foreground hover:text-foreground"
-        )}
+        className={optionClass(mode === "chat")}
       >
         <MessageSquareIcon className="size-3.5" />
         对话
@@ -568,13 +681,7 @@ function ModeSwitch({
         onClick={() => {
           onChange("task")
         }}
-        className={cn(
-          "inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs transition-colors",
-          "disabled:pointer-events-none disabled:opacity-50",
-          mode === "task"
-            ? "bg-background font-medium text-foreground shadow-sm"
-            : "text-muted-foreground hover:text-foreground"
-        )}
+        className={optionClass(mode === "task")}
       >
         <WrenchIcon className="size-3.5" />
         任务
@@ -583,7 +690,11 @@ function ModeSwitch({
   )
 }
 
-/** 一行小灰字：方式 / 耗时 / 输出量 / 用量 / 模型。 */
+/**
+ * 一行小灰字：方式 / 输出量 / 用量 / 模型。
+ *
+ * 耗时移到操作行去显示了（见 `TurnRow`），这里不再重复。
+ */
 function MetaLine({ meta }: { meta: TurnMeta }) {
   const parts: string[] = [
     meta.mode === "agent" ? "Agent" : meta.mode === "stream" ? "流式" : "非流式",
@@ -601,7 +712,6 @@ function MetaLine({ meta }: { meta: TurnMeta }) {
     // 而且它不会进下一轮的上下文 —— 见 use-chat.ts 的 buildHistory()。
     parts.push("已中断")
   }
-  parts.push(`总耗时 ${formatMs(meta.latencyMs)}`)
   if (meta.chars !== undefined) {
     parts.push(`输出 ${formatInt(meta.chars)} 字`)
   }
@@ -613,7 +723,7 @@ function MetaLine({ meta }: { meta: TurnMeta }) {
     parts.push(meta.model)
   }
   return (
-    <p className="text-muted-foreground text-xs tabular-nums">
+    <p className="text-muted-foreground/70 text-[11px] tabular-nums">
       {parts.join(" · ")}
     </p>
   )

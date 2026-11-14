@@ -2,8 +2,8 @@
  * 输入框左下角的工作目录选择器（W8-F2 第二轮：两个动作，不用手打路径）。
  *
  * 这一版把原来的"输入框里贴绝对路径"整个删掉了。理由是用户提的那句话：
- * 让人手打路径这件事本身就是设计错误 —— Windows 上 `E:\learn` 与
- * `e:/learn` 与 `E:\learn\` 都能用，但用户不知道哪个对；macOS/Linux 上更
+ * 让人手打路径这件事本身就是设计错误 —— Windows 上 `E:\\learn` 与
+ * `e:/learn` 与 `E:\\learn\\` 都能用，但用户不知道哪个对；macOS/Linux 上更
  * 容易把 `~` 当成会被展开的东西。既然这是一个**跑在用户本机的应用**，
  * 它完全有能力做两件浏览器做不到的事：
  *
@@ -26,6 +26,15 @@
  * 数据直接从 `useAppState()` 取（不再走 `features/settings/use-working-directory`）：
  * 那个薄封装存在的理由是给三个使用点统一形状，现在设置页和侧栏都各走各的，
  * 只剩这里一个使用点，多一层就只是多一层。
+ *
+ * 样式上（DESIGN.md）：触发器是一枚 `size="sm"` 的药丸 ghost 按钮，图标 14px、
+ * 文字 12.5px —— 它和输入框底部同处一行，比正文小半档才不跟消息正文抢注意力。
+ * 失效状态走红色（`text-red-600 dark:text-red-400`），不用琥珀色：这套设计里
+ * 琥珀色全域禁用。菜单内容的 `rounded-2xl border-border/60 p-1.5`、菜单项的
+ * `rounded-xl text-[13px]` 全由 `ui/dropdown-menu.tsx` 提供，这里只补宽度与
+ * 内边距对齐，不重复描一遍基件已经写好的东西。
+ * 路径用 `truncate` 而不是 `break-all`：绝对路径动辄七八十字符，换行会把
+ * 菜单撑成一段散文；截断后鼠标悬停还能从 `title` 读到全路径。
  */
 
 import { useState } from "react"
@@ -38,7 +47,9 @@ import {
   LoaderCircleIcon,
 } from "lucide-react"
 import { toast } from "sonner"
+import { cn } from "cn"
 
+import { field, mono } from "@/components/assistant-ui/elements/surfaces"
 import { Button } from "@/components/ui/button"
 import {
   DropdownMenu,
@@ -58,9 +69,9 @@ import {
 } from "@/lib/api"
 import { useAppState } from "@/lib/app-state"
 
-/** 取路径最后一段作为按钮上的名字。`/` 与 `\` 都要处理（Windows 用户）。 */
+/** 取路径最后一段作为按钮上的名字。`/` 与 `\\` 都要处理（Windows 用户）。 */
 function basename(path: string): string {
-  const parts = path.split(/[\\/]+/).filter((part) => part.length > 0)
+  const parts = path.split(/[\\\\/]+/).filter((part) => part.length > 0)
   return parts.length > 0 ? parts[parts.length - 1] : path
 }
 
@@ -169,48 +180,67 @@ export function WorkspacePicker({ className }: { className?: string }) {
           type="button"
           variant="ghost"
           size="sm"
-          className={`h-7 gap-1.5 px-2 font-normal text-xs ${broken ? "text-destructive" : "text-muted-foreground"} ${className ?? ""}`}
+          className={cn(
+            "font-normal text-[12.5px]",
+            broken
+              ? "text-red-600 dark:text-red-400"
+              : "text-muted-foreground hover:text-foreground",
+            className
+          )}
           title={path ?? undefined}
         >
           <Icon className="size-3.5" />
-          <span className="max-w-40 truncate">{label}</span>
-          <ChevronDownIcon className="size-3" />
+          <span className="max-w-[220px] truncate">{label}</span>
+          <ChevronDownIcon className="size-3 opacity-70" />
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className="w-80 p-0">
-        <DropdownMenuLabel className="flex items-center gap-1.5 text-xs">
-          <FolderIcon className="size-3.5" />
+      <DropdownMenuContent align="start" className="w-80">
+        <DropdownMenuLabel className="flex items-center gap-1.5 px-2 text-[11px]">
+          <FolderIcon className="size-4 opacity-70" />
           工作目录
-          <span className="ml-auto font-normal text-muted-foreground">
+          <span
+            className={cn(
+              "ml-auto font-normal",
+              broken
+                ? "text-red-600 dark:text-red-400"
+                : "text-muted-foreground/70"
+            )}
+          >
             {path && !broken ? "已设置" : broken ? "需要处理" : "未设置"}
           </span>
         </DropdownMenuLabel>
 
-        <div className="px-2 pb-2">
-          <p className="text-muted-foreground text-xs leading-relaxed">
+        <div className="px-2 pb-1.5">
+          <p className="text-[11px] text-muted-foreground leading-relaxed">
             模型只能读写这个目录里的文件。设置之后会多出三个工具：
-            <span className="font-mono"> list_directory</span>、
-            <span className="font-mono"> read_file</span>、
-            <span className="font-mono"> search_files</span>。
+            <span className={mono}> list_directory</span>、
+            <span className={mono}> read_file</span>、
+            <span className={mono}> search_files</span>。
           </p>
           {path ? (
-            <p className="mt-1 break-all font-mono text-xs">{path}</p>
+            <p
+              className={cn(
+                "mt-1.5 truncate rounded-lg px-1.5 py-0.5",
+                mono,
+                field
+              )}
+              title={path}
+            >
+              {path}
+            </p>
           ) : null}
         </div>
 
-        <DropdownMenuSeparator />
+        <DropdownMenuSeparator className="bg-border/60" />
 
         {naming ? (
-          <div className="space-y-2 px-2 py-2">
-            <Label htmlFor="workspace-name" className="text-xs">
-              工作区名字
-            </Label>
+          <div className="space-y-2 px-2 pt-1 pb-1">
+            <Label htmlFor="workspace-name">工作区名字</Label>
             <Input
               id="workspace-name"
               autoFocus
               value={draft}
               placeholder="例如 笔记、demo-project"
-              className="h-8"
               disabled={busy !== null}
               onChange={(event) => {
                 setDraft(event.target.value)
@@ -223,17 +253,18 @@ export function WorkspacePicker({ className }: { className?: string }) {
                 }
               }}
             />
-            <p className="text-muted-foreground text-xs">
+            <p className="text-[11px] text-muted-foreground leading-relaxed">
               会建在应用数据目录的 workspaces/ 下，不需要填路径。
             </p>
             {error ? (
-              <p className="text-destructive text-xs">{error}</p>
+              <p className="text-[11px] text-red-600 leading-relaxed dark:text-red-400">
+                {error}
+              </p>
             ) : null}
             <div className="flex gap-2">
               <Button
                 type="button"
                 size="sm"
-                className="h-7 text-xs"
                 disabled={busy !== null}
                 onClick={() => void handleCreate()}
               >
@@ -246,7 +277,6 @@ export function WorkspacePicker({ className }: { className?: string }) {
                 type="button"
                 size="sm"
                 variant="ghost"
-                className="h-7 text-xs"
                 disabled={busy !== null}
                 onClick={reset}
               >
@@ -283,7 +313,9 @@ export function WorkspacePicker({ className }: { className?: string }) {
               {busy === "pick" ? "等待选择…" : "打开本地文件夹"}
             </DropdownMenuItem>
             {error ? (
-              <p className="px-2 py-1 text-destructive text-xs">{error}</p>
+              <p className="px-2 py-1 text-[11px] text-red-600 leading-relaxed dark:text-red-400">
+                {error}
+              </p>
             ) : null}
           </>
         )}
