@@ -98,6 +98,16 @@ interface AnalyticsTooltipProps {
   px: number
   py: number
   side: "top" | "bottom"
+  /**
+   * 卡片从圆点朝哪一侧展开。
+   *
+   * 卡片是 `white-space: nowrap` 的绝对定位块，宽 160px 上下，固定挂在圆点
+   * 一侧。如果永远朝同一侧展开，贴着图表右边缘那个点就会把卡片推出容器，
+   * 撑大外层 `scrollWidth` —— 页面上表现为一条横向滚动条（窄屏尤其明显，
+   * 因为卡片占掉了容器一半宽度）。所以按点在左半还是右半决定方向：
+   * 左半的点朝右展开、右半的点朝左展开，卡片始终落在容器内侧。
+   */
+  expand: "left" | "right"
   valueLabel: string
   show: boolean
   /** 数值 + 单位整串格式化；给了就不再追加 valueLabel */
@@ -114,6 +124,7 @@ function AnalyticsTooltip({
   px,
   py,
   side,
+  expand,
   valueLabel,
   show,
   formatValue,
@@ -167,10 +178,10 @@ function AnalyticsTooltip({
         style={{
           position: "absolute",
           whiteSpace: "nowrap",
-          // Horizontal: card's near edge aligns roughly with the circle
-          ...(isTop
-            ? { bottom: circR * 2 + gap, right: -(circR + 2) }
-            : { top: circR * 2 + gap, left: -(circR + 2) }),
+          // Horizontal: the card grows inward, away from the chart edge.
+          ...(expand === "right"
+            ? { [isTop ? "bottom" : "top"]: circR * 2 + gap, left: -(circR + 2) }
+            : { [isTop ? "bottom" : "top"]: circR * 2 + gap, right: -(circR + 2) }),
           background: "var(--card)",
           borderRadius: 10,
           padding: "9px 13px",
@@ -206,8 +217,8 @@ function AnalyticsTooltip({
         >
           <span
             style={{
-              fontSize: 12.5,
-              fontWeight: 600,
+              fontSize: 12,
+              fontWeight: 500,
               color: "var(--foreground)",
               background: `color-mix(in srgb, ${color} 14%, transparent)`,
               padding: "1.5px 6px",
@@ -460,6 +471,7 @@ export function AnalyticsLineChart({
           px={p.x * sx}
           py={p.y * sx}
           show={active.has(i)}
+          expand={p.x > VB_W / 2 ? "left" : "right"}
           side={p.y < pad.t + iH * 0.45 ? "bottom" : "top"}
           valueLabel={valueLabel}
         />

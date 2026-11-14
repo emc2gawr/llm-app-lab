@@ -33,7 +33,11 @@ const Toaster = ({ ...props }: ToasterProps) => {
           "--normal-bg": "var(--popover)",
           "--normal-text": "var(--popover-foreground)",
           "--normal-border": "var(--border)",
-          "--border-radius": "var(--radius)",
+          // sonner 用自己的 CSS 规则 `[data-sonner-toast][data-styled=true]{border-radius:var(--border-radius)}`
+          // 画圆角，特异性 (0,2,0) 高过 Tailwind 的 `rounded-2xl` 类 (0,1,0)，
+          // 所以在 classNames 里写圆角类不会生效 —— 只能改这个变量。
+          // 16px 对应 DESIGN 规定的容器档 rounded-2xl。
+          "--border-radius": "1rem",
         } as React.CSSProperties
       }
       toastOptions={{

@@ -24,7 +24,11 @@ import { PanelLeftIcon } from "lucide-react"
 
 const SIDEBAR_COOKIE_NAME = "sidebar_state"
 const SIDEBAR_COOKIE_MAX_AGE = 60 * 60 * 24 * 7
-const SIDEBAR_WIDTH = "16rem"
+// `15rem`（240px）而不是 shadcn 默认的 `16rem`：上游 assistant-ui 的
+// `thread-list` 是 `max-w-[240px]`，侧栏这一列刻意比常见的 256px 更窄 ——
+// 它承载的是「话题列表 + 三个导航项」，256px 会让行尾的时间戳离标题太远，
+// 视线每次都要横跨一整列。240px 下「标题 … 时间」还在一个视区里。
+const SIDEBAR_WIDTH = "15rem"
 const SIDEBAR_WIDTH_MOBILE = "18rem"
 const SIDEBAR_WIDTH_ICON = "3rem"
 const SIDEBAR_KEYBOARD_SHORTCUT = "b"

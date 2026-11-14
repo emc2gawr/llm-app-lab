@@ -3,6 +3,21 @@
 import * as React from "react"
 import { cn } from "cn"
 
+/**
+ * 表格。
+ *
+ * UPSTREAM NOTE（本项目重写过样式，逻辑未变）：
+ * - 行悬停 `hover:bg-muted/50` 改成 `hover:bg-foreground/[0.03]`。`--muted`
+ *   在这套设计里只给文字用；用它做整行填充时，悬停行会比它旁边的 `Panel`
+ *   背景更亮，看起来像是"这一行被选中了"而不是"鼠标在这里"。
+ * - 行线 `border-b` 加 `/60` 透明度，与容器描边同深 —— 表格内部的格线
+ *   不该比表格自己的外轮廓更重。
+ * - `TableHeader` 改成 `border-b border-border/60`，并且表头文字降一档：
+ *   它是标签不是内容。
+ * - 单元格内边距从 `p-2` 提到 `px-2.5 py-2`，中文在 `p-2`（8px）下贴着格线。
+ * - `TableFooter` 的 `bg-muted/50` 改成 `bg-foreground/[0.02]`。
+ */
+
 function Table({ className, ...props }: React.ComponentProps<"table">) {
   return (
     <div
@@ -11,7 +26,7 @@ function Table({ className, ...props }: React.ComponentProps<"table">) {
     >
       <table
         data-slot="table"
-        className={cn("w-full caption-bottom text-sm", className)}
+        className={cn("w-full caption-bottom text-[13px]", className)}
         {...props}
       />
     </div>
@@ -22,7 +37,7 @@ function TableHeader({ className, ...props }: React.ComponentProps<"thead">) {
   return (
     <thead
       data-slot="table-header"
-      className={cn("[&_tr]:border-b", className)}
+      className={cn("[&_tr]:border-b [&_tr]:border-border/60", className)}
       {...props}
     />
   )
@@ -43,7 +58,7 @@ function TableFooter({ className, ...props }: React.ComponentProps<"tfoot">) {
     <tfoot
       data-slot="table-footer"
       className={cn(
-        "border-t bg-muted/50 font-medium [&>tr]:last:border-b-0",
+        "border-t border-border/60 bg-foreground/[0.02] font-medium [&>tr]:last:border-b-0",
         className
       )}
       {...props}
@@ -56,7 +71,7 @@ function TableRow({ className, ...props }: React.ComponentProps<"tr">) {
     <tr
       data-slot="table-row"
       className={cn(
-        "border-b transition-colors hover:bg-muted/50 has-aria-expanded:bg-muted/50 data-[state=selected]:bg-muted",
+        "border-b border-border/60 transition-colors hover:bg-foreground/[0.03] has-aria-expanded:bg-foreground/[0.04] data-[state=selected]:bg-foreground/[0.05]",
         className
       )}
       {...props}
@@ -69,7 +84,7 @@ function TableHead({ className, ...props }: React.ComponentProps<"th">) {
     <th
       data-slot="table-head"
       className={cn(
-        "h-10 px-2 text-left align-middle font-medium whitespace-nowrap text-foreground [&:has([role=checkbox])]:pr-0",
+        "h-9 px-2.5 text-left align-middle font-medium whitespace-nowrap text-muted-foreground text-[11px] [&:has([role=checkbox])]:pr-0",
         className
       )}
       {...props}
@@ -82,7 +97,7 @@ function TableCell({ className, ...props }: React.ComponentProps<"td">) {
     <td
       data-slot="table-cell"
       className={cn(
-        "p-2 align-middle whitespace-nowrap [&:has([role=checkbox])]:pr-0",
+        "px-2.5 py-2 align-middle whitespace-nowrap [&:has([role=checkbox])]:pr-0",
         className
       )}
       {...props}
@@ -97,7 +112,7 @@ function TableCaption({
   return (
     <caption
       data-slot="table-caption"
-      className={cn("mt-4 text-sm text-muted-foreground", className)}
+      className={cn("mt-4 text-muted-foreground text-xs", className)}
       {...props}
     />
   )
