@@ -254,8 +254,8 @@ INDEX_HTML: str = r"""<!doctype html>
           <td><code class="inline">curl --noproxy '*' localhost:8000/admin/resilience</code></td>
         </tr>
         <tr>
-          <td>可演示（流式 + 页面 + 日志截图）</td>
-          <td>① 页流式打字机 + 本页 + <code class="inline">docs/screenshots/sse-demo.png</code></td>
+          <td>可演示（流式 + 页面 + 日志）</td>
+          <td>① 页流式打字机 + 本页实时指标</td>
           <td><code class="inline">bash scripts/smoke_w3.sh</code>（六步断言）</td>
         </tr>
       </tbody>
