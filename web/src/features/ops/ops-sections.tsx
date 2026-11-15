@@ -50,7 +50,7 @@ import { cn } from "cn"
 // 共用配方
 // ---------------------------------------------------------------------------
 
-/** 一层纸。与 `components/panel.tsx` 同一个配方，只是不需要它的标题栏骨架。 */
+/** 一层纸。`paper` 配方（真源在 `assistant-ui/elements/surfaces`）加一个圆角，区块用它。 */
 const block = cn(paper, "min-w-0 rounded-2xl")
 
 /**

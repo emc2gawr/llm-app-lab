@@ -170,7 +170,7 @@ src/lab/
     ├── middleware.py      # RequestIdMiddleware + AccessLogMiddleware + MetricsMiddleware
     └── page.py            # 单页调试台：对话 SSE / 抽取 / 运行状态 / M1 验收 / 检索调试（W4）
 
-web/                       # React 控制台（构建产物挂到 /app/），149 个源文件 / 25673 行
+web/                       # React 控制台（构建产物挂到 /app/），148 个源文件 / 25482 行
 ├── DESIGN.md              # W8：视觉约定（容器 / 宽度 / 字号 / 组件映射 / 验收门槛）
 ├── src/
 │   ├── lib/api.ts         # 全部端点 + 手写 SSE 解析 + 错误归一
@@ -458,11 +458,11 @@ curl -N --noproxy '*' http://127.0.0.1:8000/v1/chat/completions \
 
 ## Web UI（W6.5）
 
-React 19 + Vite 8 + Tailwind 4 + shadcn/ReUI 的控制台，源码在 [`web/`](web/)，构建产物由后端挂在 `/app/`。详细说明见 [`web/README.md`](web/README.md)。
+React 19 + Vite 8 + Tailwind 4 + shadcn 的控制台，源码在 [`web/`](web/)，构建产物由后端挂在 `/app/`。详细说明见 [`web/README.md`](web/README.md)。
 
-四个页面：**对话**（流式与非流式对照 + 多轮上下文 + 服务端会话持久化）、**检索**（上传入库 + 三模式检索 + 索引模型信息条）、**问答**（强制引用 + 三种拒答 + 可选回答模型）、**运行状态**（用量账本 / 熔断 / 并发 / Prometheus）。
+五个页面：**对话**（流式与非流式对照 + Agent 工具调用与审批 + 多轮上下文 + 服务端会话持久化）、**知识库**（上传入库 / 列表 / 删除）、**检索**（三模式检索 + 索引模型信息条）、**问答**（强制引用 + 三种拒答 + 可选回答模型）、**运行状态**（用量账本 / 熔断 / 并发 / Prometheus）。
 
-侧栏是一列：品牌 → `开启新话题` → 四个页面 → 话题列表（按今天/昨天/更早分组，行内改名与删除）→ 左下「模型提供商」入口（密钥数量摘要 + 管理/重新检测）。顶栏切换深浅色；`auth_required` 为真时才出现「访问令牌」按钮。
+侧栏是一列：品牌 → `开启新话题` → 五个页面 → 话题列表（按今天/昨天/更早分组，行内改名与删除）→ 左下「设置」入口（后端状态 + 运行状态 / 模型提供商 / MCP 服务器三件平级 + 重新检测）。顶栏切换深浅色；`auth_required` 为真时才出现「访问令牌」按钮。
 
 ```bash
 # 开发（vite 5173，代理 /v1 /admin /healthz /metrics 到后端 8000）
@@ -887,7 +887,7 @@ assert result.passed is False        # 实际拿到 passed=True, detail='跳过�
 
 | 文件 | 内容 |
 |---|---|
-| [`web/README.md`](web/README.md) | 前端：构建与开发、四页面、技术选型与代价、目录结构、质量与局限 |
+| [`web/README.md`](web/README.md) | 前端：构建与开发、五个页面、技术选型与代价、目录结构、质量与局限 |
 | [`docs/progress.md`](docs/progress.md) | 逐日进度、每天的关键数字、取舍与「有意未做」清单、每周复盘 |
 | [`docs/litellm-对照.md`](docs/litellm-对照.md) | 与 LiteLLM 的 13 条设计对照，每条都带 `文件:行号`（有脚本核验过） |
 | [`docs/decisions-w4.md`](docs/decisions-w4.md) | W4 的 D1–D18 决策冻结：每条都写清取舍与代价，附翻案记录 |

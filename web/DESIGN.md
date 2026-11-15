@@ -249,11 +249,13 @@ form
 # 单独类型检查（并发安全，不写共享 tsbuildinfo）
 bash /mnt/e/learn/_webui_stage/ops/aui-tc.sh
 
-# lint 必须仍是 10 warnings 0 errors，且 10 条全在 vendor 文件里
+# lint 必须仍是 10 warnings 0 errors，且这 10 条全部落在没改过的文件里
 bash /mnt/e/learn/_webui_stage/ops/aui-lint-rules.sh
 ```
 
-- **新增的 0 条 lint warning**（10 条基线全在第三方/vendor 文件，不许增加）
+- **新增的 0 条 lint warning**（10 条基线全是既有的、不许增加；其中 9 条在 `ui/` 与
+  `assistant-ui/` 下的第三方文件里，剩 1 条在自写的 `src/hooks/use-mobile.ts`——
+  它改不动，`matchMedia` 的订阅只能在 effect 里同步 setState）
 - **新增的 0 个依赖**
 - **`web/src/components/ui/*.tsx` 仍是 33 个文件**（不许加也不许删）
 - 不碰 `src/lab/**`（后端）、不碰 `web/src/lib/api.ts`（协议层）

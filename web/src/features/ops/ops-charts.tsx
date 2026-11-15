@@ -42,7 +42,7 @@ import { formatInt, formatMs, formatUsd } from "@/lib/format"
 import type { RecentUsage } from "@/lib/api"
 import { cn } from "cn"
 
-/** 单层纸：与 `components/panel.tsx` 同一个配方，但这边不需要 Panel 的标题栏行为。 */
+/** 单层纸：`paper` 配方（真源在 `assistant-ui/elements/surfaces`）加一个圆角，图表卡用它。 */
 const card = cn(paper, "min-w-0 rounded-2xl")
 
 /**

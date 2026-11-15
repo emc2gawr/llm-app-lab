@@ -1,20 +1,33 @@
 # Web UI
 
-`llm-app-lab` 的浏览器控制台：React 19 + Vite 8 + Tailwind 4 + shadcn/ReUI。
+`llm-app-lab` 的浏览器控制台：React 19 + Vite 8 + Tailwind 4 + shadcn。
 
-四个页面覆盖后端全部能力——**对话**（SSE 流式与非流式对照、多轮上下文、服务端会话持久化）、**检索**（上传入库 + 三模式检索 + 索引模型信息条）、**问答**（强制引用 + 三种拒答语义 + 可选回答模型）、**运行状态**（用量账本 / 熔断 / 并发 / Prometheus 指标）。
+五个页面覆盖后端全部能力 —— **对话**（流式 / 非流式对照、Agent 工具调用、审批、多轮上下文、服务端会话持久化）、**知识库**（上传入库 / 列表 / 删除）、**检索**（三模式检索 + 索引模型信息条）、**问答**（强制引用 + 三种拒答语义 + 可选回答模型）、**运行状态**（用量账本 / 熔断 / 并发 / Prometheus 指标）。设置抽屉负责访问令牌、模型提供商与 MCP 服务器。
 
 后端把构建产物挂到 `/app/`，旧单文件调试页仍在 `/`（`src/lab/api/page.py`，被测试逐字节断言，不可改）。
 
+**本文件讲构建、目录、技术选型与局限；视觉约定（容器、字号、颜色、动效、组件映射）归 [`DESIGN.md`](DESIGN.md)**，那是重构后的唯一视觉真源。两者分工不重叠：想知道"为什么这里只有一层纸"，看 DESIGN.md；想知道"为什么没有 react-router"，看这里。
+
 ## 状态
 
-自写 **51 文件 / 8,936 行**，第三方 **33 文件 / 3,861 行**（shadcn 组件 32 个 + ReUI Frame）。构建产物 **JS 565 kB（gzip 173 kB）/ CSS 123 kB（gzip 19 kB）**。
+实测口径（`find -name '*.ts' -o -name '*.tsx'` + `wc -l`，2026-11-15）：
 
-- `tsc -b` 严格模式全绿（`strict` + `noUnusedLocals` + `verbatimModuleSyntax`）
-- `oxlint` 116 条规则：**6 warnings / 0 errors**，全部来自第三方文件（`ui/button`、`ui/tabs`、`ui/badge`、`ui/sidebar`、`reui/frame`、`hooks/use-mobile`）。这 6 条是基线，多一条即回归
+| 分层 | 文件 | 行数 |
+|---|---|---|
+| 自写（`features/` + `components/` 顶层 + `lib/` + `hooks/` + `App.tsx` + `main.tsx`） | 58 | 14,192 |
+| shadcn 基件（`components/ui/`） | 33 | 4,053 |
+| vendor（`components/assistant-ui/`，含 52 个 elements） | 57 | 7,237 |
+| **`web/src` 合计** | **148** | **25,482** |
+
+构建产物 **JS 630.86 kB（gzip 188.86 kB）/ CSS 180.74 kB（gzip 26.71 kB）**，另有 5 个 Geist 字体分片（合计 76.41 kB）与 `index.html` 1.85 kB。
+
+- `tsc -b` 严格模式全绿（`strict` + `noUnusedLocals` + `noUnusedParameters` + `verbatimModuleSyntax` + `erasableSyntaxOnly`）
+- `oxlint` 116 条规则：**10 warnings / 0 errors**，扫描 149 个文件。10 条里 9 条来自第三方（`assistant-ui/elements` 5 条：`composer` 3、`day-separator` 1、`terminal-block` 1；`ui/` 4 条：`badge` / `button` / `sidebar` / `tabs`），剩下 1 条是自写的 `hooks/use-mobile.ts`（`react(set-state-in-effect)`，`matchMedia` 只能这样读）。这是基线，多一条即回归
 - **没有单元测试或组件测试**，全部靠构建期检查 + 手工浏览器验证（见「质量与局限」）
 
 ## 快速开始
+
+需要 Node 24（CI 与 `Dockerfile` 的 `web` stage 都用 `node:24`）和 pnpm。仓库里没有 `packageManager` 字段也没有 `.nvmrc`，本地 pnpm 版本由 `corepack` 自己解析；CI 用 `pnpm/action-setup` 钉死 12.18.0 —— 因为 corepack 的默认值会随它自身版本漂移，同一次提交两天后可能跑出不同产物。
 
 ```bash
 corepack enable && pnpm install
@@ -49,66 +62,78 @@ VITE_BASE=/app/ pnpm build      # 产物在 dist/，由 Dockerfile 的 web stage
 
 `VITE_*` 会被内联进产物，**不要往里放密钥**。
 
-## 四个页面
+## 五个页面
 
 页面定义在 `src/lib/tabs.ts`（单一事实来源），`App.tsx` 按 `useState<TabId>` 切换，没有路由库。
 
 | 页面 | 内容 | 后端 |
 |---|---|---|
-| 对话 | 无边框聊天布局，输入框钉在底部；可切换流式 / 非流式（这是 SSE 与非 SSE 的对照组） | `POST /v1/chat/completions` |
-| 检索 | 上传入库 → 参数栏（返回条数 / 模式 / 精排）→ 命中列表 | `POST /v1/documents`、`GET /v1/search` |
-| 问答 | 参数栏 → 提问 → 答案 + 引用卡片 + 三种拒答的差异化呈现 | `POST /v1/ask` |
-| 运行状态 | KPI + 成本曲线 + 延迟柱图 + 模型表 + 明细表 + 熔断/并发/超时 + Prometheus 原文 | `/admin/usage`、`/admin/resilience`、`/metrics` |
+| 对话 | 窄列聊天布局；两档模式（对话 / 任务），任务档才提供工具；输入框贴底浮起 | `POST /v1/chat/completions`、`POST /v1/agent/chat`、`/v1/chat/conversations` |
+| 知识库 | 上传入库 → 文档表格 → 删除 | `POST /v1/documents`、`GET /v1/documents`、`DELETE /v1/documents/{id}` |
+| 检索 | 参数栏（返回条数 / 模式 / 精排）→ 命中列表 + 索引信息条 | `GET /v1/search`、`GET /v1/index-info` |
+| 问答 | 参数栏 → 提问 → 答案 + 引用 + 三种拒答的差异化呈现 | `POST /v1/ask` |
+| 运行状态 | 页首一行 KPI 读数带（请求数 / 累计成本 / 平均延迟 / 总 token / 熔断器）+ 累积成本曲线 + 单次延迟曲线 + 熔断与并发 + 日志追踪 + 按模型与最近请求明细 + Prometheus 原文 | `/admin/usage`、`/admin/resilience`、`/metrics` |
+
+侧栏导航只有三项（知识库 / 检索 / 问答）；「对话」由「新对话」按钮和话题条目进入，「运行状态」收在页脚设置菜单里 —— 前者是内容，后者是排障入口，都不该和日常三页抢占同一列视线。设置抽屉里三页平级：访问令牌 / 模型提供商 / MCP 服务器。
 
 **检索与问答共享一套参数**（`RagWorkspaceProvider`），因为后端两个端点接受同一组 `top_k / mode / rerank`。问答页点「同页上下文」会跳到检索页并带上命中的 section。
 
-页面保活：对话 / 检索 / 问答离开时不卸载（切回来消息、草稿、结果都还在）；运行状态页故意不保活——图表在 `display:none` 容器里会量到 0 尺寸并刷 recharts 警告，而且它本来就该每次看最新数据。
+页面保活：对话 / 检索 / 问答离开时不卸载（切回来消息、草稿、结果都还在）；知识库与运行状态故意不保活 —— 前者每次打开都该是库里最新的样子，后者本来就是个"看当下"的页面。另外自绘图表在 `display:none` 容器里量到 0 尺寸，保活反而需要在重新可见时补一次尺寸同步，不值当。
 
 ## 技术选型与代价
 
 | 选择 | 理由 | 代价 |
 |---|---|---|
-| **React 19 + Vite 8** | 后端已有静态挂载能力，Vite 构建一条命令 | 产物 565 kB 仍未按页 `lazy()` 拆包，构建每次警告 >500 kB |
-| **不用 react-router** | 4 个平级页面且共享 session 状态；用 `useState<TabId>` 省掉 SPA fallback、state 序列化和侧栏高亮同步 | 刷新只能停在 `/app/`，`/app/ask` 这类深链接 404 |
-| **shadcn（源码级复制）而非组件库依赖** | 组件进仓库，可读可改，不跟版本升级打架 | 32 个组件 3,861 行不计入自写行数；其中 8 个当前没有被引用 |
-| **ReUI `Frame` 作为唯一内容容器** | "一种容器家族"：全站卡片边距、圆角、分隔线一致 | 需要自由布局的页面（对话页）必须跳出这个容器 |
-| **Tailwind 4 + 语义 token** | 深浅色靠 token 自动反色，不写 `green-500` 这类硬编码 | 主题是纯中性灰阶，**没有 success / warning 语义色**，状态只能靠图标 + 文案区分 |
-| **oxlint 而非 ESLint** | 快，且 116 条规则够用 | 没有 type-aware 规则（要另装 `oxlint-tsgolint`） |
-| **自己写 `ThemeProvider`，不用 `next-themes` 的** | `next-themes` 靠往 DOM 插 `<script>` 做首屏防闪，但 React 客户端渲染插的 script 浏览器不执行（React 19 还会警告）。守卫只能写在 `index.html` 里 | 多维护 79 行；`next-themes` 仍是依赖（`ui/sonner.tsx` 用它的 `useTheme`），概念上有两个主题来源 |
+| **React 19 + Vite 8** | 后端已有静态挂载能力，Vite 构建一条命令 | 产物 630 kB 仍未按页 `lazy()` 拆包，构建每次警告 >500 kB |
+| **不用 react-router** | 5 个平级页面且共享 session 状态；用 `useState<TabId>` 省掉 SPA fallback、state 序列化和侧栏高亮同步 | 刷新只能停在 `/app/`，`/app/ask` 这类深链接 404 |
+| **shadcn（源码级复制）而非组件库依赖** | 组件进仓库，可读可改，不跟版本升级打架 —— 这次重构就是靠它直接改掉 22 个基件的表面、字号与圆角（其中 11 个在文件头留了 `UPSTREAM NOTE`，逻辑一行未动） | 33 个组件 4,053 行不计入自写行数；其中 10 个当前没有被引用；22 个已偏离上游，`shadcn add` 重新生成会覆盖掉这些改动 |
+| **vendor assistant-ui 元素，只借词汇不借依赖** | `paper` / `field` / `inkButton` / `ShimmerLabel` 这套配方有现成真源，抄常量比自创一套便宜 | 57 个文件 7,237 行躺在仓库里，只有 2 个文件被真正 import；其余 55 个是纯参考，容易被误以为是死代码 |
+| **不做统一容器组件** | 曾经的 `Panel` / ReUI `Frame` / `KpiTile` 三层封装全部删除，改由各页 `cn(paper, "…")` 拼装 —— 容器多一层，圆角和内边距就多一处能对不齐的地方 | 没有单一入口可以做"全站统一改密度"，要改得逐页改 |
+| **Tailwind 4 + 语义 token** | 深浅色靠 token 自动反色，不写 `green-500` 这类硬编码 | 主题是纯中性灰阶，**没有 success / warning 语义色**，状态只能靠图标 + 文案 + 三个手写色区分 |
+| **oxlint 而非 ESLint** | 快（149 文件 23 ms），且 116 条规则够用 | 没有 type-aware 规则（要另装 `oxlint-tsgolint`） |
+| **自己写 `ThemeProvider`，不用 `next-themes` 的** | `next-themes` 靠往 DOM 插 `<script>` 做首屏防闪，但 React 客户端渲染插的 script 浏览器不执行（React 19 还会警告）。守卫只能写在 `index.html` 里 | 多维护 84 行；`next-themes` 仍是依赖（`ui/sonner.tsx` 用它的 `useTheme`），概念上有两个主题来源 |
+| **图表手写，不用 recharts** | 这里只要两张折线（累积成本、单次延迟），而 recharts 会带进 d3 的一整棵依赖树；改用 `ui/analytics-chart.tsx`（481 行，手写 SVG path + CSS 变量渐变）后，颜色直接跟着主题 token 走，不再有第二套调色板 | 没有坐标轴、没有 tooltip 定位库、没有响应式重排 —— 每加一种图形都要自己算路径，绝对值只能退到标题行右侧用文字补 |
 
 ## 目录结构
 
 ```
 web/src/
 ├── main.tsx                    # ThemeProvider + App + ThemedToaster
-├── App.tsx                     # 外壳：SidebarProvider + 页面保活切换
-├── index.css                   # 主题 token（勿改）
+├── App.tsx                     # 外壳：SidebarProvider + 页面保活切换（KEEP_ALIVE）
+├── index.css                   # 主题 token + 圆角阶梯 + shimmer 引入（勿改）
 ├── lib/
-│   ├── api.ts                  # 全部端点 + 手写 SSE 解析 + 错误归一（843 行）
+│   ├── api.ts                  # 全部端点 + 手写 SSE 解析 + 错误归一（1,773 行）
+│   ├── app-state.ts            # 全局健康状态 + 令牌 + 设置页签（SettingsTab 联合在这里）
 │   ├── format.ts               # 金额 / 时长 / 数字 / 百分比格式化
-│   ├── tabs.ts                 # 4 个页面的定义（唯一事实来源）
+│   ├── tabs.ts                 # 5 个页面的定义（唯一事实来源）
 │   ├── theme.ts                # 主题状态（纯 TS，无组件）
-│   └── app-state.ts            # 全局健康状态 + 令牌上下文
+│   └── utils.ts                # 一行：re-export cn
+├── hooks/
+│   └── use-mobile.ts           # 768px 断点（侧栏 / 底部 tab bar 共用）
 ├── components/
-│   ├── app-sidebar.tsx         # 侧栏：品牌 / 开启新话题 / 4 个页面 / 话题列表 / 底部入口
-│   ├── nav-user.tsx            # 左下「模型提供商」入口 + 一句状态摘要
-│   ├── app-state-provider.tsx   # 健康检查 / 令牌 / 抽屉开关（含 authRequired）
-│   ├── top-bar.tsx             # 顶栏：连接状态 / 主题 / 令牌（authRequired 时才有）
-│   ├── panel.tsx               # Frame 的薄封装，统一面板密度
-│   ├── state.tsx               # 空 / 载 / 错三态（全部 in-region）
-│   ├── kpi-tile.tsx            # KPI 数字
-│   ├── page-header.tsx         # 页面标题
+│   ├── app-sidebar.tsx         # 侧栏：品牌 / 三页导航 / 新对话 / 话题列表 / 页脚菜单
+│   ├── nav-user.tsx            # 页脚设置菜单：运行状态 / 模型提供商 / MCP 服务器 / 重新检测
+│   ├── top-bar.tsx             # 顶栏：侧栏开关 / 页名 / 健康圆点 / 主题 / 令牌
+│   ├── mobile-tab-bar.tsx      # 窄屏 <768px 底部导航（flex 子项，不是 fixed 浮层）
+│   ├── app-state-provider.tsx  # 健康检查 / 令牌 / 抽屉开关（含 authRequired）
+│   ├── page-header.tsx         # 页面标题（text-xl medium + tracking-tight）
+│   ├── state.tsx               # 空 / 载 / 错三态，全部 in-region
 │   ├── theme-provider.tsx      # 自己写的主题层（不用 next-themes 的 Provider）
 │   ├── theme-toggle.tsx        # 深浅色切换
 │   ├── themed-toaster.tsx      # sonner 的薄封装
-│   ├── ui/                     # 32 个 shadcn 组件（只装不改）
-│   └── reui/frame.tsx          # ReUI Frame（只装不改）
+│   ├── ui/                     # 33 个 shadcn 基件（22 个改过样式，见技术选型）
+│   └── assistant-ui/           # vendor：57 文件 / 7,237 行，只当参考词汇
+│       ├── elements/           # 52 个元素（实际只 import surfaces + empty-state）
+│       └── utils/              # useIsomorphicLayoutEffect 等
 └── features/
-    ├── chat/                   # 9 文件 2,322 行：对话页 + workspace 状态 + 会话列表 + 模型选择
-    ├── rag/                    # 15 文件 1,999 行：上传 / 检索 / 问答 / 共享参数 / 索引信息条
-    ├── ops/                    # 4 文件 763 行：KPI / 表格 / 图表 / 数据钩子
-    └── settings/               # 3 文件 849 行：设置抽屉（令牌 + 提供商两页）/ 提供商表单
+    ├── chat/                   # 12 文件 4,253 行：对话页 / 会话列表 / 工具轨迹 / 审批卡 / 工作区 / 模型选择
+    ├── knowledge/              # 3 文件 583 行：知识库页 / 文档表格 / 数据钩子
+    ├── ops/                    # 4 文件 986 行：KPI 与表格 / 图表 / 页面 / 数据钩子
+    ├── rag/                    # 15 文件 2,489 行：上传 / 检索 / 问答 / 共享参数 / 索引信息条
+    └── settings/               # 5 文件 1,994 行：设置抽屉 / 提供商 / MCP 服务器 / 两个数据钩子
 ```
+
+**已删除的模块**（文档里若再出现即是过期）：`components/panel.tsx`、`components/kpi-tile.tsx`、`components/reui/frame.tsx`。三个都归零了 importers，容器职责搬进各页的 `cn(paper, …)`。
 
 ## 关键实现
 
@@ -125,7 +150,7 @@ Usage 帧（`choices: []`）在 `[DONE]` 之前到达，是流式调用能进账
 
 ### 错误归一（`ApiError`）
 
-后端错误体是 `{"error":{"code","message","request_id","detail"}}`，`code` 有 24 种。前端全收敛成一个类，按 `code` 分支而不是 HTTP 状态码：
+后端错误体是 `{"error":{"code","message","request_id","detail"}}`，前端 `ErrorCode` 联合共 36 种。前端全收敛成一个类，按 `code` 分支而不是 HTTP 状态码：
 
 - `internal_error` / `config_error` → 只显示「服务内部错误，已记录」+ 请求号，**不显示 `detail`**（里面可能有 SQL 片段）；
 - 非 JSON 的 502/503/504（Vite 代理或网关的 HTML 错误页）→ 归成「无法连接到后端服务」，而不是「内部错误」。**这一步是必要的**：最初把解析失败兜底成 `internal_error`，结果后端没起时页面显示「服务内部错误」，把真实原因盖住了。
@@ -136,15 +161,19 @@ Usage 帧（`choices: []`）在 `[DONE]` 之前到达，是流式调用能进账
 
 `API_TOKEN` 留空时令牌入口**根本不渲染** —— `/healthz` 返回 `auth_required: false`，`AppStateProvider` 把它透到 `authRequired`，设置抽屉在这种情况下降级成单页（只剩「模型提供商」），连 tablist 都不画。理由：一个填了也没用的输入框，比没有这个输入框更让人困惑；反过来，配了 token 却不显示入口，用户 401 之后只能开 devtools 写 localStorage。
 
-抽屉支持直达某一页（`openSettings("token")` / `openSettings("providers")`），所以顶栏、左下菜单、各页面的「去配置」引导都指向同一个组件。
+抽屉支持直达某一页（`openSettings("token")` / `openSettings("providers")` / `openSettings("mcp")`），所以顶栏、页脚菜单、各页面的「去配置」引导都指向同一个组件。
 
 ### 主题
 
-`localStorage["theme"] ∈ light | dark | system`，缺省跟随 `prefers-color-scheme`。首屏防闪靠 `index.html` 里那段同步脚本（在 CSS 与 React 之前执行），`ThemeProvider` 只负责后续状态与 DOM 同步。
+`localStorage["theme"] ∈ light | dark | system`，缺省跟随 `prefers-color-scheme`。首屏防闪靠 `index.html` 里那段同步脚本（在 CSS 与 React 之前执行），`ThemeProvider` 只负责后续状态与 DOM 同步；系统偏好用 `useSyncExternalStore` 读，不用 `useEffect` + `setState`（后者会多渲染一次，且触发 `react(set-state-in-effect)`，把 lint 基线打破）。
 
-### 一种容器家族
+### 一层纸（2026-11 重构的核心）
 
-内容区一律 `Frame`（ReUI），绝不用 `Card`：`FrameHeader` / `FramePanel` / `FrameFooter` 是 `Frame` 的**兄弟节点**，不是嵌套——三者都带 `px`/`py`，嵌套会双层 padding。对话页是唯一例外（它要开放布局，理由写在文件头）。
+旧版用 ReUI `Frame`：`外框 bg-muted/50 → 内卡 bg-card` 两层结构，一个面板同时有 2 个背景色、2 圈圆角、2 条 1px 边框。整页铺开后没有任何安静的地方，相邻面板内边距差 2px 看起来像没对齐。
+
+现在只有**一层纸**：`cn(paper, "rounded-2xl")`，`paper` = `bg-background border border-border/60 dark:bg-popover`。列表行之间用 `divide-y divide-border/60` 或纯 `gap`，**绝不每行一个卡片**。字重层级只靠字号，`font-semibold` 全站禁用。具体配方见 [`DESIGN.md`](DESIGN.md) 第 3 节的硬规则。
+
+这条改动没有新增任何抽象：删掉三层封装之后，需要纸的地方直接拼 `cn(paper, …)`。
 
 ## 质量与局限
 
@@ -152,7 +181,7 @@ Usage 帧（`choices: []`）在 `[DONE]` 之前到达，是流式调用能进账
 
 ```bash
 pnpm exec tsc -b          # 类型 / 未使用变量 / verbatimModuleSyntax
-pnpm exec oxlint          # 必须恰好 6 warnings（第三方基线），0 errors
+pnpm exec oxlint          # 必须恰好 10 warnings（第三方基线），0 errors
 VITE_BASE=/app/ pnpm build
 ```
 
@@ -162,18 +191,22 @@ VITE_BASE=/app/ pnpm build
 
 其它已知局限：
 
-- 打包 565 kB 未按页 `lazy()` 拆包，构建仍警告 >500 kB；
-- 8 个 shadcn 组件装了没引用（`avatar`、`breadcrumb`、`card`、`checkbox`、`item`、`message`、`resizable`、`scroll-area`）；
+- 打包 630 kB 未按页 `lazy()` 拆包，构建仍警告 >500 kB；
+- 33 个 shadcn 基件里 **10 个装了没引用**（`avatar`、`breadcrumb`、`bubble`、`card`、`checkbox`、`empty`、`item`、`message`、`resizable`、`scroll-area`）。保留是为了后续改版时不必重新生成，代价是每个人 grep 一次都要多翻十行；
+- vendor 的 57 个文件里只有 `surfaces.tsx` 与 `empty-state.tsx` 被 import，其余 55 个是词汇参考。它们参与 `tsc` 与 lint（10 条基线里 5 条来自它们），升级 assistant-ui 时需要手工同步；
+- 「一层纸」原来是组件级约定（`Panel`），现在只是文件级约定 —— 没有任何机制阻止下一处再套一层 `Card`，只能靠 review；
+- `lib/api.ts` 里 `extract()`（`/v1/extract`）**没有任何页面调用**：结构化抽取目前只在后端单页演示（`src/lab/api/page.py`）里用，React 端只是把端点留了口子。它和另外 46 个导出函数同在 1,773 行文件里，读代码时容易误以为是死代码；
 - 精排在本机环境永远 `applied=false`（本地 reranker 不返回 `logprobs`），所以「精排开关」只能对比「关 = `null` / 开 = `false` + 原因」；
 - 390px 验证了不横向滚动与抽屉铺满，但没验证触控目标尺寸；
-- 对话列表与消息体在 `chat_conversations` / `chat_messages` 里，**没有分页**：列表一次最多 200 条，消息一次全量返回。会话数量到几千条时要加游标分页。
+- 对话列表与消息体在 `chat_conversations` / `chat_messages` 里，**没有分页**：列表默认 100 条（后端夹在 1–500），消息一次全量返回。会话数量到几千条时要加游标分页。
 
 ## 相关文档
 
 | 文件 | 内容 |
 |---|---|
+| [`DESIGN.md`](DESIGN.md) | 视觉约定（263 行）：外壳布局、五条硬规则、字号/圆角档位、动效纪律、组件映射、验收门槛 |
 | [`../README.md`](../README.md) | 后端与 API 总览（含 `/app` 挂载点与 `API_TOKEN` 用法） |
 | [`../docs/progress.md`](../docs/progress.md) | 逐日进度与「有意未做」清单 |
 | [`../docs/decisions-w4.md`](../docs/decisions-w4.md) / [`../docs/decisions-w5.md`](../docs/decisions-w5.md) | RAG 与检索侧的决策冻结，每条都有代价 |
 
-仓库外还有两份过程文档（不在 git 里）：`WebUI-交接文档-v2.md`（6 模块规划与后端契约速查）、`W6.5-周记-2026-11-09.md`（Web UI 全周期回顾）。
+仓库外还有两份过程文档（不在 git 里）：`WebUI-交接文档-v2.md`（7 模块规划与后端契约速查）、`W6.5-周记-2026-11-09.md`（Web UI 全周期回顾）。
