@@ -455,6 +455,64 @@ def _check_mcp_servers() -> CheckResult:
     )
 
 
+def _check_concurrency() -> CheckResult:
+    """uvicorn 会不会被环境变量改成多 worker。
+
+    ## 为什么这是一项「检查」而不是一句文档
+
+    写操作审批的登记处（`lab.agent.approval.ApprovalBroker`）是一张
+    **进程内**的 `dict[str, asyncio.Future]`：SSE 那条协程在这里 `await`，
+    用户点「允许一次」时，答复从**另一条 HTTP 连接**进来 `set_result()`。
+    这条设计成立的前提是两者在同一个事件循环里 —— 也就是**必须单 worker**。
+
+    多 worker 时 SSE 落在 A 进程、POST 落在 B 进程，B 的 `_pending` 里
+    根本没有那个 id：`resolve()` 返回 `False`，端点安静地回一个
+    `applied: false`，A 里的协程则一路等到 120 秒超时，按 `cancelled` 结束。
+    用户看到的现象是「点了允许，转了两分钟圈，然后说操作被取消」——
+    没有任何一行日志指向 worker 数，这类 bug 极难自查。
+
+    ## 为什么检查环境变量而不是查进程数
+
+    环境变量是**意图**，而且是唯一能在「还没启动」时就知道的线索。
+    数进程要等 `lab serve` 起来之后才有意义，那时已经是另一个检查
+    （端口）的领域了。这里报的是「你这么配会让审批坏掉」。
+
+    ## 非阻断
+
+    `lab serve` 现在显式钉住 `workers=1`（见 `serve.py` 的
+    `_build_uvicorn_config`），环境变量在它下面完全不生效 —— 所以设了
+    `WEB_CONCURRENCY=4` 也不会真的坏事，只是**意图和现实不一致**。
+    标 `blocking=False`：不该拦着用户启动，但值得说一句。
+    """
+    from lab.app.serve import requested_worker_count
+
+    wanted = requested_worker_count()
+    if wanted <= 1:
+        return CheckResult("并发进程数", True, detail="单 worker（审批要求）")
+
+    from lab.app.serve import WORKER_ENV_VARS
+
+    # 报出**实际设了的**那些变量名，而不是硬写第一个：用户可能设的是
+    # UVICORN_WORKERS，看到提示里说 WEB_CONCURRENCY 会以为自己设错了地方。
+    set_vars = [name for name in WORKER_ENV_VARS if os.environ.get(name, "").strip()]
+    joined = " / ".join(set_vars) if set_vars else WORKER_ENV_VARS[0]
+    return CheckResult(
+        "并发进程数",
+        False,
+        detail=f"环境变量要求 {wanted} 个 worker（{joined}）",
+        fix=(
+            "lab serve 固定单 worker，这个变量在它下面不生效；请从环境里去掉 "
+            f"{joined}。\n"
+            "为什么不能多 worker：写操作审批的待审表是进程内的，SSE 和答复会落在"
+            "不同进程，审批永远等不到答复，直到 120 秒超时被记成「已取消」。\n"
+            "如果你是直接用 `uvicorn lab.api.main:app --workers N` 跑，请去掉 "
+            "--workers（或设成 1）。"
+        ),
+        # 不阻断：lab serve 已经钉住单 worker，这个变量只影响「用户直接跑 uvicorn」。
+        blocking=False,
+    )
+
+
 def _check_port(port: int) -> CheckResult:
     from lab.app.serve import port_is_free
 
@@ -495,6 +553,7 @@ def _collect(port: int) -> Report:
         ("迁移版本", _check_migrations),
         ("LLM 上游", _check_upstream),
         ("MCP 服务器", _check_mcp_servers),
+        ("并发进程数", _check_concurrency),
         ("端口", lambda: _check_port(port)),
     ]
     for name, check in checks:

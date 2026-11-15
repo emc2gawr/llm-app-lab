@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import threading
 import uuid
 from typing import Final, Literal
@@ -40,6 +41,33 @@ MAX_PENDING: Final[int] = 64
 #: 用户能主动提交的两种结局。`cancelled` / `unavailable` 由我们产生，不接受客户端指定 ——
 #: 否则客户端可以把「服务端内心异常」伪装成用户的选择，审计就失真了。
 CLIENT_DECISIONS: Final[tuple[str, ...]] = ("allowed-once", "rejected")
+
+#: `request_id` 里把「哪个进程发的这张单」编进去用的分隔符。
+#:
+#: 为什么要把 pid 编进 id，而不是「在进程里记一份自己的 pid 再比对」：多 worker
+#: 时每个 worker 都有自己的 broker，B 进程收到的 id 在**它自己**的表里当然找不到 ——
+#: 那一刻能用来判断「这单不是我这个进程发的」的信息只剩 id 本身。把 pid 写在 id
+#: 里，B 就无需任何跨进程状态（没有共享内存、没有 Redis）也能一眼看出真相，
+#: 并把「多 worker 导致的」这句话说给用户听，而不是安静地回一个 `applied: false`。
+#:
+#: uuid4().hex 只含 `[0-9a-f]`，所以 `-` 不可能出现在前半段，切分是安全的。
+PID_SEP: Final[str] = "-"
+
+
+def pid_of(request_id: str) -> int | None:
+    """从 `request_id` 里取出发单进程的 pid；不是本模块的格式就返回 None。
+
+    对外公开是为了让 API 层能区分三种「答复失败」，它决定用户看到什么：
+
+    - id 格式不对（`deadbeef`）：用户双击、或页面重放 —— 静默 200。
+    - pid 等于自己：这单本来就是我发的，pop 空了说明已经答复过 —— 静默 200。
+    - pid 是别人的：多 worker。**必须报错**，否则用户只会看到审批转两分钟
+      然后被记成「已取消」，而日志里没有任何线索。
+    """
+    head, sep, tail = request_id.rpartition(PID_SEP)
+    if not sep or not head or not tail.isdigit():
+        return None
+    return int(tail)
 
 
 class ApprovalBrokerFull(RuntimeError):
@@ -98,8 +126,11 @@ class ApprovalBroker:
 
         超时**不在这里转成 outcome**：只有调用方知道超时之后该给模型说什么话
         （「操作未执行」和「用户拒绝了」对模型是两种不同的反馈）。
+
+        `request_id` 形如 `<32 位 uuid4 hex>-<pid>`：后半段让收到答复的那个
+        进程能判断「这单是不是我发的」（见 `_pid_of` 的注释）。
         """
-        request_id = uuid.uuid4().hex
+        request_id = f"{uuid.uuid4().hex}{PID_SEP}{os.getpid()}"
         future: asyncio.Future[ApprovalOutcome] = asyncio.get_running_loop().create_future()
         with self._lock:
             if len(self._pending) >= MAX_PENDING:
@@ -157,7 +188,9 @@ __all__ = [
     "CLIENT_DECISIONS",
     "DEFAULT_APPROVAL_TIMEOUT_S",
     "MAX_PENDING",
+    "PID_SEP",
     "ApprovalBroker",
     "ApprovalBrokerFull",
     "ApprovalOutcome",
+    "pid_of",
 ]

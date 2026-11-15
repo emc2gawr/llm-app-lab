@@ -550,6 +550,107 @@ def test_port_check_free(monkeypatch: pytest.MonkeyPatch) -> None:
     assert dr._check_port(8000).passed is True
 
 
+# ---------------------------------------------------------------- 并发进程数
+
+
+def test_concurrency_check_passes_on_single_worker(monkeypatch: pytest.MonkeyPatch) -> None:
+    """没设环境变量就是单 worker —— 这是唯一正确且默认的状态。"""
+    monkeypatch.delenv("WEB_CONCURRENCY", raising=False)
+    monkeypatch.delenv("UVICORN_WORKERS", raising=False)
+    result = dr._check_concurrency()
+    assert result.passed is True
+    assert "单 worker" in result.detail
+
+
+def test_concurrency_check_passes_when_explicitly_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    """显式设成 1 不算问题：用户可能从别处继承了这个变量，写死 1 反而明确。
+
+    `requested_worker_count()` 只在 `> 1` 时才报，所以 1 和 0 都走通过分支。
+    """
+    monkeypatch.setenv("WEB_CONCURRENCY", "1")
+    monkeypatch.delenv("UVICORN_WORKERS", raising=False)
+    assert dr._check_concurrency().passed is True
+
+
+def test_concurrency_check_treats_blank_as_unset(monkeypatch: pytest.MonkeyPatch) -> None:
+    """空字符串等于没设。`docker compose` 里 `WEB_CONCURRENCY=` 很常见。"""
+    monkeypatch.setenv("WEB_CONCURRENCY", "  ")
+    monkeypatch.delenv("UVICORN_WORKERS", raising=False)
+    assert dr._check_concurrency().passed is True
+
+
+def test_concurrency_check_treats_non_numeric_as_unset(monkeypatch: pytest.MonkeyPatch) -> None:
+    """读不成整数就当没设。
+
+    不在 doctor 里替用户报「你这个值不是数字」：那会让一项环境检查变成
+    一项输入校验，而 uvicorn 自己启动时就会崩在这上面，报得更直接。
+    """
+    monkeypatch.setenv("WEB_CONCURRENCY", "four")
+    monkeypatch.delenv("UVICORN_WORKERS", raising=False)
+    assert dr._check_concurrency().passed is True
+
+
+def test_concurrency_check_flags_multiple_workers(monkeypatch: pytest.MonkeyPatch) -> None:
+    """核心用例：必须报出「审批会永远超时」这个后果，而不只是「设了 4」。"""
+    monkeypatch.setenv("WEB_CONCURRENCY", "4")
+    monkeypatch.delenv("UVICORN_WORKERS", raising=False)
+
+    result = dr._check_concurrency()
+
+    assert result.passed is False
+    # 非阻断：lab serve 已经钉住单 worker，不该拦着用户启动。
+    assert result.blocking is False
+    assert "4" in result.detail
+    # 文案必须把后果说清楚，否则用户不知道为什么要管这一项。
+    assert "审批" in result.fix
+    assert "超时" in result.fix
+    assert "单 worker" in result.fix
+
+
+def test_concurrency_check_names_the_variable_that_is_actually_set(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """用户设的是 UVICORN_WORKERS 就别在提示里说 WEB_CONCURRENCY。
+
+    说错变量名比不说更糟：用户会去改一个自己从来没设过的变量，改完发现没变化。
+    """
+    monkeypatch.delenv("WEB_CONCURRENCY", raising=False)
+    monkeypatch.setenv("UVICORN_WORKERS", "8")
+
+    result = dr._check_concurrency()
+
+    assert result.passed is False
+    assert "UVICORN_WORKERS" in result.fix
+    assert "8" in result.detail
+
+
+def test_concurrency_check_rejects_lab_serve_multiprocess_claim(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """这条检查非阻断的前提是 `lab serve` 真的钉住了单 worker。
+
+    一旦有人把 `serve.py` 里的 `workers=1` 去掉，这项检查就从「提醒」
+    变成「必须拦住」—— 那时 blocking 该改成 True。这条测试钉住这个前提：
+    `_build_uvicorn_config` 必须显式传 workers。
+
+    **只断言 `workers`，不断言 `use_subprocess`**：后者的定义是
+    `reload or workers > 1`，reload 模式下本来就该是 True（reloader 要起
+    子进程），把它一起断言会把一条正确的配置测成失败。
+    """
+    from pathlib import Path
+
+    from lab.app import serve as sv
+
+    monkeypatch.setenv("WEB_CONCURRENCY", "4")
+    ctx = sv.ServeContext(app_data_dir=Path("/d"), web_dir=Path("/w"), host="127.0.0.1", port=8123)
+    # 不给 reload_dirs 制造副作用：_src_dir 在安装版返回 None，这里直接抹平。
+    monkeypatch.setattr(sv, "_src_dir", lambda: None)
+
+    for reload in (False, True):
+        config = sv._build_uvicorn_config(ctx, log_level="INFO", reload=reload)
+        assert config.workers == 1  # type: ignore[attr-defined]
+
+
 # ---------------------------------------------------------------- _collect / run_doctor
 
 
@@ -567,13 +668,14 @@ def test_collect_runs_all_checks_in_order(monkeypatch: pytest.MonkeyPatch, isola
         "_check_migrations",
         "_check_upstream",
         "_check_mcp_servers",
+        "_check_concurrency",
     ]
     for name in names:
         monkeypatch.setattr(dr, name, lambda _n=name: dr.CheckResult(_n, True))
     monkeypatch.setattr(dr, "_check_port", lambda p: dr.CheckResult("端口", True))
 
     report = dr._collect(8000)
-    assert len(report.results) == 11
+    assert len(report.results) == 12
 
 
 def test_collect_survives_a_probe_that_raises(
@@ -589,7 +691,7 @@ def test_collect_survives_a_probe_that_raises(
         monkeypatch.setattr(dr, name, lambda: dr.CheckResult("ok", True))
 
     report = dr._collect(8000)
-    assert len(report.results) == 11
+    assert len(report.results) == 12
     assert any("探针炸了" in r.detail for r in report.results)
 
 
@@ -1058,3 +1160,27 @@ def test_mcp_check_is_registered_in_collect(
     # 顺序：MCP 在「LLM 上游」之后、「端口」之前 —— 都是外部依赖，
     # 但 MCP 是本机的，放在端口这种纯本地检查前面。
     assert names.index("LLM 上游") < names.index("MCP 服务器") < names.index("端口")
+
+
+def test_concurrency_check_is_registered_in_collect(
+    isolated: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """光有函数不算接上：`_collect` 的列表里得有它。
+
+    位置钉在「MCP 服务器」之后、「端口」之前：并发进程数是纯本地判断，
+    能立刻知道；端口要真去 bind 一下。把本地项排在探测项前面，用户的读法
+    是「先看有没有配错，再看环境顺不顺」。
+    """
+    from lab.mcp import config as mcp_config
+
+    monkeypatch.setattr(mcp_config, "load_with_problems", lambda: ([], []))
+    monkeypatch.delenv("WEB_CONCURRENCY", raising=False)
+    monkeypatch.delenv("UVICORN_WORKERS", raising=False)
+
+    report = dr._collect(port=8000)
+    names = [item.name for item in report.results]
+
+    assert "并发进程数" in names
+    assert names.index("MCP 服务器") < names.index("并发进程数") < names.index("端口")
+    # 端口的每一项都带具体端口号，用名字区分；这条也顺带确认端口仍是最后一项。
+    assert names[-1] == "端口"

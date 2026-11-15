@@ -54,10 +54,32 @@ async def test_request_registers_a_pending_future() -> None:
 
     request_id, future = broker.request(call_id="call-1")
 
-    assert isinstance(request_id, str) and len(request_id) == 32
+    # `<32 位 uuid4 hex>-<pid>`：前半段是 uuid，后半段是发单进程的 pid。
+    hex_part, _, pid_part = request_id.partition(ap.PID_SEP)
+    assert len(hex_part) == 32
+    assert pid_part.isdigit()
     assert not future.done()
     assert broker.pending_count() == 1
     assert broker.owner_of(request_id) == "call-1"
+
+
+async def test_request_id_carries_the_issuing_pid() -> None:
+    """id 里必须带 pid：多 worker 时收到答复的那个进程靠它判断「不是我发的」。"""
+    import os
+
+    broker = ap.ApprovalBroker()
+    request_id, _ = broker.request(call_id="call-1")
+    assert ap.pid_of(request_id) == os.getpid()
+
+
+def test_pid_of_returns_none_for_foreign_ids() -> None:
+    """不是本模块造的 id（双击、重放、手打）要能识别出来，不能误判成别人的。"""
+    for value in ("deadbeef", "", "abc-def", "0123456789abcdef0123456789abcdef", "-5"):
+        assert ap.pid_of(value) is None, value
+
+
+def test_pid_of_reads_the_trailing_number() -> None:
+    assert ap.pid_of("a" * 32 + "-1234") == 1234
 
 
 async def test_each_request_gets_a_fresh_id() -> None:

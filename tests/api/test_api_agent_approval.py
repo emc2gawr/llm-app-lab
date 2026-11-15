@@ -499,6 +499,50 @@ def test_client_decision_literal_matches_the_intended_set() -> None:
     assert set(ClientApprovalDecision.__args__) == {"allowed-once", "rejected"}  # type: ignore[attr-defined]
 
 
+def test_answer_from_a_different_process_is_a_conflict() -> None:
+    """多 worker：答复落到另一个进程时必须报 409，而不是安静地 `applied: false`。
+
+    为什么这一条值得单独一个状态码：`applied: false` 的真实含义是「这单已经
+    答复过了/过期了」，用户重试也没用但是对的。而跨进程找不到单子是**部署
+    配错了**，用户重试一百次都不会成功，前端需要据此显示一句能照做的提示。
+
+    id 用 `0` 当 pid 而不是 `os.getpid()`：同 pid 的那一支是「我自己发过、
+    已答复」，必须仍是 200。
+    """
+    client, _ = _app()
+    with client:
+        response = client.post(
+            "/v1/agent/approvals/0123456789abcdef0123456789abcdef-0",
+            json={"decision": "allowed-once"},
+        )
+
+    assert response.status_code == 409
+    detail = response.json()["detail"]
+    # 提示里要有两边 pid 和「单 worker」这个可执行结论。
+    assert "0" in detail
+    assert "多 worker" in detail
+    assert "单 worker" in detail
+
+
+def test_answer_from_the_same_process_stays_a_silent_200() -> None:
+    """同一个进程、但单子已经答复过：仍然是 200 + `applied: false`。
+
+    这条是上一条的对照组 —— 把「多 worker」和「双击」分开，否则一改就把
+    重复答复也一起判成 409，用户双击两下就开始看到报错。
+    """
+    import os
+
+    client, _ = _app()
+    request_id = f"0123456789abcdef0123456789abcdef-{os.getpid()}"
+    with client:
+        for _ in range(2):
+            response = client.post(
+                f"/v1/agent/approvals/{request_id}", json={"decision": "allowed-once"}
+            )
+            assert response.status_code == 200
+            assert response.json() == {"applied": False, "approval_id": request_id}
+
+
 def test_lifespan_exposes_one_broker_and_reuses_it() -> None:
     """`app.state.approval_broker` 在 lifespan 期间稳定存在、且只有一份。
 

@@ -24,6 +24,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
+import os
 import socket
 import sys
 import webbrowser
@@ -38,12 +39,38 @@ from lab.app import output as out
 #: 端口从 `--port` 开始往上试多少个。20 个足够（用户不会有 20 个实例）。
 PORT_SCAN_LIMIT = 20
 
+#: 会改变 uvicorn worker 数的环境变量名。**必须钉成 1**，见下面
+#: `_forced_single_worker` 的长注释。
+WORKER_ENV_VARS: tuple[str, ...] = ("WEB_CONCURRENCY", "UVICORN_WORKERS")
+
 #: 等 `/healthz` 返回 200 的上限。uvicorn 本身启动是毫秒级，
 #: 慢的是 app 构造（加载 providers、挂中间件），5 秒覆盖得住。
 HEALTH_CHECK_TIMEOUT_S = 30.0
 
 #: `/healthz` 的轮询间隔。
 HEALTH_POLL_INTERVAL_S = 0.1
+
+
+def requested_worker_count() -> int:
+    """环境变量里要求的 worker 数（没设或读不成整数就是 1）。
+
+    单独抽成函数是为了让 `lab doctor` 和 `lab serve` 用**同一套判据**：
+    两边各写一份解析逻辑，迟早会有一条把 `WEB_CONCURRENCY=" 4 "`（带空格）
+    当成 1、另一条当成 4。
+    """
+    for name in WORKER_ENV_VARS:
+        raw = os.environ.get(name)
+        if raw is None or not raw.strip():
+            continue
+        try:
+            value = int(raw.strip())
+        except ValueError:
+            # 不是数字就当没设。uvicorn 自己遇到这种情况会直接崩在
+            # `int(os.environ[...])` 上，比我们更不友好，但那是它的行为。
+            continue
+        if value > 1:
+            return value
+    return 1
 
 
 @dataclass
@@ -228,6 +255,14 @@ def _build_uvicorn_config(ctx: ServeContext, *, log_level: str, reload: bool) ->
       传对象时它会警告 "You must pass the application as an import string to
       enable reload"。所以 reload 模式下走模块末尾那个默认的 `app` 实例，
       参数（cors_origins / log_json）拿不到 —— 开发时用默认值足够。
+
+    **两条路都显式传 `workers=1`**：不传的话 `uvicorn.Config.load()` 会读
+    `WEB_CONCURRENCY`（`uvicorn/config.py:358`）把它变成 N，而多 worker 会让
+    写操作审批**永远超时** —— `ApprovalBroker` 的待审表是进程内的
+    `dict[str, asyncio.Future]`，SSE 那条协程和答复那条 HTTP 连接一旦落在
+    不同进程就互相看不见，120 秒后按 `cancelled` 结束。显式传 `workers=1`
+    时 `load()` 里那句 `if workers is None` 不成立，环境变量被彻底忽略
+    （实测：`WEB_CONCURRENCY=4` + 显式 `workers=1` → `cfg.workers == 1`）。
     """
     import uvicorn
 
@@ -238,6 +273,8 @@ def _build_uvicorn_config(ctx: ServeContext, *, log_level: str, reload: bool) ->
             port=ctx.port,
             log_level=log_level.lower(),
             reload=True,
+            # 见 docstring：不钉住就会被 WEB_CONCURRENCY 改写。
+            workers=1,
             # reload_dirs 必须给，否则 uvicorn 会监听整个 cwd；
             # 从用户目录启动时那等于监听整个 home，慢到不可用。
             reload_dirs=[str(src_dir)] if (src_dir := _src_dir()) else None,
@@ -251,6 +288,8 @@ def _build_uvicorn_config(ctx: ServeContext, *, log_level: str, reload: bool) ->
         host=ctx.host,
         port=ctx.port,
         log_level=log_level.lower(),
+        # 见 docstring：不钉住就会被 WEB_CONCURRENCY 改写。
+        workers=1,
     )
 
 
@@ -277,6 +316,17 @@ async def _serve_async(ctx: ServeContext, *, log_level: str, reload: bool) -> No
     server = uvicorn.Server(_build_uvicorn_config(ctx, log_level=log_level, reload=reload))  # type: ignore[arg-type]
     out.ok(f"服务启动中：{ctx.url}")
     out.info(f"Web UI：{ctx.url}/app/", level=2)
+    # 环境变量被忽略这件事必须**说出来**：用户设了 WEB_CONCURRENCY=4 却看到
+    # 只有一个进程，会怀疑自己设错了地方；而如果他因此换去 `uvicorn --workers 4`
+    # 直接跑，审批就会静默超时 —— 那才是真正难查的那一半。
+    requested_workers = requested_worker_count()
+    if requested_workers > 1:
+        out.warn(f"检测到 {WORKER_ENV_VARS[0]}={requested_workers}，但 lab serve 固定单 worker")
+        out.info(
+            "写操作审批的待审表是进程内的，多 worker 时答复会和等待中的请求落在"
+            "不同进程，审批会等到超时才结束。这个变量在 lab serve 下不生效。",
+            level=2,
+        )
 
     serve_task = asyncio.create_task(server.serve())
     try:

@@ -47,6 +47,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import functools
+import os
 import time
 from collections.abc import AsyncIterator
 from typing import TYPE_CHECKING, Any
@@ -56,7 +57,7 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy import select
 
 from lab import workspace
-from lab.agent.approval import ApprovalBroker
+from lab.agent.approval import ApprovalBroker, pid_of
 from lab.agent.loop import (
     AgentEvent,
     AgentFinished,
@@ -665,6 +666,15 @@ def register_agent_routes(app: FastAPI) -> None:
         false`** 而不是 404：对用户来说"我点了，它生效了"就是全部事实，
         报错只会让他以为自己点错了、再点一次。
 
+        ## 但「这单不是我这个进程发的」必须报错
+
+        `request_id` 里带着发单进程的 pid（见 `lab.agent.approval.pid_of`）。
+        不等时说明**应用跑在多 worker 下**：SSE 在 A 进程、这个 POST 落到 B，
+        B 的 `_pending` 里永远不会有那个 id —— 于是 `applied: false`，
+        而 A 里的协程会一路等到 120 秒超时被记成「已取消」。用户看到的是
+        「点了允许、转了两分钟、说操作已取消」，日志里没有任何一行指向
+        worker 数。所以这里显式报 409，并把原因写进 detail。
+
         ## 为什么只接受两种 decision
 
         `cancelled` / `unavailable` 是**服务端**产生的结局（超时、断开、
@@ -680,6 +690,19 @@ def register_agent_routes(app: FastAPI) -> None:
                 detail="审批登记处没有初始化（应用没有走正常的启动流程）。",
             )
         applied = broker.resolve(approval_id, payload.decision)
+        if not applied:
+            owner_pid = pid_of(approval_id)
+            #: `None` = id 不是本模块的格式（双击/重放/手打），照旧静默 200。
+            #: 等于自己 = 这一单本来就是我发的，只是已经被答复过，也静默。
+            if owner_pid is not None and owner_pid != os.getpid():
+                raise HTTPException(
+                    status_code=409,
+                    detail=(
+                        f"这张审批单是进程 {owner_pid} 发的，当前进程是 {os.getpid()}。"
+                        "应用跑在多 worker 下，审批答复无法跨进程送达 —— 请用单 worker "
+                        "启动（lab serve 默认就是；直接跑 uvicorn 时不要带 --workers）。"
+                    ),
+                )
         return {"applied": applied, "approval_id": approval_id}
 
     @app.post(
