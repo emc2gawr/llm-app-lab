@@ -1,0 +1,10 @@
+（本文件让类型检查器把 `lab` 当成一个带类型标注的包。
+
+mypy 在 `pyproject.toml` 里开了 strict，源码里也确实全程标注，但 PEP 561 的
+规则是：**只有包里存在 `py.typed` 标记文件，装出去的包才会被下游的类型检查器
+读取类型**。没有它，别人 `pip install lab` 之后 `from lab.x import y` 在 mypy
+眼里就是 `Any` —— 我们自己严格的收益一点没传出去，而且不会有人告诉你。
+
+`uv_build` 会把 `src/lab/` 下的非 `.py` 文件一起打进 wheel（实测 `lab/data/
+pricing.json` 与 `lab/deploy/compose.yaml` 都在里面），所以这里不需要额外的
+打包配置；`tests/unit/test_paths.py` 里有一条用例断言它跟着 wheel 走。

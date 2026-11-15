@@ -1,12 +1,25 @@
 [project]
 name = "lab"
 version = "0.2.0"
-description = "多 provider 的 LLM 调用实验台：重试、成本统计、可观测（W1–W3）"
+description = "本地一键跑起来的多 provider LLM 应用：对话 / 知识库 / 检索 / 问答 / Agent 工具调用 / MCP，装成 wheel 就能用"
 readme = "README.md"
 authors = [
     { name = "emc2gawr", email = "mc2114143893@163.com" }
 ]
 requires-python = ">=3.11"
+
+# `license` 刻意不写：仓库是私有的、没有 LICENSE 文件，随便填一个 SPDX id 等于
+# 对外声明一个并不存在的授权。哪天要公开发布，先加 LICENSE 文件再回来补这一行。
+keywords = ["llm", "rag", "agent", "mcp", "fastapi", "retrieval-augmented-generation"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Typing :: Typed",
+]
+
 dependencies = [
     "alembic>=1.16",
     "fastapi>=0.162.0",
@@ -24,6 +37,14 @@ dependencies = [
     "sqlalchemy[asyncio]>=2.0",
     "uvicorn[standard]>=0.54.0",
 ]
+
+# 仓库是私有的，这些 URL 只有本机和拿到访问权的人能打开 —— 仍然写上，
+# 是因为 `pip show lab` / PyPI 的元数据区会读它们，缺了会显示成一堆空行。
+[project.urls]
+Homepage = "https://github.com/emc2gawr/llm-app-lab"
+Repository = "https://github.com/emc2gawr/llm-app-lab"
+Changelog = "https://github.com/emc2gawr/llm-app-lab/releases"
+Documentation = "https://github.com/emc2gawr/llm-app-lab/blob/main/web/DESIGN.md"
 
 [project.scripts]
 lab = "lab:main"
