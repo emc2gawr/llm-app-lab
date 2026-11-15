@@ -115,7 +115,7 @@ def upgrade() -> None:
 
     # 检索用索引：HNSW + 余弦距离（查询里的 <=> 操作符）。
     # 不用 ivfflat：ivfflat 要求先有数据、且 lists 估错就会退化成全表扫，
-    # 我们的管道是边灌边查（见 docs/decisions-w4.md §D4）。
+    # 我们的管道是边灌边查。
     op.create_index(
         "ix_chunks_embedding_hnsw",
         "chunks",

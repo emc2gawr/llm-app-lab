@@ -245,7 +245,7 @@ def answer_from_hits(
     `model` 是可选的目标模型（`provider/name` 全名）。不传就用客户端的默认部署，
     与之前一字不差；传了就由 `LLMClient` 决定，未知的具名前缀在那里抛
     `UnknownModelError` → 422。**只影响生成段**：检索段的 embedding 模型不能
-    按请求切换，理由见 `docs/progress.md` 的「W6.5 补 3」。
+    按请求切换。
     """
     resolved = settings or get_settings()
     started = time.perf_counter()

@@ -8,7 +8,6 @@
 排序用的是**余弦距离**（pgvector 的 `<=>`），必须和 D1 建索引时选的
 `vector_cosine_ops` 一致：操作符类（索引）和查询操作符不一致时，Postgres
 不会用这个 HNSW 索引，会退化成顺序扫描 —— 功能对、性能错，最难查的一种 bug。
-这点在 `docs/decisions-w4.md` D4 记过。
 
 `distance` 是余弦距离（0 = 完全同向，1 = 正交，2 = 反向），`score` 只是给
 调试页看的"越大越像"（`1 - distance`）。不做 clamp：负分本身是信息，

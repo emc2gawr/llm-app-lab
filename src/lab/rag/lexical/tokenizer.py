@@ -1,6 +1,6 @@
 """中文/英文关键词分词：CJK 用 bigram，拉丁字母/数字用词。
 
-为什么不装 zhparser、不用 jieba，理由都在 `docs/decisions-w5.md` 的 W5-D1：
+为什么不装 zhparser、不用 jieba：
 - `pgvector/pgvector:pg16` 里只有 pg_trgm / unaccent，没有 zhparser、pg_bigm、pgroonga
   （实测 `/usr/share/postgresql/16/extension/`）；自建镜像要编 SCWS + 扩展，
   体积和 CI 构建时间都要涨，而它给的还是 tsvector 的 ts_rank，不是真 BM25。

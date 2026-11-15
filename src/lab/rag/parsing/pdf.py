@@ -6,7 +6,7 @@
   D3 去页眉页脚、判双栏要的坐标全在里面；
 - 自带 `find_tables()`（M4 把表格转 Markdown 时用），不必再引入 camelot/tabula。
 代价：**AGPL-3.0**。个人项目和开源仓库用得起；真要商用要么买商业授权，
-要么换 pypdfium2（BSD）+ pdfplumber（MIT）的组合 —— 这条记在 `docs/decisions-w4.md`。
+要么换 pypdfium2（BSD）+ pdfplumber（MIT）的组合。
 
 版本钉在 `>=1.26,<2`：PyMuPDF 2.x 会把 `pymupdf-layout`（含 onnxruntime，镜像要多 ~200MB）
 和 `pymupdf4llm` 一起装进来。W4 用不上它的版式模型，1.26 的 `find_tables()` 已经够。

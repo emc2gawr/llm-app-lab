@@ -61,9 +61,6 @@ class Settings(BaseSettings):
     db_pool_size: int = Field(5, ge=1, alias="DB_POOL_SIZE")
     db_max_overflow: int = Field(5, ge=0, alias="DB_MAX_OVERFLOW")
 
-    # ------------------------------------------------------------------
-    # W4-D1：embedding（决策见 docs/decisions-w4.md §D3）
-    # ------------------------------------------------------------------
     #: `hash` 是离线确定性实现（无 key 也能跑通"入库 + 检索"），
     #: 只用于冒烟/联调；它产出的向量没有语义，不能用来评估检索质量。
     #: `local` 走 LM Studio / 任意 OpenAI 兼容服务（见 `lab.rag.embedding.local`）。
@@ -98,16 +95,10 @@ class Settings(BaseSettings):
     # 只赢 2/4，4b 关掉 reasoning 后赢 4/5（实测见 _w6_stage/data/rerank_4b_probe.txt）。
     local_rerank_model: str = Field("qwen.qwen3-reranker-4b", alias="LOCAL_RERANK_MODEL")
 
-    # ------------------------------------------------------------------
-    # W4-D1：切片与检索（决策见 docs/decisions-w4.md §D1）
-    # ------------------------------------------------------------------
     chunk_size: int = Field(400, ge=1, alias="CHUNK_SIZE")
     chunk_overlap: int = Field(60, ge=0, alias="CHUNK_OVERLAP")
     top_k: int = Field(5, ge=1, le=50, alias="TOP_K")
 
-    # ------------------------------------------------------------------
-    # W4-D2：图片 / 扫描件 OCR（决策见 docs/decisions-w4.md §D12）
-    # ------------------------------------------------------------------
     # "api" = DashScope 的 qwen-vl-ocr（OpenAI 兼容接口）；"none" = 明确关掉，
     # 遇到图片件报 ocr_not_configured，而不是静默返回空文本。
     ocr_provider: Literal["api", "none"] = Field("api", alias="OCR_PROVIDER")
