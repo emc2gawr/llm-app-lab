@@ -209,4 +209,4 @@ VITE_BASE=/app/ pnpm build
 | [`../docs/progress.md`](../docs/progress.md) | 逐日进度与「有意未做」清单 |
 | [`../docs/decisions-w4.md`](../docs/decisions-w4.md) / [`../docs/decisions-w5.md`](../docs/decisions-w5.md) | RAG 与检索侧的决策冻结，每条都有代价 |
 
-仓库外还有一份过程文档（不在 git 里）：`E:\learn\W6.5-周记.md`（Web UI 全周期回顾，含 7 模块规划与实际结果对照、后端契约速查）。
+仓库外还有一份过程文档（不在 git 里）：Web UI 全周期回顾，含 7 模块规划与实际结果对照、后端契约速查。
