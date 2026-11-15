@@ -421,8 +421,6 @@ bash scripts/compose_smoke.sh        # 输出 COMPOSE SMOKE OK
 
 ### ① 对话（SSE 打字机）
 
-![对话页](docs/screenshots/sse-demo.png)
-
 浏览器用 `fetch` + `ReadableStream` 接 `/v1/chat/completions`，逐字渲染 SSE；上方显示首块耗时 / 总耗时，底部给出本次 `request_id`。同一页还有「非流式」按钮，直接显示 `tokens` 与 `cost`。
 
 ### ② 结构化抽取
@@ -431,13 +429,9 @@ bash scripts/compose_smoke.sh        # 输出 COMPOSE SMOKE OK
 
 ### ③ 运行状态
 
-![运行状态页](docs/screenshots/demo-ops.png)
-
 四张卡直接打真实端点：`/metrics`（前端手写解析 Prometheus 文本，含均值与 `p95 ≤`）、`/admin/usage`（累计 tokens / 成本 / by_model / 最近请求明细）、`/admin/resilience`（熔断器状态 / 并发占用 / 两档超时）、日志追踪（给出 `docker compose logs app | grep <request_id>`）。指标表会过滤掉本页自己的轮询（`/admin/*`、`/metrics`、`/`），否则 4 秒一次的刷新会一直改写 `requests_total`。
 
 ### ④ M1 验收对照
-
-![M1 验收对照](docs/screenshots/demo-m1.png)
 
 把 M1 的 5 条验收点逐条写成「本页怎么演示 + 命令行怎么验证」，面试时对着这一页讲即可。
 
@@ -450,18 +444,14 @@ curl -N --noproxy '*' http://127.0.0.1:8000/v1/chat/completions \
 
 ### ⑤ 检索与问答（W4 / W5）
 
-![检索调试](docs/screenshots/demo-rag.png)
-
 左卡上传一份文档（`POST /v1/documents`，新建返回 201、内容重复返回 200 且 `created=false`），右卡输入 query 调 `GET /v1/search`：每条命中显示文件名 / 第几页 / 章节 / `kind` / `score` 与 `distance`，并把命中的词高亮。页码与章节直接来自 `chunks.page` 和 `chunks.section`——这两个字段是 DB 约束，不是提示词。
 
-截图里 `provider=api`：库里 1587 条向量是用真实 `text-embedding-v3` 重灌的（166 次请求 / 337,128 tokens / 92.2s / ≈¥0.17），所以 `distance 0.41` 是真实语义距离。换成 `hash` 替身时同一条 query 的距离在 0.90 附近、命中基本是随机的 —— 前后对照写在 [`docs/decisions-w4.md`](docs/decisions-w4.md) 的 D18。
+演示时用的是 `provider=api`：库里 1587 条向量是用真实 `text-embedding-v3` 重灌的（166 次请求 / 337,128 tokens / 92.2s / ≈¥0.17），所以 `distance 0.41` 是真实语义距离。换成 `hash` 替身时同一条 query 的距离在 0.90 附近、命中基本是随机的 —— 前后对照写在 [`docs/decisions-w4.md`](docs/decisions-w4.md) 的 D18。
 
 同一面板的第三张卡是 W5 的问答（`POST /v1/ask`）：提问 → 混合检索 → `qwen3-rerank` 精排 → 生成。
 
-![检索与问答](docs/screenshots/demo-ask.png)
-
 模型只能在正文里写 `[n]`，引用卡片由后端按编号生成（文件名 / 第几页 / 章节 / 余弦距离 / `chunk_id`）。
-截图这一问：`mode=hybrid`、`tokens 1774`、端到端 `1952ms`、精排 `279.53ms / 6893 tokens`，
+拿一次真实提问举例：`mode=hybrid`、`tokens 1774`、端到端 `1952ms`、精排 `279.53ms / 6893 tokens`，
 两条引用落在 DPR 论文的第 2、3 页。点「查看同页上下文」会拿该片段原文再检索一次、落在上面检索卡的命中里——
 没有 PDF 预览，所以"定位"是定位到同一页的相邻切片，而不是假装能打开原文。
 面板还会显示「无效引用」（模型写了不存在的编号）与「有片段未被引用」，这两个信号都不藏起来。
