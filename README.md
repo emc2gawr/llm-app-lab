@@ -1,8 +1,8 @@
 # llm-app-lab
 
-一个仓库走完 W1–W6.5：`llm-cli`（命令行）→ FastAPI 服务（HTTP）→ `llm-gateway`（统一网关：重试 / 熔断 / 并发闸门 / 成本账本 / Prometheus 指标 / SSE 加固）→ RAG 数据侧（解析 → 清洗 → 切片 → 向量化 → 入库 → 检索）→ 混合检索与引用式问答 → 评测 → **React Web 控制台**。
+一个仓库走完 W1–W8：`llm-cli`（命令行）→ FastAPI 服务（HTTP）→ `llm-gateway`（统一网关：重试 / 熔断 / 并发闸门 / 成本账本 / Prometheus 指标 / SSE 加固）→ RAG 数据侧（解析 → 清洗 → 切片 → 向量化 → 入库 → 检索）→ 混合检索与引用式问答 → 评测 → **React Web 控制台** → **Agent（工具调用 / 工作目录内读写文件 / MCP 服务器 / 写操作审批）** → **装成应用（wheel + 三命令 + Release 分发包）**。
 
-**状态（W8 阶段 A：变成能装的应用）**：**1281 个测试全绿 · 覆盖率 95% · CI 四个 job 绿**（`.github/workflows/ci.yml`：check / docker / alembic+pgvector roundtrip / **wheel 打包 + 装完 `/app/` 能开**） · **`pip install` 一个 wheel 就能用**：前端产物与 `compose.yaml`、`alembic/` 全部随包分发，`lab init` → `lab serve` 两条命令起完整应用 · **`lab doctor` 十条检查**逐条报告根因与修复动作 · **路径锚点收敛**到 `src/lab/paths.py` 一处：检出跑用仓库目录，装好的包用平台数据目录 · `docker compose up -d --build` 一键起 app + postgres(pgvector) + redis · 镜像 485.1 MiB（前端构建在 builder stage，运行时只拷贝 `dist`） · 21 份真实文档（PDF 11 / Word 5 / PPT 5，633 页）→ 1587 个切片、0 空向量 · 检索：`vector / bm25 / hybrid` 三模式 + RRF(k=60) + `qwen3-rerank` 精排 · 问答：`POST /v1/ask` 强制引用 + 低置信拒答 + 多轮指代改写 · **前端两套 UI 并存**：`/` 是旧单页调试台（五 tab），`/app/` 是 React 控制台（对话 / 检索 / 问答 / 运行状态） · 可选鉴权：`API_TOKEN` 留空即不校验 · **可插拔模型提供商**：运行期登记第三方 OpenAI 兼容网关，`provider id` 即模型前缀，密钥只写不读 · **对话落库**：两张表 + 五个接口，刷新不丢、可回看历史话题 · **检索与问答显示真实模型名**：`GET /v1/index-info` 回显真正被调用的 embedding / rerank 模型
+**状态（W8：Agent 工具调用 + MCP + 变成能装的应用）**：**1925 个测试全绿 · 覆盖率 96% · CI 四个 job 绿**（`.github/workflows/ci.yml`：check / docker / alembic+pgvector roundtrip / **wheel 打包 + 装完 `/app/` 能开**） · **`pip install` 一个 wheel 就能用**：前端产物与 `compose.yaml`、`alembic/` 全部随包分发，`lab init` → `lab serve` 两条命令起完整应用 · **`lab doctor` 十二条检查**逐条报告根因与修复动作 · **路径锚点收敛**到 `src/lab/paths.py` 一处：检出跑用仓库目录，装好的包用平台数据目录 · `docker compose up -d --build` 一键起 app + postgres(pgvector) + redis · 镜像 485.1 MiB（前端构建在 builder stage，运行时只拷贝 `dist`） · 21 份真实文档（PDF 11 / Word 5 / PPT 5，633 页）→ 1587 个切片、0 空向量 · 检索：`vector / bm25 / hybrid` 三模式 + RRF(k=60) + `qwen3-rerank` 精排 · 问答：`POST /v1/ask` 强制引用 + 低置信拒答 + 多轮指代改写 · **前端两套 UI 并存**：`/` 是旧单页调试台（五 tab），`/app/` 是 React 控制台（对话 / 检索 / 问答 / 运行状态） · 可选鉴权：`API_TOKEN` 留空即不校验 · **可插拔模型提供商**：运行期登记第三方 OpenAI 兼容网关，`provider id` 即模型前缀，密钥只写不读 · **对话落库**：两张表 + 五个接口，刷新不丢、可回看历史话题 · **检索与问答显示真实模型名**：`GET /v1/index-info` 回显真正被调用的 embedding / rerank 模型 · **Agent 能动手了**（W7）：`/v1/agent/chat` 走「决策轮非流式 + 总结轮流式」的循环，5 个内置工具 + 工作目录内的 6 个文件工具；**写操作一律先问人**，审批卡挂在输入框上方，120 秒没人理就按「已取消」处理 · **MCP 服务器**（W8）：stdio 与 Streamable HTTP 两种传输，工具自动以 `mcp__{服务器}__{工具}` 进 Agent 的工具列表，配错会在 `lab doctor` 里连一遍真报 · **分发包**：`scripts/build_release.sh` 产出一个 zip，解压后 `start.sh` / `start.ps1` 一条命令装好并起服务
 
 ## 快速开始
 
@@ -15,7 +15,7 @@ pip install lab-0.2.0-py3-none-any.whl   # 或 uv pip install
 
 lab init      # 建数据目录、写 .env 模板、升级数据库迁移
               # 然后按提示编辑 .env，填入 LLM_API_KEY
-lab doctor    # 十条检查，告诉你哪一步没配好、怎么修
+lab doctor    # 十二条检查，告诉你哪一步没配好、怎么修
 lab serve     # 起服务并自动打开浏览器
 ```
 
@@ -65,9 +65,15 @@ uv run lab init && uv run lab serve
 ```bash
 bash scripts/build_wheel.sh          # 构建前端 → 拷产物进包 → uv build → 校验
 bash scripts/build_wheel.sh --skip-web   # 前端已经构建过，省 30 秒
+
+bash scripts/build_release.sh        # 上一行 + 打出一个能发给别人直接跑的 zip
 ```
 
 五步：① `VITE_BASE=/app/ vite build` ② 前端产物拷进 `src/lab/web_dist/` ③ `compose.yaml` + `alembic/` 拷进 `src/lab/deploy/` ④ `uv build` ⑤ **用 `zipfile` / `tarfile` 打开产物，逐个比对文件集合**。第 ⑤ 步不是走过场：漏一个文件装出来就是 404 或白屏，而这在源码树里永远看不出来（源码树有全部文件）。
+
+`build_release.sh` 在 wheel 之上多包一层：`dist/llm-app-lab-<版本>.zip` 里是一个 `llm-app-lab-<版本>/` 目录，装着 wheel、`start.sh`、`start.ps1` 和 README。拿到 zip 的人解压后 `bash start.sh`（Windows 是 `.\start.ps1`）就装好并起服务 —— 建 venv、装依赖、`lab init`、`lab serve` 全在里面。两个容易漏掉的细节：**zip 条目必须只有一层顶层目录**（不套一层，解压到下载文件夹就是一堆散文件），**`start.sh` 必须带可执行位**（zip 能存 Unix 权限，但 Python 的 `zipfile` 默认不写；漏了就 `./start.sh` Permission denied 而 `bash start.sh` 又能跑，只有一半人会撞上）。
+
+打包脚本会往 `src/lab/web_dist/`、`src/lab/deploy/` 拷中间产物（都被 gitignore）。`build_release.sh` 默认跑完就清掉，`--keep` 保留；`build_wheel.sh` 不清，手工跑完要自己 `rm -rf` 这两个目录，否则 `git status` 会多出东西。
 
 ## 结构
 
@@ -78,11 +84,31 @@ src/lab/
 ├── app/                   # W8：把服务变成可安装的应用
 │   ├── serve.py           # lab serve：拉数据库 → 跑迁移 → 找端口 → 起 uvicorn → 干净退出
 │   ├── init.py            # lab init：建数据目录 + 写 .env 模板 + 升级迁移
-│   ├── doctor.py          # lab doctor：十条检查，只报根因 + 给修复动作
+│   ├── doctor.py          # lab doctor：十二条检查，只报根因 + 给修复动作
 │   ├── docker.py          # Compose 的子进程封装（daemon 探测 / 容器状态 / 健康等待）
 │   ├── migrations.py      # alembic 的读版本与升级（不构造完整 Settings）
 │   └── output.py          # 终端输出（单色、不打 ANSI、错误走 stderr）
 ├── cli.py                 # llm-cli 命令行入口
+├── workspace.py           # W8：工作目录（运行时设置，存 data/settings.json，不存 .env）
+├── native_dialog.py       # W8：弹系统原生「选文件夹」对话框（浏览器拿不到绝对路径）
+├── agent/                 # W7：工具调用循环
+│   ├── tools.py           # 工具注册表 + 5 个内置工具 + 6 个文件工具的注册门槛
+│   ├── file_tools.py      # 只能在指定目录里干活的文件工具（六道防线，见下文）
+│   ├── loop.py            # Agent 循环：决策轮非流式 / 总结轮流式 + 三道护栏
+│   └── approval.py        # 写操作审批：进程内的待审表 + 超时 + pid 归属
+├── mcp/                   # W8：MCP 服务器
+│   ├── config.py          # data/mcp-servers.json 的读写与校验（宁严不宽）
+│   ├── client.py          # stdio / Streamable HTTP 两种传输
+│   └── manager.py         # 一台服务器一条连接，工具名去重后并进工具列表
+├── chat/
+│   └── store.py           # W6.5 补 3：对话落库（全量覆盖保存 / 列表不读正文 / 删靠 CASCADE）
+├── eval/                  # W6：评测
+│   ├── dataset.py         # 120 条评测集的读取与口径
+│   ├── coverage.py        # 检索侧：Recall@k / MRR
+│   ├── generation.py      # 生成侧：Faithfulness / Abstain accuracy
+│   ├── metrics.py         # 指标口径与聚合
+│   ├── judge.py           # 自己写的 LLM-judge（双评 + 资料顺序随机化）
+│   └── runner.py          # 三份报告的编排
 ├── core/
 │   ├── config.py          # pydantic-settings 统一配置
 │   ├── errors.py          # AppError 异常体系（config/provider/timeout/rate-limit/5xx/connection）
@@ -96,7 +122,7 @@ src/lab/
 │   └── client.py          # LLMClient：provider + retry + fallback + 成本
 ├── db/
 │   ├── base.py            # DeclarativeBase + 约束命名约定（迁移里可用可预测的名字）
-│   ├── models.py          # documents / chunks / conversations / usage_events
+│   ├── models.py          # documents / chunks / conversations / chat_conversations / chat_messages / chunk_terms / usage_events
 │   └── session.py         # async engine + sessionmaker（expire_on_commit=False）
 ├── rag/                   # W4 数据侧：解析 → 清洗 → 切片 → 向量化 → 入库 → 检索
 │   ├── types.py           # ParsedDocument / ParsedPage / TextBlock 统一中间结构
@@ -131,6 +157,12 @@ src/lab/
     ├── rag_deps.py        # SessionDep / EmbedderDep / IndexerDep / SearcherDep（测试可替换）
     ├── ask_routes.py       # POST /v1/ask：检索 → 精排 → 生成 + 引用 + 拒答（W5-D4/D5）
     ├── ask_schemas.py      # AskRequest / AskResponse / AskCitationOut
+    ├── agent_routes.py    # W7：POST /v1/agent/chat（SSE 工具轨迹帧）+ 审批答复端点
+    ├── chat_routes.py     # W6.5 补 3：对话落库的五接口
+    ├── chat_schemas.py    # 对话与消息的请求响应模型
+    ├── mcp_routes.py      # W8：MCP 服务器的增删改查 + 试连探测
+    ├── settings_routes.py # W8：工作目录的读写 + 弹原生选择框
+    ├── sse.py             # SSE 帧的编码与心跳
     ├── schemas.py         # ChatCompletion / Extract 的 Pydantic 请求响应模型
     ├── deps.py            # get_client Depends 注入（测试可替换）
     ├── provider_routes.py # /v1/models + /admin/providers CRUD + models:discover（W6.5 补）
@@ -138,12 +170,16 @@ src/lab/
     ├── middleware.py      # RequestIdMiddleware + AccessLogMiddleware + MetricsMiddleware
     └── page.py            # 单页调试台：对话 SSE / 抽取 / 运行状态 / M1 验收 / 检索调试（W4）
 
-web/                       # W6.5：React 控制台（构建产物挂到 /app/）
+web/                       # React 控制台（构建产物挂到 /app/），149 个源文件 / 25673 行
+├── DESIGN.md              # W8：视觉约定（容器 / 宽度 / 字号 / 组件映射 / 验收门槛）
 ├── src/
 │   ├── lib/api.ts         # 全部端点 + 手写 SSE 解析 + 错误归一
+│   ├── lib/app-state.ts   # 页面与设置抽屉的单一状态源（页签联合类型在这里）
 │   ├── lib/tabs.ts        # 四个页面的定义（单一事实来源）
-│   ├── components/        # 侧栏（品牌 / 页面导航 / 话题列表 / 提供商入口）/ 顶栏 / 面板 / 三态 + ui/（shadcn 32 个）
-│   └── features/          # chat / rag / ops / settings 四个 feature 目录
+│   ├── components/        # 侧栏 / 顶栏 / 底部 tab 条（窄屏）/ 左下用户菜单 / 三态 + ui/（33 个基件）
+│   │   ├── assistant-ui/  # vendor：assistant-ui 的元素词汇，只当参考，实际只 import 两个文件
+│   │   └── ui/            # shadcn 基件 33 个（改动面写在 DESIGN.md）
+│   └── features/          # chat / knowledge / ops / rag / settings 五个 feature 目录
 └── README.md              # 前端说明（构建、选型、目录、局限）
 ```
 
@@ -590,6 +626,183 @@ curl -s -X POST http://127.0.0.1:8000/v1/ask \
 检索页只给**只读**信息条，不给 embedding 模型下拉 —— `chunks.embedding` 是 `vector(1024)`，存的是某一个模型的向量，请求时换模型会让 query 与库内向量不在同一空间，余弦距离照样给数、照样 200，但排序是噪声。「看起来正常的错答案」比报错恶劣。问答页则可以选**生成**用的模型（`POST /v1/ask` 的 `model` 字段），那一层换成不同 LLM 是安全的。
 
 
+## MCP 服务器（W8）
+
+把 [MCP（Model Context Protocol）](https://modelcontextprotocol.io/) 服务器接进 Agent：一台服务器一条连接，它暴露的每个工具都会自动进 Agent 的工具列表，模型能直接调用，不需要改代码。
+
+两种传输都支持：**stdio**（本机子进程，通常 `npx` 一个服务器包）和 **Streamable HTTP**（远端服务；注意不是老的 SSE 传输）。
+
+配置文件是 `data/mcp-servers.json`（不在 `.env` 里，理由同工作目录：这是运行时设置，改完下一个请求就生效，不需要重启）：
+
+```json
+{
+  "version": 1,
+  "servers": [
+    {
+      "id": "filesystem",
+      "label": "本机文件",
+      "transport": "stdio",
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-filesystem", "/tmp/sandbox"],
+      "env": {},
+      "enabled": true,
+      "kind": "read",
+      "timeout_s": 60
+    }
+  ]
+}
+```
+
+界面入口在**设置抽屉 → MCP 服务器**，也可以直接打接口（都在 `/admin` 下，`:id` 是服务器 id）：
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| `GET` | `/admin/mcp-servers` | 列表 + 配置层的问题清单 + 允许的 transport/kind + 配置路径 |
+| `POST` | `/admin/mcp-servers` | 新增（201） |
+| `PATCH` | `/admin/mcp-servers/{id}` | 改；`env` 不传 = 不改，传 `{}` = 清空 |
+| `DELETE` | `/admin/mcp-servers/{id}` | 删 |
+| `POST` | `/admin/mcp-servers/{id}/probe` | 真连一次，把发现到的工具名报回来 |
+
+几个刻意的设计：
+
+- **工具名是 `mcp__{服务器id}__{工具名}`**。`TOOL_NAME_PREFIX = "mcp__"`，而 **服务器 id 故意不允许下划线**（`^[a-z][a-z0-9-]{0,31}$`）—— 这样「第一个 `__` 就是 id 的结尾」永远成立。否则 `(id="a__b", tool="c")` 和 `(id="a", tool="b__c")` 会拼出同一个名字。
+- **校验宁严不宽**：`transport=stdio` 却给了 `url`、`transport=http` 却给了 `command`、env 键名不合法、字段名拼错（`timeout_seconds` / `arg` / `environment`）—— **一律拒绝**，不做「猜你想写什么」。理由：MCP 配错的表现是「工具列表里少了几个工具」，看起来一切正常，自己去找会找到崩溃。
+- **密钥只写不读**：`env` 里的值和 `url` 里的凭据在列表接口里全部打码（只给键名、末四位和一个「有没有配」的布尔）。界面要「测试连接」时用**已保存的配置**，而不是让前端把明文回传 —— 那等于多开一条把密钥吐出来的路。所以界面上的流程是「先保存，再测试」；保存不会因为连不上而失败。
+- **保存成功 ≠ 连接成功**：每次增删改都会尝试重连（`follow_disk=True`，管理器会重新读盘上的配置），重连失败只在响应的 `reload_error` 里说，不影响保存本身。
+- **`kind` 是权限声明**：`read` / `write` / `dangerous`。目前它只用于展示与筛选，不会自动给写操作加审批 —— MCP 工具的参数结构由对端定义，本仓不知道哪个参数是路径，硬套审批只会误伤。
+- **工具名去重**：两台服务器 id 不同不会撞；会撞的是**名字截断到 64 字符之后**。撞了给后者加 `_2` 序号，**绝不静默丢掉** —— 丢掉的话模型会以为那个工具不存在。
+- **`lab doctor` 会逐台真连一遍**（`build_manager` → `start()` → `diagnostics()` → `stop()`）。全部连不上才阻断启动；只坏一两台只报不拦。没配就是 `✓ 没有配置（不影响使用）`，不假装自己检查了什么。
+
+外部依赖：**stdio 传输需要本机有 `npx` / `node`**。这也是 `lab doctor` 会连一遍的原因 —— 缺 node 时报错出现在 doctor 里，而不是等到模型在对话中调工具才炸。
+
+已知局限：**工具列表只在连接建立时发现一次**，不支持服务端 `tools/list_changed` 通知。改了服务器的工具需要删掉重加或重启服务。
+
+## 工作目录与文件工具（W8）
+
+给模型一套**只能在指定目录里干活**的文件工具。目录由用户在设置里选，存在 `data/settings.json`：
+
+```bash
+GET    /admin/settings                       # 读当前工作目录与状态
+PUT    /admin/settings/working-directory     # 直接写一个绝对路径
+POST   /admin/settings/working-directory/pick # 弹系统原生「选文件夹」对话框
+DELETE /admin/settings/working-directory     # 清空
+POST   /admin/settings/workspaces            # 在默认位置建一个空目录并设为工作目录
+```
+
+为什么由后端弹原生对话框：**浏览器拿不到文件夹的绝对路径**。`<input webkitdirectory>` 只给相对路径，File System Access API 给的是不透明句柄 —— 后端要的是一个能传给 `open()` 的字符串。四条平台实现故意不统一（Windows `FolderBrowserDialog`、macOS `osascript choose folder`、Linux `zenity` 优先再 `kdialog`、兜底 tkinter），Windows 那条必须加 `-STA`，否则 .NET 直接报 `Current thread must be set to single thread apartment (STA) mode`。
+
+### 六个工具
+
+| 工具 | 类型 | 干什么 |
+|---|---|---|
+| `list_directory` | read | 列目录（`depth` 最多 5 层） |
+| `read_file` | read | 读文件（正文带 sha256 前 12 位，写回时要回传这个哈希） |
+| `search_files` | read | 按文件名与内容搜（默认 100 条，最多 500） |
+| `write_file` | **write** | 新建或覆盖（覆盖必须带 `expected_hash`） |
+| `edit_file` | **write** | 把 `old_string` 换成 `new_string`（必须唯一匹配） |
+| `delete_file` | **write** | **只删单个文件，不删目录** |
+
+三个写工具在注册表里都是 `kind="write"` + `needs_approval=True`，也就是**每次调用都要人点一次头**（见下一节）。
+
+`file_root is None`（没配工作目录）时**根本不注册这三个工具**。这不是偷懒：注册了它们，模型会看到工具、兴冲冲去调、拿到「请先设置工作目录」，然后转头向用户解释一个它根本解决不了的问题。少给模型几个工具，比给它一堆必然会失败的工具好。
+
+目录被删掉（`state="missing"`）时反过来**仍然注册**，每次调用返回「目录不存在，请到设置页重新选择」—— 工具凭空消失比报错更难排查。
+
+### 六道防线
+
+威胁模型要说清楚：**这里不做 OS 级沙箱**（没有 bwrap / Landlock / Seatbelt / 容器）。对手不是恶意程序 —— 用户在自己机器上跑自己的东西，真要逃逸不需要绕过我们 —— 而是**模型给出的路径**：`../../etc/passwd`、指向目录外的符号链接、把 `/dev/zero` 当普通文件读。
+
+| 防线 | 做法 | 为什么必须这样 |
+|---|---|---|
+| 路径包含 | 先 `resolve()` 再 `is_relative_to(root)` | 字符串前缀匹配会被 `../` 绕过；而且 `/tmp/work` 和 `/tmp/work2` 前缀相同 |
+| 符号链接 | 先 `is_symlink()` 看原始路径，再看 `resolve()` 的结果 | 链接可以指向任何地方，只看字面路径等于没查 |
+| 文件类型 | `stat.S_ISREG()` | 读 `/dev/zero` 会一直读到 1MB 上限，表现成「服务卡住了」 |
+| 单文件上限 | 1 MB **拒绝**，不截断 | 截断会让模型以为文件就到这儿了，然后基于半份内容回答 |
+| 行数上限 | 2000 行，并明确写「还有 N 行未显示」 | 静默截断 = 模型基于半份内容推理 |
+| 编码 | 强制 UTF-8 + `errors="replace"` + **显式标注替换过** | 静默替换会让模型以为读到的是原文 |
+
+判断顺序**必须先解析后判断包含**，不能反过来做字符串前缀匹配：`/root/../../etc/passwd` 的字面前缀是 `/root/`，解析之后在 `/etc` 下。
+
+### 写操作上的几个取舍
+
+- **覆盖必须带 `expected_hash`**。`read_file` 会把 sha256 前 12 位写进正文（不是单独字段，因为模型只看得到 `content`）；`write_file(mode="overwrite")` 要求回传它。听起来像仪式，但它拦的是真实场景：模型读了文件 → 用户自己顺手改了一行 → 模型写回，用户的改动被静默覆盖且事后无人知道。带上哈希之后就变成「工具报错 → 模型重新读 → 模型看到用户的新改动」。
+- **`edit_file` 要求 `old_string` 唯一匹配**（除非 `replace_all=True`）。多处命中就拒绝执行、让模型带更多上下文重来。「随便改第一处」在代码里是灾难 —— 改错一行，不留痕迹。唯一匹配顺带也是一层版本校验：内容被改过之后往往就匹配不上了。
+- **`delete_file` 不删目录**。`shutil.rmtree` 的误删范围太大：模型把 `path` 写成工作目录根，就是整棵树没了，git 之外无从恢复。要删目录请用户自己动手。
+- **不自动 `mkdir -p` 父目录**：写一个不存在的路径多半意味着路径算错了，替它创建只会把错误埋起来。
+- **没有 `grep_files`** 是刻意的：`read_file` + `search_files` 已经能组合出来，而真正的 grep 要处理正则编译失败、超时、二进制文件、上下文行、大小写、编码 —— 每一项都是一个「看起来能用、关键时刻给错答案」的坑。
+- `read_file` / `edit_file` 先把 CRLF 归成 LF 再处理，写回时不改换行风格。
+
+## 写操作审批（W7 / W8）
+
+带 `needs_approval=True` 的工具（目前是三个文件写工具）在真正执行**之前**，服务端会挂起这次调用、通过 SSE 发一帧审批请求，等浏览器点「允许一次」或「拒绝」。
+
+```
+POST /v1/agent/chat   →  SSE: step_started → tool_call(write_file)
+                      →  SSE: approval_request {approval_id, tool_call_id, tool_name, preview}
+   用户点「允许一次」 →
+POST /v1/agent/approvals/{approval_id}   {"decision": "allowed-once"}
+                      →  SSE: tool_result → ... → agent_finished
+```
+
+几个关键点：
+
+- **`ApprovalOutcome` 是闭集，且默认拒绝**：`Literal["allowed-once", "rejected", "cancelled", "unavailable"]`。只有 `allowed-once` 放行，其余一律当拒绝处理。客户端只能提交 `allowed-once` / `rejected` 两值 —— `cancelled` / `unavailable` 是服务端自己产生的状态，不接受外部指定。
+- **超时 120 秒**（`DEFAULT_APPROVAL_TIMEOUT_S`）。到点没人理，按 `cancelled` 处理，记成「已取消」而不是「允许」—— 这个方向不能反。
+- **流结束会取消所有还没答复的审批**（`approvals.cancel_all()`），所以关掉页面不会留下永远挂着的等待。
+- **同时最多 64 张待审单**（`MAX_PENDING`）。超了抛 `ApprovalBrokerFull`，而不是排队 —— 一次对话同时挂 64 个写操作，先想想是不是循环跑飞了。
+- **审批帧里不带参数副本**：只有 `tool_call_id`，前端按这个 id 从已经收到的 `tool_call` 帧里把参数找回来。一份数据只有一个来源。
+- 前端审批卡（`web/src/features/chat/approval-card.tsx`）挂在**输入框上方**，不在消息流里 —— 消息可能已经滚出视野，而「现在有个东西在等你的决定」必须一直在看得到的地方。
+
+### 为什么必须单 worker（这条限制是硬的）
+
+待审表就是进程内的一个 `dict[str, asyncio.Future]`：
+
+```python
+self._pending: dict[str, asyncio.Future[ApprovalOutcome]] = {}
+```
+
+SSE 流和「点允许」那个 POST 之所以能对上，是因为它们是**同一个事件循环里的两个协程**，`Future.set_result()` 直接跨请求送达。多 worker 时两者可能落在不同进程，`Future` 根本不在一个地址空间 —— 审批**永远等不到答复，直到 120 秒超时被记成「已取消」**。用户的观感是「我明明点了允许，它说取消了」，而且只在别人机器上偶发。
+
+所以现在有三道防线：
+
+1. **`lab serve` 钉死单 worker**：`_build_uvicorn_config()` 的两条分支都显式传 `workers=1`。不传的话 uvicorn 的 `Config.load()` 会去读环境变量 `WEB_CONCURRENCY` —— 那就成了「看起来会生效、实际不生效」的陷阱。
+2. **`lab doctor` 多一条「并发进程数」检查**：`WEB_CONCURRENCY` / `UVICORN_WORKERS` 大于 1 就报出来，并把「为什么不能多 worker」直接印在 fix 里。这条是**非阻断**的（`lab serve` 已经钉住了，不该因此拦启动）。
+3. **审批 id 里带发电机器的 pid**：`approval_id` 形如 `<32 位 hex>-<pid>`。答复时如果发现这张单是**别的进程**发的，直接回 **409** 并说清「应用跑在多 worker 下，审批答复无法跨进程送达」，而不是静默返回 `applied: false`。静默返回是这条链路最初的样子，也是最糟的样子：前端只能干等超时。
+
+反过来说：**如果你直接用 `uvicorn lab.api.main:app --workers 4` 启动**，第 1、2 道防线都管不到你，只有第 3 道会在你点允许时给你一个明确的 409。这是刻意的 —— 一旦发现自己在多 worker 下，唯一正确的动作是改回单 worker，而不是让审批「勉强能用」。
+
+## Roadmap
+
+### 已经做完的（不用再做）
+
+- W1–W6：CLI → HTTP → 网关（重试/熔断/降级/成本）→ RAG 数据侧 → 混合检索与引用式问答 → 评测。
+- W6.5：React 控制台、可选鉴权、自定义模型提供商、对话落库。
+- W7：Agent 工具调用（决策轮非流式 + 总结轮流式）、7 个内置工具（`calculate` / `query_ticket_db` / `get_device_status` / `create_ticket` / `get_gateway_stats`，以及按需注册的 `search_knowledge` / `get_chunk_context`）、三道循环护栏、SSE 工具轨迹帧。
+- W8：工作目录与六个文件工具、写操作审批、MCP 服务器（两种传输 + 五个接口 + doctor 检查）、`paths.py` 路径锚点、`lab serve` / `init` / `doctor` 三命令、前端产物与部署资产随 wheel 分发、CI 的 wheel job、单 worker 三道防线、Release 分发包。
+
+### 有意不做（知道代价，选择接受）
+
+| 不做 | 代价 | 为什么接受 |
+|---|---|---|
+| **工具结果 spill**（大结果落盘） | 超长工具结果被截断到 1200 字，模型可能看不到完整内容 | 落盘要处理生命周期、GC、路径与并发；截断 + 明确的省略标记在本地单用户场景够用 |
+| **上下文压缩** | 长对话会顶到 `DEFAULT_TOKEN_BUDGET = 40_000` 然后停 | 压缩会静默改变模型看到的历史，出问题时无法复现。宁可停在预算上，让用户主动开新话题 |
+| **OS 级沙箱**（bwrap / Landlock / Seatbelt） | 文件工具靠路径判断，挡不住「工作目录里有指向外部的链接」这类精心构造的路径 | 威胁模型是「模型手滑」不是「恶意程序」；跨三平台做真沙箱的成本远超收益 |
+| **`edit_file` 模糊匹配** | 缩进差一个空格就 0 命中，只能重新读文件再来 | 模糊匹配会改到不该改的地方；错误信息里给当前内容哈希，重读一次就好 |
+| **`grep_files`** | 模型没法一次拿到带上下文的正则匹配 | `read_file` + `search_files` 能组合出来，而 grep 的边界情况（二进制、超时、编码）是错误答案的温床 |
+| **MCP `tools/list_changed`** | 改了服务器暴露的工具要重连才生效 | 需要服务端长连接通知与工具列表热替换，收益小于复杂度 |
+| **审批超时可配** | 120 秒固定 | 可配意味着要解释、要前端同步、要测更多分支；本地场景 120 秒够 |
+| **多 worker** | 单进程上限就是一次只能压满一个核 | 本地单用户应用不需要多 worker；真要并发靠 asyncio 就够，多 worker 换来的只有上面那堆坑 |
+| **并行工具执行** | 同一轮里多个工具调用是串行的 | 串行才能保证写操作按模型想的顺序落地，且审批一次只问一件事 |
+| **前端单元测试** | `web/` 只有 `tsc -b` + `oxlint` + `vite build` 三道静态检查 | 前端逻辑集中在少数几个文件，E2E 才是真正值钱的那层，而 E2E 的成本当前不划算 |
+
+### 接下来可能会做
+
+- **多模态**：图片输入进对话（`DashScope OCR` 那条路已经在 `rag/parsing/image.py` 里跑通了，缺的是对话侧的图像消息）。
+- **深度研究**：多轮检索 + 中间笔记，把「找资料」和「写答案」拆成两个阶段。
+- **工具结果 spill**：一旦真的开始处理大文件输出，上一条的取舍就会翻案。
+- **会话日志回放**：把一次 Agent 会话的 SSE 帧全量落盘，用于复盘「模型当时到底看到了什么」。现在只能靠 `docs/progress.md` 里的手记。
+- **MCP 工具级审批**：让 `kind="write"` 的 MCP 工具也走审批。前提是先有一套「从任意 JSON Schema 里认出路径参数」的约定，目前不做。
+
 ## 评测（W6）
 
 120 条人工标注的评测集（事实 40 / 多跳 30 / 表格 25 / 无答案 25），三层分开测：检索、生成、配置实验。
@@ -620,7 +833,7 @@ uv run python scripts/run_d4.py           # chunk_size × rerank × mode 12 组 
 ## 测试与质量门禁
 
 ```bash
-uv run pytest                    # 1281 个测试（unit 1041 / api 220 / integration 20）
+uv run pytest                    # 1925 个测试（unit 1593 / api 314 / integration 20）
 uv run pytest --cov -q           # 带覆盖率；低于 60% 直接失败
 bash scripts/check.sh            # ruff check + ruff format --check + mypy + pytest --cov（= CI 的 check job）
 bash scripts/build_wheel.sh      # 打包 + 校验产物里的文件集合与源码树一致
@@ -628,10 +841,10 @@ uv run python scripts/verify_packaged_assets.py --expect-installed   # 装在 ve
 bash scripts/smoke_w3.sh         # 真实调用 DeepSeek 的全链路冒烟（不打桩）
 ```
 
-- 覆盖率当前 **95%**（`src/lab` 6737 语句 / 331 未覆盖），门禁 `fail_under=60`。60 是防倒退的棘轮，不是质量刻度：定 90% 会逼出大量只调一行 getter 的假测试。
-- **W8 新增的 `src/lab/app/*` + `paths.py` + `lab/__init__.py`（862 行）是 100% 覆盖**：这三个模块的全部价值在于「出问题时会说人话」，覆盖不到的分支就是用户会撞上的那句没写。
+- 覆盖率当前 **96%**（`src/lab` 8445 语句 / 323 未覆盖），门禁 `fail_under=60`。60 是防倒退的棘轮，不是质量刻度：定 90% 会逼出大量只调一行 getter 的假测试。
+- **W8 新增的 `src/lab/app/*` + `paths.py` + `lab/__init__.py` 基本是 100% 覆盖**（929 条语句 / 2 条未覆盖，都在 `serve.py:324-325` 的退出兜底分支）：这几个模块的全部价值在于「出问题时会说人话」，覆盖不到的分支就是用户会撞上的那句没写。
 - 测试按层分目录：`tests/unit`（不碰 HTTP）、`tests/api`（TestClient）、`tests/integration`（真实 httpx 传输层 + respx）。
-- 单层调试用 `uv run pytest tests/unit --no-cov`，否则 1041 个测试会按整仓门槛判定而误红。
+- 单层调试用 `uv run pytest tests/unit --no-cov`，否则 1593 个测试会按整仓门槛判定而误红。
 - HTTP 语义（超时映射、429/5xx 重试次数、SSE `[DONE]`、坏 JSON 修复）由 `tests/integration/test_http_semantics.py` 用 respx 覆盖，断言的是**真正发出去的请求体**，不是 mock 收到了什么。
 - **前端不在 pytest 里**：只有一个 `web/` 目录，检查靠 `pnpm exec tsc -b` + `pnpm exec oxlint` + `vite build`，没有单元测试（见 [`web/README.md`](web/README.md) 的「质量与局限」）。
 - **不依赖真机的测试要显式钉死环境**：`tests/unit/test_app_doctor.py` 的 `isolated` 夹具默认把 `docker_cli → None` / `daemon_running → False`，想测 Docker 路径的用例自己开 `True`。理由见下一节。
@@ -692,6 +905,7 @@ assert result.passed is False        # 实际拿到 passed=True, detail='跳过�
 | [`docs/decisions-w5.md`](docs/decisions-w5.md) | W5 的 D1–D6：分词与 BM25、RRF、rerank、引用与拒答、多轮，各带实测数字 |
 | [`docs/progress.md`](docs/progress.md) 的「W6.5 补」一节 | 自定义模型提供商：只写不读的密钥策略、provider id 即模型前缀、静默降级那次失败、两个真 bug |
 | [`docs/progress.md`](docs/progress.md) 的「W6.5 补 3」一节 | 对话落库（两张表 / 五个接口 / 并发保存 bug 的两端修法）、显示的模型名为什么是假的、为什么只有问答页能选模型、界面收口 |
+| [`web/DESIGN.md`](web/DESIGN.md) | 前端视觉约定：容器与宽度、字号、颜色 token、组件映射、开工前必读与验收门槛 |
 
 博客（复盘长文，写在仓库外的 `E:\learn\blog\`）：
 
@@ -710,11 +924,11 @@ assert result.passed is False        # 实际拿到 passed=True, detail='跳过�
 ## 常用命令
 
 ```bash
-uv run pytest             # 1281 个测试
+uv run pytest             # 1925 个测试
 uv run pytest --cov       # 带覆盖率（门禁 60%）
 bash scripts/check.sh     # ruff + format + mypy + pytest --cov 一条命令
 bash scripts/build_wheel.sh   # 打包（前端 → 产物进包 → uv build → 校验文件集合）
-uv run lab doctor         # 十条环境检查（装在包外时用 lab doctor）
+uv run lab doctor         # 十二条环境检查（装在包外时用 lab doctor）
 uv run lab serve          # 起服务（源码检出里数据落仓库 data/）
 bash scripts/db_smoke.sh  # 迁移 + 表结构 + HNSW + 余弦 + 级联
 bash scripts/api_smoke.sh # 上传 → 检索 端到端（离线 hash；配 EMBEDDING_API_KEY 后走真实向量）
@@ -727,7 +941,7 @@ uv run mypy src tests     # 类型检查
 
 # 前端
 cd web && pnpm exec tsc -b        # 类型检查（严格模式）
-cd web && pnpm exec oxlint        # 必须恰好 6 warnings（第三方基线）
+cd web && pnpm exec oxlint        # 必须恰好 10 warnings（第三方基线）
 cd web && VITE_BASE=/app/ pnpm build
 ```
 
@@ -746,4 +960,6 @@ cd web && VITE_BASE=/app/ pnpm build
 | W6.5 补 | 自定义模型提供商：运行期登记 OpenAI 兼容网关 / `provider id` 即模型前缀 / 密钥只写不读 / 每请求模型路由 | **完成** |
 | W6.5 补 2 | 去掉 recharts：运行状态页两张图换成自绘 SVG，主 chunk 911 → 547 kB | **完成** |
 | W6.5 补 3 | 对话落库（2 表 + 5 接口 + 并发锁）/ 检索问答显示真实模型名 / 多对话管理搬进侧栏 / 输入区按参考界面重做 | **完成** |
+| W7 | **Agent**：Function Calling 协议层 / 工具注册表与 7 个内置工具 / 决策轮非流式 + 总结轮流式的循环 / 三道护栏（步数·预算·重复）/ `/v1/agent/chat` 的 SSE 工具轨迹帧 / 前端可折叠步骤 | **完成（D1–D5）** |
 | W8-A | **变成能装的应用**：`paths.py` 路径锚点收敛 / 前端产物与部署资产随 wheel 分发 / `lab serve·init·doctor` 三命令 / `lab serve` 自拉 Compose / CI 加 wheel job | **完成（A1–A4）** |
+| W8-B | **Agent 动手与可扩展**：工作目录三态 + 六个文件工具（六道防线）/ 写操作审批（审批卡 + 单 worker 三道防线）/ MCP 服务器（两种传输 + 五接口 + doctor 真连）/ Release 分发包与启动脚本 | **完成** |
