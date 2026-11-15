@@ -58,6 +58,22 @@ def _build_parser() -> argparse.ArgumentParser:
             " 出问题先跑 lab doctor。"
         ),
     )
+    # `lab --version`：`doctor` 的兜底文案里让用户「把上面这行连同 lab --version
+    # 一起反馈」，但这条命令原来根本不存在（只有 -h 和子命令），照做的用户会
+    # 拿到那句 `the following arguments are required: <命令>` —— 报错本身还
+    # 挺好，只是它不该出现在「照文档操作」的路径上。
+    #
+    # `action="version"` 在 `required=True` 的子命令解析器下仍然有效：argparse
+    # 遇到它立刻打印并 SystemExit(0)，不会走到「缺子命令」那一步。版本号从
+    # `lab.version` 现取而不是写死，见那个模块的头注释。
+    from lab.version import version_string
+
+    parser.add_argument(
+        "--version",
+        action="version",
+        version=version_string(),
+        help="打印版本号后退出",
+    )
     sub = parser.add_subparsers(dest="command", required=True, metavar="<命令>")
 
     # ---------------------------------------------------------------- serve

@@ -370,3 +370,37 @@ def test_repo_checkout_actually_has_the_deploy_assets() -> None:
     migrations = paths.migrations_dir()
     assert (migrations / "env.py").is_file(), "alembic/env.py 缺失"
     assert (migrations / "versions").is_dir(), "alembic/versions/ 缺失"
+
+
+# ---------------------------------------------------------------- 8) 类型标记
+def test_py_typed_marker_is_inside_the_package() -> None:
+    """PEP 561：没有这个标记，装出去的包在下游的类型检查器眼里就是 `Any`。
+
+    mypy 在 `pyproject.toml` 里开了 strict、源码也全程标注，但那份严格只在我们
+    自己的仓库里有效：别人 `pip install lab` 之后 `from lab.x import y` 拿到的
+    是 `Any`，而且**不会有任何提示** —— 是那种「我们做得对，收益却没传出去，
+    还查不到」的失效。标记文件必须和包目录同级，放到仓库根没用。
+    """
+    marker = Path(paths.__file__).resolve().parent / "py.typed"
+    assert marker.is_file(), f"{marker} 不存在，装出去的包会丢掉全部类型信息"
+    # 关键只是「存在」，但 0 字节的文件在不同工具链里待遇不一致，顺手固定住非空。
+    assert marker.stat().st_size > 0
+
+
+def test_version_comes_from_one_place() -> None:
+    """`lab --version` 的版本号必须和 `pyproject.toml` 一致。
+
+    防的是「两个人各自改一处」：版本号只允许有一份真源（`pyproject.toml`），
+    代码里现取。这里断言的 `get_version()` 就是 `lab --version` 真正调用的那个。
+    """
+    import tomllib
+
+    from lab.version import get_version
+
+    root = paths.repo_root()
+    if root is None:
+        pytest.skip("不是仓库检出，读不到 pyproject.toml")
+
+    with (root / "pyproject.toml").open("rb") as fh:
+        declared = tomllib.load(fh)["project"]["version"]
+    assert get_version() == declared
