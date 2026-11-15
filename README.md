@@ -278,7 +278,7 @@ uv run python scripts/run_d4.py           # chunk_size × rerank × mode 共 12 
 
 三个口径细节：判官是自己写的 LLM-judge，`temperature=0` 加双评（不一致记 `conflict` 不进分子分母），抽 20 条人工校准一致 18 条，偏差方向是过严不是过松；换了 chunk_size 就必须重映射 gold，不重映射的症状是 R@1/R@5/MRR 精确等于 0.000 而不是「变差一点」；表格题做了 20 倍过采样（全库 1.5% 的表格切片占了评测集 20.8%），所以整体 Recall@5 只能读作这套分层样本上的召回。
 
-完整报告在 [`docs/rag-eval-report.md`](docs/rag-eval-report.md)，含 badcase 逐条定性和八条已知局限。
+badcase 逐条定性、八条已知局限、每组实验的原始数字都在 `eval/` 里（`report_*.md`、`experiments.json`、`gold_snapshot.json`），那批文件是评测工具链自己产出的，跟着代码走。
 
 ## 文档
 
@@ -286,12 +286,7 @@ uv run python scripts/run_d4.py           # chunk_size × rerank × mode 共 12 
 | --- | --- |
 | [`web/README.md`](web/README.md) | 前端：构建与开发、五个页面、技术选型与代价、质量与局限 |
 | [`web/DESIGN.md`](web/DESIGN.md) | 视觉约定：容器与宽度、字号、颜色 token、组件映射、验收门槛 |
-| [`docs/progress.md`](docs/progress.md) | 逐日开发记录、每天的关键数字、取舍清单 |
-| [`docs/decisions-w4.md`](docs/decisions-w4.md) | RAG 数据侧 D1–D18 决策冻结，每条带取舍与代价 |
-| [`docs/decisions-w5.md`](docs/decisions-w5.md) | 检索与问答 D1–D6：分词、RRF、精排、引用与拒答、多轮 |
-| [`docs/litellm-对照.md`](docs/litellm-对照.md) | 与 LiteLLM 的 13 条设计对照，每条带 `文件:行号` |
-| [`docs/rag-eval-report.md`](docs/rag-eval-report.md) | 评测总报告 |
-| [`docs/release-notes-v0.2.0.md`](docs/release-notes-v0.2.0.md) | v0.2.0 发布说明与已知限制 |
+| [`eval/README.md`](eval/README.md) | 评测怎么做、指标怎么算、每份报告对应哪组实验 |
 
 ## 已知限制
 

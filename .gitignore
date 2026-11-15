@@ -13,16 +13,20 @@ __pycache__/
 htmlcov/
 coverage.xml
 
-# W4-D6：上传落盘目录（内容寻址，可由原文件重新索引，不进版本库）
+# 上传落盘目录（内容寻址，可由原文件重新索引，不进版本库）
 data/
 
-# W8-A2：构建期从 web/dist 拷进来的前端产物（不进版本库）
+# 构建期从 web/dist 拷进来的前端产物（不进版本库）
 src/lab/web_dist/
 
-# W8-A2：`uv build` 的产物目录。原来靠 dist/.gitignore（内容 `*`）自我忽略，
+# `uv build` 的产物目录。原来靠 dist/.gitignore（内容 `*`）自我忽略，
 # 但 scripts/build_wheel.sh 会 rm -rf dist，那个文件跟着消失，
 # 于是构建一次就多出一个 `?? dist/` —— 补这条让「工作区干净」依旧可判断。
 dist/
 
-# W8-A4：构建期从 compose.yaml / alembic 拷进来的部署资产（不进版本库）
+# 构建期从 compose.yaml / alembic 拷进来的部署资产（不进版本库）
 src/lab/deploy/
+
+# 开发过程文档：逐日记录、决策冻结、评测报告这类写给自己看的长文，
+# 篇幅比代码还大，留在仓库里只会盖住源码。留在本地，不进版本库。
+docs/

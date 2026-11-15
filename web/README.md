@@ -206,7 +206,6 @@ VITE_BASE=/app/ pnpm build
 |---|---|
 | [`DESIGN.md`](DESIGN.md) | 视觉约定（263 行）：外壳布局、五条硬规则、字号/圆角档位、动效纪律、组件映射、验收门槛 |
 | [`../README.md`](../README.md) | 后端与 API 总览（含 `/app` 挂载点与 `API_TOKEN` 用法） |
-| [`../docs/progress.md`](../docs/progress.md) | 逐日进度与「有意未做」清单 |
-| [`../docs/decisions-w4.md`](../docs/decisions-w4.md) / [`../docs/decisions-w5.md`](../docs/decisions-w5.md) | RAG 与检索侧的决策冻结，每条都有代价 |
+| [`../eval/README.md`](../eval/README.md) | 评测口径与报告索引（前端本身不参与评测） |
 
 仓库外还有一份过程文档（不在 git 里）：Web UI 全周期回顾，含 7 模块规划与实际结果对照、后端契约速查。

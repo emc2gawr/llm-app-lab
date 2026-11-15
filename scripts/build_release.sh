@@ -100,7 +100,7 @@ cp "$WHEEL" "$STAGE/"
 cp scripts/release/start.sh "$STAGE/"
 cp scripts/release/start.ps1 "$STAGE/"
 # README 一起发：用户解压之后，手边有一份说明，不用先去 GitHub 找仓库。
-# 原文件里指向仓库内相对路径的链接（docs/...、web/README.md）在 zip 里是断的，
+# 原文件里指向仓库内相对路径的链接（web/README.md 等）在 zip 里是断的，
 # 但这个包本来就是「给不想读源码的人一条命令跑起来」，断链的代价可以接受；
 # 真正要读的人会去仓库。
 cp README.md "$STAGE/"
@@ -253,7 +253,8 @@ echo
 echo "分发包：${ZIP}"
 echo
 echo "下一步（发布到 GitHub Release）："
-echo "  gh release create v${VERSION} ${ZIP} --title 'v${VERSION}' --notes-file docs/release-notes-v${VERSION}.md"
+echo "  gh release create v${VERSION} ${ZIP} --title 'v${VERSION}' --generate-notes"
+echo "  # 正文用 GitHub 自动生成的提交清单起个头，再在 Release 页面上改成几句话"
 echo
 echo "本地验收（模拟用户拿到 zip）："
 echo "  mkdir -p /tmp/relcheck && cd /tmp/relcheck && rm -rf ./*"
