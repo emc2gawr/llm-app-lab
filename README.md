@@ -906,6 +906,7 @@ assert result.passed is False        # 实际拿到 passed=True, detail='跳过�
 | [`docs/progress.md`](docs/progress.md) 的「W6.5 补」一节 | 自定义模型提供商：只写不读的密钥策略、provider id 即模型前缀、静默降级那次失败、两个真 bug |
 | [`docs/progress.md`](docs/progress.md) 的「W6.5 补 3」一节 | 对话落库（两张表 / 五个接口 / 并发保存 bug 的两端修法）、显示的模型名为什么是假的、为什么只有问答页能选模型、界面收口 |
 | [`web/DESIGN.md`](web/DESIGN.md) | 前端视觉约定：容器与宽度、字号、颜色 token、组件映射、开工前必读与验收门槛 |
+| [`docs/release-notes-v0.2.0.md`](docs/release-notes-v0.2.0.md) | v0.2.0 发布说明：分发包怎么用、这一版有什么、为什么必须单 worker、已知限制 |
 
 博客（复盘长文，写在仓库外的 `E:\learn\blog\`）：
 
