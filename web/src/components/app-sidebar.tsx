@@ -16,9 +16,10 @@
  * 回到哪一对话）。这是参考图的组织方式，也更符合实际使用 —— 用户几乎不会
  * 想「打开对话页」，而是想「打开某一通对话」。
  *
- * 「运行状态」同样不在导航列里：它被收进页脚设置菜单（`NavUser`）。那一页
- * 是排障时才去的，不该和日常三页抢占同一列视线。**但它必须可达** —— 所以
- * `NavUser` 的第一项就是它，见那边的注释。
+ * 「运行状态」那一页已经删掉了（2026-11-16）：它的主体「用量与账单」成了
+ * 设置弹窗里的一个分区，见 `features/usage/usage-section.tsx`。日常三页之外
+ * 的一切配置与运营信息都收在页脚那个「设置」按钮后面 —— 点一下直接开弹窗，
+ * 没有中间菜单。
  *
  * 窄屏没有侧栏（它是覆盖式抽屉），页面导航由 `MobileTabBar` 承担。
  *
@@ -204,12 +205,9 @@ export function AppSidebar({
       </SidebarContent>
 
       <SidebarFooter className="border-border/60 border-t p-2">
-        <NavUser
-          onSelectTab={(tab) => {
-            setOpenMobile(false)
-            onSelectTab(tab)
-          }}
-        />
+        {/* `NavUser` 只做一件事：打开设置弹窗（且自己负责先收起窄屏抽屉，
+            见那边的头注释）。它不切页，所以没有回调透传。 */}
+        <NavUser />
       </SidebarFooter>
 
       <SidebarRail />

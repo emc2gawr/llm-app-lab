@@ -32,18 +32,7 @@ export type McpServersState =
   | { phase: "ready"; data: McpServerListResponse }
   | { phase: "error"; error: ApiError }
 
-export type UseMcpServersOptions = {
-  /**
-   * 是否现在就去拉列表。默认 `true`（设置抽屉里的面板要立刻有数据）。
-   *
-   * 侧栏设置菜单传 `false`，只在菜单展开时才拉：它是常驻组件，挂载即请求
-   * 会让每次进页面都多发一个 `GET /admin/mcp-servers`，而绝大多数会话里
-   * 用户根本没打开过那个菜单。
-   */
-  enabled?: boolean
-}
-
-export function useMcpServers({ enabled = true }: UseMcpServersOptions = {}) {
+export function useMcpServers() {
   const { token } = useAppState()
   const [state, setState] = useState<McpServersState>({ phase: "loading" })
   const [nonce, setNonce] = useState(0)
@@ -51,9 +40,6 @@ export function useMcpServers({ enabled = true }: UseMcpServersOptions = {}) {
   const [busyId, setBusyId] = useState<string | null>(null)
 
   useEffect(() => {
-    if (!enabled) {
-      return
-    }
     const controller = new AbortController()
     let cancelled = false
 
@@ -84,8 +70,7 @@ export function useMcpServers({ enabled = true }: UseMcpServersOptions = {}) {
       controller.abort()
     }
     // token 变化要重拉：先填令牌再打开这一页时，第一次请求必然是 401。
-    // `enabled` 从 false 翻成 true 时也要重跑 —— 那是菜单第一次展开。
-  }, [nonce, token, enabled])
+  }, [nonce, token])
 
   const refresh = useCallback(() => {
     setState({ phase: "loading" })

@@ -43,13 +43,12 @@ import { useCallback, useState } from "react"
 import { AppSidebar } from "@/components/app-sidebar"
 import { AppStateProvider } from "@/components/app-state-provider"
 import { MobileTabBar } from "@/components/mobile-tab-bar"
-import { SettingsSheet } from "@/features/settings/settings-sheet"
+import { SettingsDialog } from "@/features/settings/settings-dialog"
 import { TopBar } from "@/components/top-bar"
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { ChatWorkspaceProvider } from "@/features/chat/chat-workspace-provider"
 import { ChatPage } from "@/features/chat/chat-page"
-import { OpsPage } from "@/features/ops/ops-page"
 import { AskPage } from "@/features/rag/ask-page"
 import { RagWorkspaceProvider } from "@/features/rag/rag-workspace-provider"
 import { RagPage } from "@/features/rag/rag-page"
@@ -62,7 +61,6 @@ const PAGES: Record<TabId, () => React.ReactElement> = {
   knowledge: KnowledgePage,
   search: RagPage,
   ask: AskPage,
-  ops: OpsPage,
 }
 
 /**
@@ -76,9 +74,10 @@ const PAGES: Record<TabId, () => React.ReactElement> = {
  * 就会看到一个可能已经过期的列表，而"列表和库里不一致"正是这一页要解决的问题。
  * 代价是切过去要重新拉一次 —— 22 条记录、20 ms，值得。
  *
- * 运行状态同理不在其中，反而**不该**保活：它可以在被隐藏的容器里渲染图表时
- * 拿到 0 尺寸（recharts 会一直刷 `width(0) and height(0)` 警告），而且每次
- * 打开都该是最新数据 —— 卸载重挂正好同时解决这两点。
+ * 2026-11-16：原来还有第五页「运行状态」，也不保活（被隐藏的容器里图表会量到
+ * 0 尺寸，recharts 会一直刷 `width(0) and height(0)` 警告）。那一页已经删掉：
+ * 用量与账单搬进设置弹窗的「使用量与账单」分区，`/metrics` 原文那条留在后端
+ * 端点里给运维用。删掉之后 `TabId` 只剩四个值，这条注释的适用范围也只剩知识库。
  */
 const KEEP_ALIVE: ReadonlySet<TabId> = new Set<TabId>(["chat", "search", "ask"])
 
@@ -173,7 +172,7 @@ export default function App() {
                   自己占 56px，内容区自动缩到它上面。宽屏由 `md:hidden` 隐藏。 */}
               <MobileTabBar activeTab={activeTab} onSelectTab={selectTab} />
             </SidebarInset>
-            <SettingsSheet />
+            <SettingsDialog />
           </SidebarProvider>
         </ChatWorkspaceProvider>
       </TooltipProvider>

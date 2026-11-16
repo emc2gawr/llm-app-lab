@@ -52,7 +52,14 @@ function SheetContent({
   showCloseButton = true,
   ...props
 }: React.ComponentProps<typeof SheetPrimitive.Content> & {
-  side?: "top" | "right" | "bottom" | "left"
+  /**
+   * `center` 是一个居中的大弹窗（设置面板用）。
+   *
+   * 它复用同一个 Radix Dialog 根，只是换一组定位类：不再贴边、不再滑入，
+   * 而是「视口中央 + 最大宽高 + 缩放入场」。这样全站只有一个 Dialog 实现，
+   * 无障碍行为（焦点捕获、Esc、`aria-modal`）不用写第二遍。
+   */
+  side?: "top" | "right" | "bottom" | "left" | "center"
   showCloseButton?: boolean
 }) {
   return (
@@ -62,7 +69,7 @@ function SheetContent({
         data-slot="sheet-content"
         data-side={side}
         className={cn(
-          "fixed z-50 flex flex-col gap-4 bg-popover bg-clip-padding text-sm text-popover-foreground shadow-xl shadow-black/[0.06] transition duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] data-[side=bottom]:inset-x-0 data-[side=bottom]:bottom-0 data-[side=bottom]:h-auto data-[side=bottom]:border-t data-[side=bottom]:border-border/60 data-[side=left]:inset-y-0 data-[side=left]:left-0 data-[side=left]:h-full data-[side=left]:border-r data-[side=left]:border-border/60 data-[side=right]:inset-y-0 data-[side=right]:right-0 data-[side=right]:h-full data-[side=right]:border-l data-[side=right]:border-border/60 data-[side=top]:inset-x-0 data-[side=top]:top-0 data-[side=top]:h-auto data-[side=top]:border-b data-[side=top]:border-border/60 data-[side=bottom]:w-full data-[side=top]:w-full data-[side=left]:w-full data-[side=left]:sm:w-3/4 data-[side=left]:sm:max-w-lg data-[side=right]:w-full data-[side=right]:sm:w-3/4 data-[side=right]:sm:max-w-lg data-open:animate-in data-open:fade-in-0 data-[side=bottom]:data-open:slide-in-from-bottom-10 data-[side=left]:data-open:slide-in-from-left-10 data-[side=right]:data-open:slide-in-from-right-10 data-[side=top]:data-open:slide-in-from-top-10 data-closed:animate-out data-closed:fade-out-0 data-[side=bottom]:data-closed:slide-out-to-bottom-10 data-[side=left]:data-closed:slide-out-to-left-10 data-[side=right]:data-closed:slide-out-to-right-10 data-[side=top]:data-closed:slide-out-to-top-10 dark:shadow-black/30",
+          "fixed z-50 flex flex-col gap-4 bg-popover bg-clip-padding text-sm text-popover-foreground shadow-xl shadow-black/[0.06] transition duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] data-[side=bottom]:inset-x-0 data-[side=bottom]:bottom-0 data-[side=bottom]:h-auto data-[side=bottom]:border-t data-[side=bottom]:border-border/60 data-[side=left]:inset-y-0 data-[side=left]:left-0 data-[side=left]:h-full data-[side=left]:border-r data-[side=left]:border-border/60 data-[side=right]:inset-y-0 data-[side=right]:right-0 data-[side=right]:h-full data-[side=right]:border-l data-[side=right]:border-border/60 data-[side=top]:inset-x-0 data-[side=top]:top-0 data-[side=top]:h-auto data-[side=top]:border-b data-[side=top]:border-border/60 data-[side=bottom]:w-full data-[side=top]:w-full data-[side=left]:w-full data-[side=left]:sm:w-3/4 data-[side=left]:sm:max-w-lg data-[side=right]:w-full data-[side=right]:sm:w-3/4 data-[side=right]:sm:max-w-lg data-open:animate-in data-open:fade-in-0 data-[side=bottom]:data-open:slide-in-from-bottom-10 data-[side=left]:data-open:slide-in-from-left-10 data-[side=right]:data-open:slide-in-from-right-10 data-[side=top]:data-open:slide-in-from-top-10 data-closed:animate-out data-closed:fade-out-0 data-[side=bottom]:data-closed:slide-out-to-bottom-10 data-[side=left]:data-closed:slide-out-to-left-10 data-[side=right]:data-closed:slide-out-to-right-10 data-[side=top]:data-closed:slide-out-to-top-10 data-[side=center]:top-1/2 data-[side=center]:left-1/2 data-[side=center]:h-[min(42rem,calc(100dvh-4rem))] data-[side=center]:w-[min(56rem,calc(100vw-2rem))] data-[side=center]:max-w-[calc(100vw-2rem)] data-[side=center]:-translate-x-1/2 data-[side=center]:-translate-y-1/2 data-[side=center]:gap-0 data-[side=center]:overflow-hidden data-[side=center]:rounded-2xl data-[side=center]:border data-[side=center]:border-border/60 data-[side=center]:data-open:zoom-in-95 data-[side=center]:data-closed:zoom-out-95 dark:shadow-black/30",
           className
         )}
         {...props}

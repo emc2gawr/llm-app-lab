@@ -1,37 +1,53 @@
 /**
- * 设置抽屉 ·「模型提供商」页。
+ * 设置弹窗里「模型提供商」页。
  *
- * 三件事按顺序发生：列表（已有 provider）→ 表单（新建 / 编辑）→ 删除确认。
- * 没有路由也没有独立页面：这是配置，用户改完就走，不值得占一个 tab
- * （交接文档 §0.3 记的「5 tab 被推翻两次最终 4 页」，加第五个 tab 是倒退）。
+ * ## 三条不该被"顺手优化"掉的决策
  *
- * **密钥只写不读**这条底线在界面上体现成这样：
- * - 编辑已有 provider 时，密钥框显示的是「已保存（sk-…a1b2）」而不是明文，
- *   留空提交 = 不改。想换就整把重填，想清掉得删了重建。
- * - 没有「查看 / 复制密钥」按钮 —— 后端回不出明文，界面也不该假装能。
+ * 1. **密钥只写不读。** 服务端永远不会把 `api_key` 回传给浏览器（只回
+ *    `key_hint` 掩码）。所以编辑态的这个输入框**初始为空**，placeholder 里
+ *    写着「已保存 sk-…a1b2，留空则不改」，留空提交等于"不改密钥"。任何"帮
+ *    用户回填"的尝试都只能是假装 —— 前端根本拿不到原值。
  *
- * 为什么删除要二次确认而不用 `window.confirm`：这个仓库没有 dialog.tsx
- * （`sheet.tsx` 是基于 Radix Dialog 封装的），弹一个原生 confirm 会在
- * 深色主题里出现一块白底系统框，和整个界面割裂。所以用**行内确认**：
- * 点「删除」后这一行变成「确定删除 · 取消」，再点才算。少一次弹窗，
- * 也多一次真正的停顿。
+ * 2. **删除用行内二次确认，不用弹窗。** 本仓没有通用的 `dialog.tsx`，只有给
+ *    文档删除用的 AlertDialog（语义不同，那是不可恢复的正文删除）。而原生
+ *    `window.confirm` 在深色主题里是一个白底系统框，突然糊脸。行内把两个按钮
+ *    换成「确定删除 / 取消」，代价是一个 `useState`。
+ *
+ * 3. **`Chip` 是本地组件，不用 shadcn 的 `Badge`。** Badge 的 `secondary` /
+ *    `outline` 会引入第三种底色和第二条边线，和这里「一层纸 + 两档表面」的
+ *    规则打架。这里的 chip 只有 `bg-foreground/[0.06]` 一档。
+ *
+ * ## 表单就地展开，不跳页
+ *
+ * 点「添加」或某一行的「编辑」，表单就在列表里展开（编辑时替换那一行）。模型
+ * 目录走 DSH 的两段式：**「获取可用模型」只把候选放进草稿，点「更新列表」才
+ * 写进要提交的 `models`** —— 上游一次返回几十个模型，误点一下就把列表覆盖掉
+ * 是不可接受的。
+ *
+ * 新增时服务端还没有这个 provider，所以发现请求用 `discoverDraft`：把表单里
+ * 填的 `base_url` / `protocol` / `api_key` 直接发过去问，密钥不落盘。
  */
 
-import { useState } from "react"
+import { useState, type ReactNode } from "react"
 import {
-  CircleAlertIcon,
-  CircleCheckIcon,
-  GlobeIcon,
+  ChevronRightIcon,
+  DownloadIcon,
+  EyeIcon,
+  EyeOffIcon,
   LoaderCircleIcon,
-  PencilIcon,
   PlusIcon,
-  SparklesIcon,
-  Trash2Icon,
 } from "lucide-react"
 import { toast } from "sonner"
 
+import { collapsePanel, field } from "@/components/assistant-ui/elements/surfaces"
 import { StateError, StateLoading } from "@/components/state"
 import { Button } from "@/components/ui/button"
+import { Checkbox } from "@/components/ui/checkbox"
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from "@/components/ui/collapsible"
 import {
   Field,
   FieldDescription,
@@ -40,8 +56,6 @@ import {
   FieldLabel,
 } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
-import { Separator } from "@/components/ui/separator"
-import { Textarea } from "@/components/ui/textarea"
 import {
   Select,
   SelectContent,
@@ -49,34 +63,32 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
+import { Textarea } from "@/components/ui/textarea"
+import {
+  SettingsNote,
+  SettingsPageHeader,
+  SettingsStack,
+  StatusDot,
+} from "@/features/settings/settings-chrome"
 import { useProviders } from "@/features/settings/use-providers"
-import { field, mono } from "@/components/assistant-ui/elements/surfaces"
 import {
   ApiError,
   createProvider,
   deleteProvider,
-  discoverProviderModels,
   updateProvider,
-  type ProviderInput,
+  type ProviderListResponse,
   type ProviderPublic,
 } from "@/lib/api"
+import { useAppState } from "@/lib/app-state"
 import { cn } from "cn"
 
-/** 表单字段标签：比正文小半档、比 muted 亮一点的次级前景。 */
-/** 字号/字重交给 `label.tsx`（13px + font-medium），这里只退一档颜色。 */
+/** 行里先露几个模型 chip，其余的折成「+N」。 */
+const VISIBLE_MODELS = 6
+/** 与后端 `store.py` 的 id 规则一致：小写字母开头，最长 32 位。 */
+const PROVIDER_ID_PATTERN = /^[a-z][a-z0-9-]{0,31}$/
 const formLabel = "text-foreground/80"
 
-/** 列表行：平铺 + 3% 前景悬停，不再每行一个边框方块。 */
-const rowClass =
-  "flex flex-col gap-1.5 px-3.5 py-2.5 transition-colors hover:bg-foreground/[0.03] motion-reduce:transition-none"
-
-/**
- * 行内的小徽标（密钥配置状态 / 模型数）。
- *
- * 不用 shadcn `Badge`：它的 secondary / outline 变体吃的是 `bg-secondary` 与
- * `border-border`，在这套"一层纸"里会多出第三种底色和第二条边线。这里用
- * 透明度阶 + 语义色，颜色只标状态。
- */
+/** 本地状态标签。不用 shadcn Badge，理由见文件头第 3 条。 */
 function Chip({
   tone = "neutral",
   className,
@@ -86,7 +98,7 @@ function Chip({
   tone?: "neutral" | "success" | "danger"
   className?: string
   title?: string
-  children: React.ReactNode
+  children: ReactNode
 }) {
   return (
     <span
@@ -105,440 +117,588 @@ function Chip({
   )
 }
 
-/** 表单的两种形态：新建 / 编辑一个已有的。 */
-type FormMode = { kind: "create" } | { kind: "edit"; provider: ProviderPublic }
+/** 一次「获取可用模型」的结果 —— 只对这一次点击有意义，所以由表单自己持。 */
+type Discovery =
+  | { phase: "idle" }
+  | { phase: "loading" }
+  | { phase: "ready"; models: string[] }
+  | { phase: "failed"; message: string }
 
-export function ProvidersSection() {
-  const { state, refresh } = useProviders()
-  const [mode, setMode] = useState<FormMode | null>(null)
-
-  if (state.phase === "loading") {
-    return <StateLoading rows={3} />
+/** 422 时 `detail` 是后端给的人话（哪个字段、什么规则），比 message 有用。 */
+function messageOf(error: unknown): string {
+  if (error instanceof ApiError) {
+    if (error.status === 422 && typeof error.detail === "string") {
+      return error.detail
+    }
+    return error.displayMessage
   }
-  if (state.phase === "error") {
-    return <StateError error={state.error} onRetry={refresh} />
-  }
-
-  const { providers, reserved_ids, protocols, max_models } = state.data
-
-  return (
-    <div className="flex flex-col gap-4">
-      <p className="text-muted-foreground text-xs leading-relaxed">
-        在默认模型之外，再挂几个 OpenAI Chat Completions 兼容的服务。
-        新增后模型会以{" "}
-        <code className={cn(mono, "rounded bg-foreground/[0.06] px-1 py-0.5")}>
-          provider-id/模型名
-        </code>{" "}
-        的形式出现在对话页的选择器里。
-      </p>
-
-      {providers.length === 0 ? (
-        <p className="rounded-xl bg-foreground/[0.04] px-3 py-6 text-center text-muted-foreground text-xs dark:bg-foreground/[0.06]">
-          还没有自定义提供商
-        </p>
-      ) : (
-        /* 一层列表：行与行之间只有 `divide-y`，不再给整张列表套一圈边框 ——
-           边框会把列表变成"抽屉里的一张卡"，而抽屉自己就是那层表面。 */
-        <ul className="flex flex-col divide-y divide-border/60">
-          {providers.map((provider) => (
-            <ProviderRow
-              key={provider.id}
-              provider={provider}
-              editing={mode?.kind === "edit" && mode.provider.id === provider.id}
-              onEdit={() => {
-                setMode({ kind: "edit", provider })
-              }}
-              onDeleted={() => {
-                setMode(null)
-                refresh()
-              }}
-            />
-          ))}
-        </ul>
-      )}
-
-      {mode === null ? (
-        <Button
-          variant="ghost"
-          size="sm"
-          className="self-start text-muted-foreground"
-          onClick={() => {
-            setMode({ kind: "create" })
-          }}
-        >
-          <PlusIcon />
-          新建提供商
-        </Button>
-      ) : (
-        <ProviderForm
-          key={mode.kind === "edit" ? mode.provider.id : "create"}
-          mode={mode}
-          reservedIds={reserved_ids}
-          protocols={protocols}
-          maxModels={max_models}
-          onCancel={() => {
-            setMode(null)
-          }}
-          onSaved={() => {
-            setMode(null)
-            refresh()
-          }}
-        />
-      )}
-    </div>
-  )
+  return "无法连接到后端服务"
 }
 
-/**
- * 一行已有 provider。
- *
- * 状态用「图标 + 文字」而不是一个彩色圆点：这套主题是纯 neutral 的，
- * 没有 success 色板，只靠颜色既不够区分也过不了无障碍检查（同 nav-user）。
- */
-function ProviderRow({
-  provider,
-  editing,
-  onEdit,
-  onDeleted,
-}: {
-  provider: ProviderPublic
-  editing: boolean
-  onEdit: () => void
-  onDeleted: () => void
-}) {
-  const [confirming, setConfirming] = useState(false)
-  const [deleting, setDeleting] = useState(false)
+/** 换行分隔的手填 ID → 数组。去空行、去重、保持顺序。 */
+function parseManualIds(raw: string): string[] {
+  const seen = new Set<string>()
+  for (const line of raw.split("\n")) {
+    const value = line.trim()
+    if (value !== "") {
+      seen.add(value)
+    }
+  }
+  return [...seen]
+}
 
-  async function handleDelete() {
-    setDeleting(true)
+/** 合并两组模型 ID：保留先出现的顺序，去重。 */
+function mergeModels(current: string[], extra: string[]): string[] {
+  const merged = [...current]
+  const seen = new Set(current)
+  for (const model of extra) {
+    if (!seen.has(model)) {
+      seen.add(model)
+      merged.push(model)
+    }
+  }
+  return merged
+}
+
+export function ProvidersSection() {
+  const { state, refresh, discoverSaved, discoverDraft } = useProviders()
+  const { openSettings } = useAppState()
+
+  const [creating, setCreating] = useState(false)
+  const [editingId, setEditingId] = useState<string | null>(null)
+  const [busyId, setBusyId] = useState<string | null>(null)
+  const [actionError, setActionError] = useState<string | null>(null)
+
+  const header = (
+    <SettingsPageHeader
+      title="模型提供商"
+      description="填入各提供商的 API 密钥即可使用其模型。密钥只写不读，保存后不再回传浏览器。"
+    />
+  )
+
+  if (state.phase === "loading") {
+    return (
+      <div className="flex min-w-0 flex-col gap-6">
+        {header}
+        <StateLoading rows={3} />
+      </div>
+    )
+  }
+
+  if (state.phase === "error") {
+    return (
+      <div className="flex min-w-0 flex-col gap-6">
+        {header}
+        <StateError
+          error={state.error}
+          onRetry={refresh}
+          onOpenToken={() => {
+            openSettings("token")
+          }}
+        />
+      </div>
+    )
+  }
+
+  const { data } = state
+  const editing = editingId
+    ? (data.providers.find((item) => item.id === editingId) ?? null)
+    : null
+
+  function closeForm() {
+    setCreating(false)
+    setEditingId(null)
+  }
+
+  async function handleDelete(provider: ProviderPublic) {
+    setBusyId(provider.id)
+    setActionError(null)
     try {
       await deleteProvider(provider.id)
+      if (editingId === provider.id) {
+        setEditingId(null)
+      }
       toast.success(`已删除 ${provider.label}`)
-      onDeleted()
-    } catch (error) {
-      const apiError =
-        error instanceof ApiError
-          ? error
-          : new ApiError("internal_error", "删除失败")
-      toast.error(apiError.displayMessage)
-      setDeleting(false)
-      setConfirming(false)
+      refresh()
+    } catch (error: unknown) {
+      setActionError(messageOf(error))
+    } finally {
+      setBusyId(null)
     }
   }
 
   return (
-    <li
-      className={cn(
-        rowClass,
-        // 正在编辑的那一行用左侧 ink 竖条标记，不加边框（边框会把这一行
-        // 从列表里"抠"出来，跟平铺的设计相反而行之间也不再有分隔感）。
-        editing && "bg-foreground/[0.04] shadow-[inset_2px_0_0] shadow-foreground"
-      )}
-    >
-      <div className="flex items-center gap-2">
-        <GlobeIcon className="size-3.5 shrink-0 text-muted-foreground" />
-        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <div className="flex min-w-0 items-center gap-1.5">
-            <span className="truncate text-[13px] font-medium">
-              {provider.label}
-            </span>
-            <span className={cn(mono, "shrink-0 text-muted-foreground")}>
-              {provider.id}
-            </span>
+    <div className="flex min-w-0 flex-col">
+      <SettingsStack>
+        {header}
+
+        {actionError ? (
+          <SettingsNote tone="warning">{actionError}</SettingsNote>
+        ) : null}
+
+        <div className="flex min-w-0 flex-col gap-2">
+          <div className="divide-y divide-border/60 border-t border-border/60">
+            {data.providers.map((provider) =>
+              editing?.id === provider.id ? (
+                <ProviderForm
+                  key={`edit-${provider.id}`}
+                  mode="edit"
+                  editing={provider}
+                  data={data}
+                  discoverSaved={discoverSaved}
+                  discoverDraft={discoverDraft}
+                  onClose={closeForm}
+                  onSaved={() => {
+                    closeForm()
+                    refresh()
+                  }}
+                />
+              ) : (
+                <ProviderRow
+                  key={provider.id}
+                  provider={provider}
+                  busy={busyId === provider.id}
+                  onEdit={() => {
+                    setCreating(false)
+                    setEditingId(provider.id)
+                  }}
+                  onDelete={() => void handleDelete(provider)}
+                />
+              )
+            )}
           </div>
+
+          {creating ? (
+            <ProviderForm
+              key="create"
+              mode="create"
+              data={data}
+              discoverSaved={discoverSaved}
+              discoverDraft={discoverDraft}
+              onClose={closeForm}
+              onSaved={() => {
+                closeForm()
+                refresh()
+              }}
+            />
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                setEditingId(null)
+                setCreating(true)
+              }}
+              className="flex h-10 w-full items-center justify-center gap-1.5 rounded-2xl border border-dashed border-border/60 text-[13px] text-muted-foreground transition-colors duration-200 hover:bg-foreground/[0.03] hover:text-foreground motion-reduce:transition-none"
+            >
+              <PlusIcon className="size-3.5" />
+              添加模型提供商
+            </button>
+          )}
+        </div>
+      </SettingsStack>
+    </div>
+  )
+}
+
+function ProviderRow({
+  provider,
+  busy,
+  onEdit,
+  onDelete,
+}: {
+  provider: ProviderPublic
+  busy: boolean
+  onEdit: () => void
+  onDelete: () => void
+}) {
+  const [confirming, setConfirming] = useState(false)
+  const [expanded, setExpanded] = useState(false)
+
+  const visible = expanded
+    ? provider.models
+    : provider.models.slice(0, VISIBLE_MODELS)
+  const hidden = provider.models.length - visible.length
+
+  return (
+    <div className="flex min-w-0 items-start gap-3 py-3 transition-colors duration-200 hover:bg-foreground/[0.03] motion-reduce:transition-none">
+      <span className="mt-1.5 shrink-0">
+        <StatusDot
+          state={provider.has_key ? "ok" : "missing"}
+          label={provider.has_key ? "已配置密钥" : "未配置密钥"}
+        />
+      </span>
+
+      <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+          <span className="text-[13px] leading-snug">{provider.label}</span>
+          <span className="font-mono text-[11px] text-muted-foreground">
+            {provider.id}
+          </span>
+          <span className="font-mono text-[11px] text-muted-foreground">
+            {provider.protocol}
+          </span>
           <span
-            className={cn(mono, "truncate text-muted-foreground/70")}
-            title={provider.base_url}
+            className={cn(
+              "font-mono text-[11px]",
+              provider.has_key
+                ? "text-muted-foreground"
+                : "text-red-600 dark:text-red-400"
+            )}
+            title={
+              provider.has_key
+                ? "服务端只回传掩码，原密钥不会回到浏览器"
+                : "这个提供商还没有可用的密钥"
+            }
           >
-            {provider.base_url}
+            {provider.has_key ? provider.key_hint : "未配置密钥"}
           </span>
         </div>
 
+        {provider.models.length > 0 ? (
+          <div className="flex flex-wrap items-center gap-1">
+            {visible.map((model) => (
+              <Chip key={model} title={model} className="font-mono">
+                {model}
+              </Chip>
+            ))}
+            {hidden > 0 ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setExpanded(true)
+                }}
+                className="inline-flex h-5 items-center rounded-full bg-foreground/[0.06] px-2 font-mono text-[11px] leading-none text-muted-foreground transition-colors duration-200 hover:bg-foreground/[0.10] hover:text-foreground motion-reduce:transition-none"
+              >
+                +{hidden}
+              </button>
+            ) : expanded && provider.models.length > VISIBLE_MODELS ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setExpanded(false)
+                }}
+                className="inline-flex h-5 items-center rounded-full px-2 text-[11px] leading-none text-muted-foreground transition-colors duration-200 hover:bg-foreground/[0.04] hover:text-foreground motion-reduce:transition-none"
+              >
+                收起
+              </button>
+            ) : null}
+          </div>
+        ) : (
+          <p className="text-[11px] leading-relaxed text-muted-foreground">
+            模型目录为空
+          </p>
+        )}
+      </div>
+
+      <div className="flex shrink-0 items-center gap-1">
         {confirming ? (
-          <div className="flex shrink-0 items-center gap-1">
+          <>
             <Button
+              type="button"
               size="xs"
+              disabled={busy}
               className="bg-red-500/[0.08] text-red-600 hover:bg-red-500/[0.14] dark:text-red-400"
-              disabled={deleting}
-              onClick={() => void handleDelete()}
+              onClick={onDelete}
             >
-              {deleting ? <LoaderCircleIcon className="animate-spin" /> : null}
+              {busy ? <LoaderCircleIcon className="animate-spin" /> : null}
               确定删除
             </Button>
             <Button
+              type="button"
               variant="ghost"
               size="xs"
+              disabled={busy}
               className="text-muted-foreground"
-              disabled={deleting}
               onClick={() => {
                 setConfirming(false)
               }}
             >
               取消
             </Button>
-          </div>
+          </>
         ) : (
-          <div className="flex shrink-0 items-center gap-0.5">
+          <>
             <Button
+              type="button"
               variant="ghost"
-              size="icon-xs"
-              className="text-muted-foreground"
-              aria-label={`编辑 ${provider.label}`}
-              title="编辑"
-              disabled={editing}
+              size="sm"
+              className="h-7 px-2 text-[11px] text-muted-foreground"
               onClick={onEdit}
             >
-              <PencilIcon />
+              编辑
             </Button>
             <Button
+              type="button"
               variant="ghost"
-              size="icon-xs"
-              className="text-muted-foreground"
-              aria-label={`删除 ${provider.label}`}
-              title="删除"
+              size="sm"
+              className="h-7 px-2 text-[11px] text-muted-foreground"
               onClick={() => {
                 setConfirming(true)
               }}
             >
-              <Trash2Icon />
+              删除
             </Button>
-          </div>
+          </>
         )}
       </div>
-
-      <div className="flex flex-wrap items-center gap-1.5">
-        <Chip
-          tone={provider.has_key ? "success" : "danger"}
-          title={provider.has_key ? "已配置密钥" : "未配置密钥"}
-        >
-          {provider.has_key ? (
-            <CircleCheckIcon className="size-3" />
-          ) : (
-            <CircleAlertIcon className="size-3" />
-          )}
-          {provider.has_key ? provider.key_hint : "未配置密钥"}
-        </Chip>
-        <Chip>
-          {provider.models.length > 0
-            ? `${provider.models.length} 个模型`
-            : "未登记模型"}
-        </Chip>
-      </div>
-    </li>
+    </div>
   )
 }
 
-/** 新建 / 编辑表单。挂载时按 `mode` 初始化，不做后续同步（key 会保证重挂）。 */
 function ProviderForm({
   mode,
-  reservedIds,
-  protocols,
-  maxModels,
-  onCancel,
+  editing,
+  data,
+  discoverSaved,
+  discoverDraft,
+  onClose,
   onSaved,
 }: {
-  mode: FormMode
-  reservedIds: string[]
-  protocols: string[]
-  maxModels: number
-  onCancel: () => void
+  mode: "create" | "edit"
+  editing?: ProviderPublic
+  data: ProviderListResponse
+  discoverSaved: (providerId: string) => Promise<{
+    models: string[]
+    error: string | null
+  }>
+  discoverDraft: (input: {
+    base_url: string
+    protocol: string
+    api_key?: string
+  }) => Promise<{ models: string[]; error: string | null }>
+  onClose: () => void
   onSaved: () => void
 }) {
-  const editing = mode.kind === "edit" ? mode.provider : null
+  const creating = mode === "create"
 
   const [id, setId] = useState(editing?.id ?? "")
   const [label, setLabel] = useState(editing?.label ?? "")
   const [baseUrl, setBaseUrl] = useState(editing?.base_url ?? "")
-  const [protocol, setProtocol] = useState(editing?.protocol ?? protocols[0] ?? "openai-chat")
-  // 编辑时初始为空：空 = 不改密钥。这不是「忘了填」，是刻意的默认值。
-  const [apiKey, setApiKey] = useState("")
-  const [modelsText, setModelsText] = useState(
-    (editing?.models ?? []).join("\n")
+  const [protocol, setProtocol] = useState(
+    editing?.protocol ?? data.protocols[0] ?? "openai-chat"
   )
+  // 密钥只写不读：编辑态初始为空，留空提交 = 不改。
+  const [apiKey, setApiKey] = useState("")
+  const [revealKey, setRevealKey] = useState(false)
+  const [models, setModels] = useState<string[]>(editing?.models ?? [])
+  const [manualText, setManualText] = useState("")
+  const [manualOpen, setManualOpen] = useState(false)
+
+  const [discovery, setDiscovery] = useState<Discovery>({ phase: "idle" })
+  const [picked, setPicked] = useState<string[]>([])
+  const [filter, setFilter] = useState("")
+
   const [saving, setSaving] = useState(false)
-  const [discovering, setDiscovering] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const [saveError, setSaveError] = useState<string | null>(null)
 
   const trimmedId = id.trim()
-  const idTaken = !editing && reservedIds.includes(trimmedId)
-  const models = modelsText
-    .split("\n")
-    .map((line) => line.trim())
-    .filter((line) => line.length > 0)
+  const trimmedBaseUrl = baseUrl.trim()
+  const manualIds = parseManualIds(manualText)
+  const mergedModels = mergeModels(models, manualIds)
 
-  // 客户端只做「明显错」的拦截，真正的规则在服务端：
-  // 前后端各写一份正则必然漂移，所以这里只做空值与保留名的即时提示。
+  const idMalformed = creating && trimmedId !== "" && !PROVIDER_ID_PATTERN.test(trimmedId)
+  const idTaken =
+    creating &&
+    (data.reserved_ids.includes(trimmedId) ||
+      data.providers.some((item) => item.id === trimmedId))
+  const tooManyModels = mergedModels.length > data.max_models
   const canSave =
-    trimmedId.length > 0 &&
-    baseUrl.trim().length > 0 &&
-    !idTaken &&
-    !saving &&
-    models.length <= maxModels &&
-    (editing !== null || protocols.includes(protocol))
+    trimmedBaseUrl !== "" &&
+    (!creating || (trimmedId !== "" && !idMalformed && !idTaken)) &&
+    !tooManyModels &&
+    !saving
+
+  const discovered = discovery.phase === "ready" ? discovery.models : []
+  const filtered = discovered.filter((model) => {
+    const keyword = filter.trim().toLowerCase()
+    return keyword === "" || model.toLowerCase().includes(keyword)
+  })
 
   async function handleDiscover() {
-    if (!editing) {
-      // 还没保存过就没有可用的 base_url/api_key 组合 —— 密钥只在服务端。
-      // 所以「获取模型」必须先保存一次。这是「只写不读」的直接后果，说明白。
-      setError("先保存一次提供商，再回来获取模型（密钥不会回传到浏览器）")
+    if (trimmedBaseUrl === "") {
       return
     }
-    setDiscovering(true)
-    setError(null)
+    setDiscovery({ phase: "loading" })
+    setSaveError(null)
     try {
-      const result = await discoverProviderModels(editing.id)
+      const result = creating
+        ? await discoverDraft({
+            base_url: trimmedBaseUrl,
+            protocol,
+            // 空密钥不发这个字段：本地 LM Studio 不需要鉴权。
+            api_key: apiKey.trim() === "" ? undefined : apiKey.trim(),
+          })
+        : // 编辑态用服务端存着的密钥，密钥不出服务端。
+          await discoverSaved(editing?.id ?? "")
       if (result.error) {
-        setError(`获取失败：${result.error}`)
+        setDiscovery({ phase: "failed", message: result.error })
         return
       }
       if (result.models.length === 0) {
-        setError("上游没有返回任何模型")
+        setDiscovery({ phase: "failed", message: "上游没有返回任何模型" })
         return
       }
-      // 合并而不是覆盖：用户手填过的 ID 上游可能没有（自定义别名），
-      // 覆盖会把它抹掉。
-      const merged = [
-        ...new Set([
-          ...modelsText
-            .split("\n")
-            .map((line) => line.trim())
-            .filter((line) => line.length > 0),
-          ...result.models,
-        ]),
-      ]
-      setModelsText(merged.join("\n"))
-      toast.success(`获取到 ${result.models.length} 个模型`)
-    } catch (err) {
-      const apiError =
-        err instanceof ApiError ? err : new ApiError("internal_error", "获取失败")
-      setError(apiError.displayMessage)
-    } finally {
-      setDiscovering(false)
+      setDiscovery({ phase: "ready", models: result.models })
+      setPicked(result.models)
+      setFilter("")
+    } catch (error: unknown) {
+      setDiscovery({ phase: "failed", message: messageOf(error) })
+    }
+  }
+
+  function togglePicked(model: string) {
+    setPicked((current) =>
+      current.includes(model)
+        ? current.filter((item) => item !== model)
+        : [...current, model]
+    )
+  }
+
+  /** 两段式的第二段：把勾选的候选**合并**进要提交的列表。 */
+  function handleApplyDiscovery() {
+    const next = mergeModels(models, picked)
+    const added = next.length - models.length
+    setModels(next)
+    setDiscovery({ phase: "idle" })
+    setPicked([])
+    if (added > 0) {
+      toast.success(`已加入 ${added} 个模型`)
     }
   }
 
   async function handleSave() {
-    setSaving(true)
-    setError(null)
-    const payload: ProviderInput = {
-      id: trimmedId,
-      label: label.trim() || trimmedId,
-      base_url: baseUrl.trim(),
-      protocol,
-      api_key: apiKey.trim(),
-      models,
+    if (!canSave) {
+      return
     }
+    setSaving(true)
+    setSaveError(null)
     try {
-      if (editing) {
-        await updateProvider(editing.id, {
-          label: payload.label,
-          base_url: payload.base_url,
-          protocol: payload.protocol,
-          // 空串 = 不改（后端 PATCH 的约定），所以这里可以放心传。
-          api_key: payload.api_key,
-          models: payload.models,
+      if (creating) {
+        await createProvider({
+          id: trimmedId,
+          label: label.trim() === "" ? trimmedId : label.trim(),
+          base_url: trimmedBaseUrl,
+          protocol,
+          api_key: apiKey.trim(),
+          models: mergedModels,
         })
-        toast.success(`已更新 ${payload.label}`)
-      } else {
-        await createProvider(payload)
-        toast.success(`已创建 ${payload.label}`)
+        toast.success("已创建提供商")
+      } else if (editing) {
+        const patch: {
+          label?: string
+          base_url?: string
+          protocol?: string
+          models?: string[]
+          api_key?: string
+        } = {
+          label: label.trim() === "" ? editing.label : label.trim(),
+          base_url: trimmedBaseUrl,
+          protocol,
+          models: mergedModels,
+        }
+        // 留空 = 不改密钥。空串不是"清空密钥"（后端也没有这个语义）。
+        if (apiKey.trim() !== "") {
+          patch.api_key = apiKey.trim()
+        }
+        await updateProvider(editing.id, patch)
+        toast.success("已保存")
       }
       onSaved()
-    } catch (err) {
-      const apiError =
-        err instanceof ApiError
-          ? err
-          : new ApiError("internal_error", "保存失败")
-      setError(apiError.displayMessage)
+    } catch (error: unknown) {
+      setSaveError(messageOf(error))
+    } finally {
       setSaving(false)
     }
   }
 
   return (
-    /* 表单区用 field 淡底 + 大圆角，代替原来的"边框盒"：
-       Panel 是那层纸，这里只是纸上的一块可编辑区域，不再是第二层卡片。 */
-    <div className={cn(field, "flex flex-col gap-4 rounded-xl p-3.5")}>
-      <div className="flex items-center gap-1.5">
-        <SparklesIcon className="size-3.5 text-muted-foreground" />
-        <span className="text-[13.5px] font-medium tracking-tight">
-          {editing ? `编辑 ${editing.label}` : "新建提供商"}
-        </span>
-      </div>
+    <div
+      className={cn(
+        field,
+        "flex min-w-0 flex-col rounded-xl p-3.5 transition-colors duration-200 motion-reduce:transition-none"
+      )}
+    >
+      <FieldGroup className="gap-4">
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field className="gap-1.5">
+            <FieldLabel htmlFor="provider-id" className={formLabel}>
+              Provider ID
+            </FieldLabel>
+            <Input
+              id="provider-id"
+              value={id}
+              onChange={(event) => {
+                setId(event.target.value)
+              }}
+              disabled={!creating}
+              autoComplete="off"
+              spellCheck={false}
+              placeholder="deepseek"
+              className="font-mono text-[13px]"
+            />
+            <FieldDescription>
+              小写字母开头，可含数字与连字符，最长 32 位。创建后不能改。
+            </FieldDescription>
+            {idMalformed ? (
+              <FieldError>
+                ID 只能用小写字母、数字和连字符，且必须以字母开头。
+              </FieldError>
+            ) : idTaken ? (
+              <FieldError>
+                {data.reserved_ids.includes(trimmedId)
+                  ? "这是内置 ID，不能复用。"
+                  : "已经有同名提供商了。"}
+              </FieldError>
+            ) : null}
+          </Field>
 
-      <FieldGroup>
-        <Field>
-          <FieldLabel htmlFor="provider-id" className={formLabel}>
-            Provider ID
-          </FieldLabel>
-          <Input
-            id="provider-id"
-            value={trimmedId}
-            // 编辑时不让改 id：它是模型前缀，改了等于把已有的模型名全部作废，
-            // 用户还得回去重选模型。真想换就删了重建。
-            disabled={editing !== null}
-            onChange={(event) => {
-              setId(event.target.value)
-            }}
-            placeholder="acme-gateway"
-            autoComplete="off"
-            spellCheck={false}
-            className="font-mono text-[13px]"
-          />
-          <FieldDescription className="text-xs leading-relaxed">
-            小写字母开头，只能含小写字母、数字和连字符。同时是模型前缀
-            （<code className="font-mono">acme-gateway/gpt-4o-mini</code>）。
-          </FieldDescription>
-          {idTaken ? (
-            <FieldError>
-              这个名字是内置提供商保留的：{reservedIds.join("、")}
-            </FieldError>
-          ) : null}
-        </Field>
+          <Field className="gap-1.5">
+            <FieldLabel htmlFor="provider-label" className={formLabel}>
+              显示名称
+            </FieldLabel>
+            <Input
+              id="provider-label"
+              value={label}
+              onChange={(event) => {
+                setLabel(event.target.value)
+              }}
+              autoComplete="off"
+              placeholder="DeepSeek"
+            />
+            <FieldDescription>界面上显示的名字，留空则用 ID。</FieldDescription>
+          </Field>
+        </div>
 
-        <Field>
-          <FieldLabel htmlFor="provider-label" className={formLabel}>
-            显示名称
-          </FieldLabel>
-          <Input
-            id="provider-label"
-            value={label}
-            onChange={(event) => {
-              setLabel(event.target.value)
-            }}
-            placeholder="留空则用 ID"
-            className="text-[13px]"
-          />
-        </Field>
-
-        <Field>
-          <FieldLabel htmlFor="provider-url" className={formLabel}>
+        <Field className="gap-1.5">
+          <FieldLabel htmlFor="provider-base-url" className={formLabel}>
             API 地址
           </FieldLabel>
           <Input
-            id="provider-url"
+            id="provider-base-url"
             value={baseUrl}
             onChange={(event) => {
               setBaseUrl(event.target.value)
             }}
-            placeholder="https://gateway.example/v1"
             autoComplete="off"
             spellCheck={false}
+            placeholder="https://api.deepseek.com/v1"
             className="font-mono text-[13px]"
           />
-          <FieldDescription className="text-xs leading-relaxed">
-            到 <code className="font-mono">/v1</code> 为止，不带{" "}
+          <FieldDescription>
+            到 <code className="font-mono">/v1</code> 为止，不要带
             <code className="font-mono">/chat/completions</code>。
           </FieldDescription>
         </Field>
 
-        <Field>
+        <Field className="gap-1.5">
           <FieldLabel htmlFor="provider-protocol" className={formLabel}>
             API 协议
           </FieldLabel>
           <Select
             value={protocol}
-            onValueChange={setProtocol}
-            disabled={protocols.length <= 1}
+            onValueChange={(next) => {
+              setProtocol(next)
+            }}
           >
             <SelectTrigger
               id="provider-protocol"
@@ -547,108 +707,314 @@ function ProviderForm({
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              {protocols.map((item) => (
+              {data.protocols.map((item) => (
                 <SelectItem key={item} value={item}>
-                  {item === "openai-chat"
-                    ? "OpenAI Chat Completions"
-                    : item}
+                  {item}
                 </SelectItem>
               ))}
             </SelectContent>
           </Select>
-          {protocols.length <= 1 ? (
-            <FieldDescription className="text-xs">
-              目前只有这一种协议。
-            </FieldDescription>
-          ) : null}
-        </Field>
-
-        <Field>
-          <FieldLabel htmlFor="provider-key" className={formLabel}>
-            API 密钥
-          </FieldLabel>
-          <Input
-            id="provider-key"
-            // 同 token 输入框：用 text + CSS 遮蔽，避免被浏览器密码管理器接管。
-            type="text"
-            value={apiKey}
-            onChange={(event) => {
-              setApiKey(event.target.value)
-            }}
-            placeholder={
-              editing?.has_key
-                ? `已保存 ${editing.key_hint}，留空则不改`
-                : "粘贴该服务的 API 密钥"
-            }
-            autoComplete="off"
-            spellCheck={false}
-            className="font-mono text-[13px] [-webkit-text-security:disc]"
-          />
-          <FieldDescription className="text-xs leading-relaxed">
-            仅存在服务端，不回传到浏览器；这里留空提交表示不修改。
+          <FieldDescription>
+            目前只有 OpenAI 兼容的一种，选了就会按它拼请求。
           </FieldDescription>
         </Field>
 
-        <Separator className="bg-border/60" />
-
-        <Field>
-          <div className="flex items-center justify-between gap-2">
-            <FieldLabel htmlFor="provider-models" className={formLabel}>
-              模型目录
-            </FieldLabel>
+        <Field className="gap-1.5">
+          <FieldLabel htmlFor="provider-api-key" className={formLabel}>
+            API 密钥
+          </FieldLabel>
+          <div className="relative">
+            <Input
+              id="provider-api-key"
+              value={apiKey}
+              onChange={(event) => {
+                setApiKey(event.target.value)
+              }}
+              // type 保持 text，用 -webkit-text-security 遮住：
+              // 密码框会招来浏览器密码管理器的自动填充，把 API 密钥当登录密码存。
+              type="text"
+              autoComplete="off"
+              spellCheck={false}
+              placeholder={
+                editing?.has_key
+                  ? `已保存 ${editing.key_hint}，留空则不改`
+                  : "粘贴该服务的 API 密钥"
+              }
+              className={cn(
+                "pr-9 font-mono text-[13px]",
+                !revealKey && "[-webkit-text-security:disc]"
+              )}
+            />
             <Button
               type="button"
               variant="ghost"
-              size="xs"
-              className="text-muted-foreground"
-              disabled={discovering}
+              size="icon-xs"
+              aria-label={revealKey ? "隐藏密钥" : "显示密钥"}
+              className="absolute top-1/2 right-1 -translate-y-1/2 text-muted-foreground"
+              onClick={() => {
+                setRevealKey((current) => !current)
+              }}
+            >
+              {revealKey ? <EyeOffIcon /> : <EyeIcon />}
+            </Button>
+          </div>
+          <FieldDescription>
+            只写不读：服务端只回传形如{" "}
+            <code className="font-mono">sk-…a1b2</code> 的掩码。本地的 LM
+            Studio 之类如果不校验密钥，这里留空即可。
+          </FieldDescription>
+        </Field>
+
+        <div className="flex min-w-0 flex-col gap-2 border-t border-border/60 pt-3">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div className="min-w-0">
+              <p className="text-[13px] leading-snug">模型目录</p>
+              <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+                从上游的 <code className="font-mono">/v1/models</code>{" "}
+                拉一份候选，勾选后「更新列表」才会写进要提交的清单。
+              </p>
+            </div>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="shrink-0 px-2 text-[11px] text-muted-foreground"
+              disabled={trimmedBaseUrl === "" || discovery.phase === "loading"}
               onClick={() => void handleDiscover()}
             >
-              {discovering ? (
+              {discovery.phase === "loading" ? (
                 <LoaderCircleIcon className="animate-spin" />
-              ) : null}
+              ) : (
+                <DownloadIcon />
+              )}
               获取可用模型
             </Button>
           </div>
-          <Textarea
-            id="provider-models"
-            value={modelsText}
-            onChange={(event) => {
-              setModelsText(event.target.value)
-            }}
-            rows={4}
-            placeholder={"每行一个模型 ID，例如：\ngpt-4o-mini\nqwen-plus"}
-            spellCheck={false}
-            className="min-h-20 resize-y font-mono text-[11px]"
-          />
-          <FieldDescription className="text-xs leading-relaxed">
-            {models.length > 0
-              ? `${models.length} 个模型（上限 ${maxModels}）`
-              : "不填也可以：目录外的 ID 仍可直接在请求里发送。"}
-          </FieldDescription>
-        </Field>
+
+          {discovery.phase === "loading" ? (
+            <p className="text-[11px] leading-relaxed text-muted-foreground">
+              正在向上游询问模型…
+            </p>
+          ) : null}
+
+          {discovery.phase === "failed" ? (
+            <SettingsNote tone="warning">{discovery.message}</SettingsNote>
+          ) : null}
+
+          {discovery.phase === "ready" ? (
+            <div className="flex min-w-0 flex-col gap-2 rounded-xl bg-background/60 p-2.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <Input
+                  value={filter}
+                  onChange={(event) => {
+                    setFilter(event.target.value)
+                  }}
+                  placeholder="筛选模型 ID"
+                  autoComplete="off"
+                  spellCheck={false}
+                  className="h-7 min-w-40 flex-1 font-mono text-[11px]"
+                />
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  className="text-muted-foreground"
+                  onClick={() => {
+                    setPicked(filtered)
+                  }}
+                >
+                  全选
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  className="text-muted-foreground"
+                  onClick={() => {
+                    setPicked([])
+                  }}
+                >
+                  清空
+                </Button>
+              </div>
+
+              <div className="flex max-h-48 flex-col gap-0.5 overflow-y-auto">
+                {filtered.length === 0 ? (
+                  <p className="px-1 py-2 text-[11px] text-muted-foreground">
+                    没有匹配「{filter}」的模型。
+                  </p>
+                ) : (
+                  filtered.map((model) => (
+                    <label
+                      key={model}
+                      className="flex cursor-pointer items-center gap-2 rounded-lg px-1.5 py-1 transition-colors duration-200 hover:bg-foreground/[0.04] motion-reduce:transition-none"
+                    >
+                      <Checkbox
+                        checked={picked.includes(model)}
+                        onCheckedChange={() => {
+                          togglePicked(model)
+                        }}
+                      />
+                      <span className="truncate font-mono text-[11px] text-muted-foreground">
+                        {model}
+                      </span>
+                    </label>
+                  ))
+                )}
+              </div>
+
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] text-muted-foreground">
+                  已选 {picked.length} / {discovered.length} 个
+                </span>
+                <div className="flex items-center gap-1">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    className="text-muted-foreground"
+                    onClick={() => {
+                      setDiscovery({ phase: "idle" })
+                      setPicked([])
+                    }}
+                  >
+                    取消
+                  </Button>
+                  <Button
+                    type="button"
+                    size="xs"
+                    disabled={picked.length === 0}
+                    className="bg-foreground text-background hover:bg-foreground/90"
+                    onClick={handleApplyDiscovery}
+                  >
+                    更新列表
+                  </Button>
+                </div>
+              </div>
+            </div>
+          ) : null}
+
+          {mergedModels.length === 0 ? (
+            <div className="flex flex-col gap-1 rounded-xl border border-dashed border-border/60 px-3 py-3">
+              <p className="text-[13px] leading-snug">还没有任何模型</p>
+              <p className="text-xs leading-relaxed text-muted-foreground">
+                模型选择器中将不显示任何模型；目录外 ID 仍可直接发送。
+              </p>
+            </div>
+          ) : (
+            <div className="flex flex-wrap items-center gap-1">
+              {mergedModels.map((model) => {
+                const fromManual = manualIds.includes(model)
+                const removable = models.includes(model)
+                return (
+                  <Chip
+                    key={model}
+                    tone="neutral"
+                    title={
+                      removable
+                        ? "点击移除"
+                        : "来自手填清单，清掉下面文本框里的那一行即可"
+                    }
+                    className={cn(
+                      "font-mono",
+                      removable && "cursor-pointer hover:bg-foreground/[0.10]"
+                    )}
+                  >
+                    {removable ? (
+                      <button
+                        type="button"
+                        className="cursor-pointer"
+                        onClick={() => {
+                          setModels((current) =>
+                            current.filter((item) => item !== model)
+                          )
+                        }}
+                      >
+                        {model}
+                      </button>
+                    ) : (
+                      <span>{model}</span>
+                    )}
+                    {fromManual && !removable ? (
+                      <span className="text-[11px] opacity-60">手填</span>
+                    ) : null}
+                  </Chip>
+                )
+              })}
+              <span className="font-mono text-[11px] text-muted-foreground">
+                共 {mergedModels.length} / {data.max_models}
+              </span>
+            </div>
+          )}
+
+          <Collapsible open={manualOpen} onOpenChange={setManualOpen}>
+            <CollapsibleTrigger
+              type="button"
+              className="inline-flex w-fit items-center gap-1 rounded-full px-1.5 py-0.5 text-[11px] text-muted-foreground transition-colors duration-200 hover:bg-foreground/[0.04] hover:text-foreground motion-reduce:transition-none"
+            >
+              <ChevronRightIcon
+                className={cn(
+                  "size-3 transition-transform duration-200 motion-reduce:transition-none",
+                  manualOpen && "rotate-90"
+                )}
+              />
+              手填模型 ID（每行一个）
+            </CollapsibleTrigger>
+            <CollapsibleContent className={collapsePanel}>
+              <div className="flex flex-col gap-1.5 pt-2">
+                <Textarea
+                  value={manualText}
+                  onChange={(event) => {
+                    setManualText(event.target.value)
+                  }}
+                  spellCheck={false}
+                  placeholder={"qwen2.5-7b-instruct\nbge-m3"}
+                  className="min-h-20 font-mono text-[11px]"
+                />
+                <p className="text-[11px] leading-relaxed text-muted-foreground">
+                  目录外的 ID 也能直接用：LM Studio 的{" "}
+                  <code className="font-mono">/v1/models</code>{" "}
+                  不区分 embedding / rerank / chat，漏掉的模型在这里补。
+                  保存时合并进列表（已解析 {manualIds.length} 个）。
+                </p>
+              </div>
+            </CollapsibleContent>
+          </Collapsible>
+
+          {tooManyModels ? (
+            <FieldError>
+              模型数超过上限 {data.max_models} 个，请先删掉一些。
+            </FieldError>
+          ) : null}
+        </div>
       </FieldGroup>
 
-      {error ? <FieldError>{error}</FieldError> : null}
+      {saveError ? (
+        <div className="mt-3">
+          <SettingsNote tone="warning">{saveError}</SettingsNote>
+        </div>
+      ) : null}
 
-      <div className="flex items-center justify-end gap-2">
+      <div className="mt-3 flex items-center justify-end gap-2 border-t border-border/60 pt-3">
         <Button
+          type="button"
           variant="ghost"
           size="sm"
           className="text-muted-foreground"
           disabled={saving}
-          onClick={onCancel}
+          onClick={onClose}
         >
           取消
         </Button>
         <Button
+          type="button"
           size="sm"
           className="bg-foreground text-background hover:bg-foreground/90"
           disabled={!canSave}
           onClick={() => void handleSave()}
         >
           {saving ? <LoaderCircleIcon className="animate-spin" /> : null}
-          {editing ? "保存" : "创建提供商"}
+          {creating ? "创建提供商" : "保存"}
         </Button>
       </div>
     </div>

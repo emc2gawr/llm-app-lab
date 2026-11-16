@@ -60,6 +60,9 @@ export type ErrorCode =
   | "invalid_mcp_server"
   | "mcp_server_conflict"
   | "mcp_server_not_found"
+  // 设置弹窗「向量与精排」：填的组合不合法是 422，设置文件坏到读不出来是 503。
+  | "invalid_rag_settings"
+  | "rag_settings_unavailable"
   | "app_error"
   | "internal_error"
 
@@ -292,6 +295,13 @@ export type RecentUsage = {
   cost_usd: number
   latency_ms: number
   total_tokens: number
+  /**
+   * 记账时刻（Unix 纪元秒）。
+   *
+   * 语义边界：流式那条记的是**收尾**时刻（usage 在最后一帧才拿到），不是首字时刻；
+   * 单次调用的快慢仍看 `latency_ms`，两者不是一回事。
+   */
+  created_at: number
 }
 
 export type UsageSnapshot = {
@@ -636,8 +646,17 @@ export async function fetchMetrics(signal?: AbortSignal): Promise<string> {
   return await response.text()
 }
 
-export function fetchUsage(signal?: AbortSignal): Promise<UsageSnapshot> {
-  return request<UsageSnapshot>("/admin/usage", { signal })
+/**
+ * 进程内累计用量与最近调用明细。
+ *
+ * `recent` 放在第二个参数而不是第一个，是为了不打破既有调用点
+ * `fetchUsage(controller.signal)`；省略时后端默认 20 条。
+ */
+export function fetchUsage(
+  signal?: AbortSignal,
+  recent?: number
+): Promise<UsageSnapshot> {
+  return request<UsageSnapshot>("/admin/usage", { query: { recent }, signal })
 }
 
 export function fetchResilience(
@@ -782,6 +801,126 @@ export function discoverProviderModels(
     `/admin/providers/${encodeURIComponent(providerId)}/models:discover`,
     { method: "POST", signal }
   )
+}
+
+/**
+ * 草稿态发现：拿**表单里还没保存**的地址与密钥去问一次 `/models`。
+ *
+ * 为什么需要它：填完地址点「获取可用模型」时 provider 还不存在，走不了
+ * `/admin/providers/{id}/models:discover`。这个端点只把参数用于这一次请求，
+ * **不落盘、不进日志**，密钥用完即弃。
+ *
+ * 同样是 POST：对外部世界有副作用、响应不该被缓存（与上面的理由一致）。
+ */
+export type DraftDiscoverInput = {
+  base_url: string
+  protocol: string
+  api_key?: string
+}
+
+export function discoverDraftProviderModels(
+  input: DraftDiscoverInput,
+  signal?: AbortSignal
+): Promise<DiscoverModelsResponse> {
+  return request<DiscoverModelsResponse>("/admin/providers/models:discover", {
+    method: "POST",
+    body: input,
+    signal,
+  })
+}
+
+// ---------------------------------------------------------------------------
+// 设置 · 向量与精排（运行期可改，落 data/rag.json）
+// ---------------------------------------------------------------------------
+
+/**
+ * 库里的向量和当前配置对不对得上。
+ *
+ * `unknown` 不是「一致」也不是「不一致」，而是**没连数据库、核对不了**：
+ * 没有 postgres 时界面必须说「无法核对」，而不是默认显示绿色。
+ */
+export type RagIndexState = "fresh" | "stale" | "unknown"
+
+export type RagIndexStatus = {
+  state: RagIndexState
+  /** 库里出现过的 embedding 模型名（去重）。`stale` 时至少两个。 */
+  models: string[]
+  /** 已入库文档数；`unknown` 时是 0（没有意义，别显示）。 */
+  documents: number
+}
+
+export type RagEmbeddingProvider = "api" | "local" | "hash"
+export type RagRerankProvider = "api" | "local"
+
+export type RagSettingsResponse = {
+  embedding_provider: RagEmbeddingProvider
+  /** 真正会被调用的那个模型名（走 embedder 对象，不是 `.env` 里那个可能没用上的字段）。 */
+  embedding_model: string
+  dim: number
+  rerank_provider: RagRerankProvider
+  rerank_model: string
+  rerank_candidates: number
+  rerank_enabled: boolean
+  /** 被 `data/rag.json` 覆盖的字段名；空数组 = 全部来自 `.env`。 */
+  overridden: string[]
+  index: RagIndexStatus
+}
+
+/**
+ * PUT 的语义：字段缺省（`undefined`）表示不改；传 `null` 表示**清掉这条覆盖**、
+ * 回落到 `.env`。两者必须分开，否则「我只想改 rerank，结果把 embedding 也重写了」。
+ */
+export type RagSettingsInput = Partial<{
+  embedding_provider: RagEmbeddingProvider
+  embedding_model: string | null
+  rerank_provider: RagRerankProvider
+  rerank_model: string | null
+  rerank_candidates: number
+  rerank_enabled: boolean
+}>
+
+export function fetchRagSettings(
+  signal?: AbortSignal
+): Promise<RagSettingsResponse> {
+  return request<RagSettingsResponse>("/admin/settings/rag", { signal })
+}
+
+export function saveRagSettings(
+  input: RagSettingsInput,
+  signal?: AbortSignal
+): Promise<RagSettingsResponse> {
+  return request<RagSettingsResponse>("/admin/settings/rag", {
+    method: "PUT",
+    body: input,
+    signal,
+  })
+}
+
+/** 清掉全部覆盖、整份回落到 `.env`。与工作目录「清空单独一个动作」同一套理由。 */
+export function clearRagSettings(
+  signal?: AbortSignal
+): Promise<RagSettingsResponse> {
+  return request<RagSettingsResponse>("/admin/settings/rag", {
+    method: "DELETE",
+    signal,
+  })
+}
+
+/**
+ * 问一次「这个后端现在有哪些模型」。POST 的理由同上。
+ *
+ * 注意它列的是**该服务上跑着的全部模型**，不区分 embedding / reranker / chat
+ * —— LM Studio 的 `/v1/models` 没有类型字段，界面只能让用户自己挑。
+ */
+export function discoverRagModels(
+  provider: RagEmbeddingProvider | RagRerankProvider,
+  signal?: AbortSignal
+): Promise<DiscoverModelsResponse> {
+  return request<DiscoverModelsResponse>("/admin/settings/rag/models:discover", {
+    method: "POST",
+    body: { provider },
+    signal,
+  })
 }
 
 // ---------------------------------------------------------------------------

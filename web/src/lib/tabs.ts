@@ -22,7 +22,6 @@
  */
 
 import {
-  ActivityIcon,
   DatabaseIcon,
   MessageSquareIcon,
   MessageSquareQuoteIcon,
@@ -30,7 +29,7 @@ import {
   type LucideIcon,
 } from "lucide-react"
 
-export type TabId = "chat" | "knowledge" | "search" | "ask" | "ops"
+export type TabId = "chat" | "knowledge" | "search" | "ask"
 
 export type TabDef = {
   id: TabId
@@ -39,13 +38,16 @@ export type TabDef = {
   /** 顶栏按钮的原生提示文字，一句话。 */
   description: string
   icon: LucideIcon
-  group: "ask" | "ops"
+  /**
+   * 只保留一个分组。原来还有 `"ops"`，随着「运行状态」页被删掉就空了 ——
+   * 留一个只有一项的 `TAB_GROUPS` 是为了让渲染端不用改（它按组遍历）。
+   */
+  group: "ask"
 }
 
 /** 分组顺序与标题。侧栏按这个顺序渲染。 */
 export const TAB_GROUPS: Array<{ id: TabDef["group"]; label: string }> = [
   { id: "ask", label: "对话与检索" },
-  { id: "ops", label: "运行" },
 ]
 
 export const TABS: TabDef[] = [
@@ -76,13 +78,6 @@ export const TABS: TabDef[] = [
     description: "带引用的回答",
     icon: MessageSquareQuoteIcon,
     group: "ask",
-  },
-  {
-    id: "ops",
-    title: "运行状态",
-    description: "用量与运行指标",
-    icon: ActivityIcon,
-    group: "ops",
   },
 ]
 

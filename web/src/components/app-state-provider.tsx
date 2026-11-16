@@ -30,7 +30,9 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
   const [health, setHealth] = useState<HealthState>({ phase: "loading" })
   const [token, setToken] = useState<string>(() => getApiToken())
   const [settingsOpen, setSettingsOpen] = useState(false)
-  const [settingsTab, setSettingsTab] = useState<SettingsTab>("token")
+  // 初值 "providers" 而不是 "token"：令牌页只在后端启用鉴权时存在，默认指向
+  // 一个可能不存在的页会让打开瞬间闪一下再纠正。提供商页永远在。
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>("providers")
   // 递增的 nonce 让 refreshHealth 能强制重跑 effect，而不用把 fetch 逻辑
   // 复制一份到回调里（那份副本迟早会和 effect 里的版本不一致）。
   const [probeNonce, setProbeNonce] = useState(0)
@@ -142,8 +144,9 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
       // 观察到成功：只有当前显示"未连接"时才值得重探一次去拿
       // service/version 那两行详情（只看到一个 200 拼不出 payload）。
       // 用 ref 读当前 phase 而不是把 health 放进依赖：后者会让本回调的身份
-      // 随 health 变化，而它又是 ops 页 effect 的依赖 —— 失败一次就会多打
-      // 一轮请求（改口 → 身份变 → effect 重跑 → 再失败）。
+      // 随 health 变化，而它又是每个数据 hook（`use-providers`、`use-index-info`、
+      // `use-usage-data` 等）effect 的依赖 —— 失败一次就会多打一轮请求
+      // （改口 → 身份变 → effect 重跑 → 再失败）。
       if (healthPhaseRef.current === "error") {
         setHealth({ phase: "loading" })
         setProbeNonce((current) => current + 1)

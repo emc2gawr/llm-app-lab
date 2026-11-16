@@ -92,17 +92,25 @@ export type AppStateValue = {
 }
 
 /**
- * 设置抽屉的三页。
+ * 设置面板的五个分区，按左栏自上而下的顺序排。
  *
  * - `providers`：模型提供商（运行时登记第三方 OpenAI 兼容网关）
+ * - `rag`：向量与精排（embedding / reranker 用哪个后端、哪个模型）
  * - `mcp`：MCP 服务器（把别人写好的一套工具接进来给模型用）
- * - `token`：访问令牌，**只在后端配了 `API_TOKEN` 时才显示**（见
- *   settings-sheet.tsx）：没配时那一栏填什么都不影响任何请求，是纯噪音。
+ * - `usage`：使用量与账单（本进程启动以来的 token、成本、延迟与最近调用）
+ * - `token`：访问令牌，**只在后端配了 `API_TOKEN` 时才显示**
+ *   （见 `settings-dialog.tsx` 的 `NAV_GROUPS`）：没配时那一栏填什么都不
+ *   影响任何请求，是纯噪音。
+ *
+ * 2026-11-16：从「右侧抽屉 + 顶部三个 tab」改成「居中大弹窗 + 左栏分类导航」。
+ * 原来的 `ops` 页（运行状态）已删除，它的主体「用量与账单」变成了这里的
+ * `usage` 分区 —— 这也是 `usage` 排在 `mcp` 之后而不是最前的原因：它继承的是
+ * 那一页的位置，不是凭空新增的一页。
  *
  * **工作目录不在这里**：它决定模型能读哪些文件，属于「这次提问要不要用
  * 工具」的一部分，入口在输入框左下角（只有任务档出现）。
  */
-export type SettingsTab = "token" | "providers" | "mcp"
+export type SettingsTab = "providers" | "rag" | "mcp" | "usage" | "token"
 
 export const AppStateContext = createContext<AppStateValue | null>(null)
 

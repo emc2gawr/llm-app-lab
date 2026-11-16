@@ -34,7 +34,8 @@ type TopBarProps = {
 }
 
 export function TopBar({ tab }: TopBarProps) {
-  const { health, refreshHealth, openSettings, authRequired } = useAppState()
+  const { health, refreshHealth, refreshWorkspace, openSettings, authRequired } =
+    useAppState()
   const status = describeHealth(health)
   const Icon = tab.icon
 
@@ -77,10 +78,16 @@ export function TopBar({ tab }: TopBarProps) {
           <span className="max-w-40 truncate">{status.label}</span>
         </span>
 
+        {/* 一次点击要把"靠后端读出来的东西"都对齐：健康检查之外还有工作目录
+            （目录可能在会话期间被删掉，chip 上会一直挂着旧状态）。提供商与 MCP
+            不在这里刷 —— 它们只在设置弹窗的分区里用，分区自己带重试。 */}
         <Button
           variant="ghost"
           size="icon-sm"
-          onClick={refreshHealth}
+          onClick={() => {
+            refreshHealth()
+            refreshWorkspace()
+          }}
           disabled={health.phase === "loading"}
           aria-label="重新检测连接"
           title="重新检测连接"

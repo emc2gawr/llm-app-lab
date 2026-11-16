@@ -30,7 +30,7 @@ SidebarProvider
     ├ 分隔线          mx-2 my-1 h-px bg-border/60
     ├ 「新对话」整行   isActive = activeTab === "chat"
     ├ ChatSessionNav  话题列表（今天 / 昨天分组），吃掉剩余高度
-    └ SidebarFooter   NavUser：两行「设置」+ 副标题「3 个供应商 · 运行状态」
+    └ SidebarFooter   NavUser：两行「设置」+ 副标题「3 个提供商」，点一下直接开弹窗
  └ SidebarInset
     ├ TopBar         h-12，无底色无下边框（内容区已是一整片）
     ├ 内容区          flex-1 overflow-y-auto，**不加任何 padding**
@@ -40,8 +40,9 @@ SidebarProvider
 四条结构纪律：
 
 1. **导航只剩三项**（知识库/检索/问答）。「对话」通过「新对话」+ 话题条目进入；
-   「运行状态」「模型提供商」「MCP 服务器」三件**平级**放在 NavUser 菜单里
-   （页脚点击「设置」展开）—— 它们不是并列的侧栏导航目标。
+   配置与运营信息（模型提供商 / 向量与精排 / MCP 服务器 / 使用量与账单 / 访问令牌）
+   全部收在页脚那个「设置」按钮后面 —— **点一下直接打开居中弹窗**，中间没有
+   下拉菜单（2026-11-16 按用户要求删掉，见 §9.6）。它们不是并列的侧栏导航目标。
 2. **内容区不加 padding**。每一页自己在最外层写 `mx-auto w-full max-w-[Nrem] px-6`，
    居中相对视口成立。在这个容器上加 `p-3` 会让居中偏一个缩进量，设计稿对不上。
 3. **窄屏导航是 flex 子项，不是 `fixed`**。`MobileTabBar` 自己占 56px 高度，
@@ -258,8 +259,114 @@ bash /mnt/e/learn/_webui_stage/ops/aui-lint-rules.sh
   它改不动，`matchMedia` 的订阅只能在 effect 里同步 setState）
 - **新增的 0 个依赖**
 - **`web/src/components/ui/*.tsx` 仍是 33 个文件**（不许加也不许删）
-- 不碰 `src/lab/**`（后端）、不碰 `web/src/lib/api.ts`（协议层）
+- ~~不碰 `src/lab/**`（后端）、不碰 `web/src/lib/api.ts`（协议层）~~
+  **这条只在纯外观改动时成立**。2026-11-16 的设置在需求上必须改后端
+  （运行期换 embedding / reranker 模型），突破的范围与理由见 §9.4
 - 目视验收：`bash /mnt/e/learn/_webui_stage/ops/aui-live2.sh`（API **8000** +
   vite **5173**，proxy 只认 8000），截图必须用
   `browser_take_screenshot({scale:"device"})` —— 本机 DPR 1.75，
   `scale:"css"` 会让 1px 边框在截图上消失（是失真不是缺陷）
+
+## 9. 2026-11-16：设置面板改成居中弹窗
+
+这一轮把「右侧抽屉 + 顶部三个 tabs」换成 unsloth / DeepSeek Harness 那种
+**居中大弹窗 + 左侧分类导航 + 右侧分节内容**，并顺带重做了模型提供商页、
+新增了「向量与精排」「使用量与账单」两个分区、删掉了原来的「运行状态」整页。
+
+### 9.1 `ui/` 仍是 33 个文件 —— 居中弹窗复用了 `sheet.tsx`
+
+没有新建 `ui/dialog.tsx`（那会是第 34 个）。`sheet.tsx` 本身就是 `radix-ui`
+的 `Dialog` 封装，居中只是另一组定位类，所以给 `SheetContent` 的 `side` 加了
+第四个之外的取值：`"center"`。
+
+关键是 `data-side={side}` 写在元素上，所有 `data-[side=*]:*` 是**元素属性
+选择器**而不是 Radix 状态 —— 加一段 `data-[side=center]:*` 就干净地生效了，
+不需要和已有的 `data-[side=right]:*`（`inset-y-0` / `right-0` / `h-full` /
+`w-full` / `sm:w-3/4` / `sm:max-w-lg`）在 tailwind-merge 里硬碰硬。
+
+全站仍然只有一套 Dialog 实现，焦点捕获 / Esc / `aria-modal` 不用写第二遍。
+
+### 9.2 设置弹窗的焦点回焦：`onOpenAutoFocus` 捕获 + `onCloseAutoFocus` 归还
+
+**踩过的坑（两次）**：
+
+1. 一开始把「记住谁打开了我」写在 `onOpenChange(true)` 里。但设置弹窗是
+   **受控**的（`open={settingsOpen}`），由 `openSettings(tab)` 直接 setState
+   打开，`onOpenChange(true)` **从不触发** → `openerRef` 永远是 `null`。
+2. 归还焦点用 `requestAnimationFrame` 也不行：Radix 在**退场动画结束后**才跑
+   自己的 `onCloseAutoFocus`，它晚于那一帧，会把刚还回去的焦点冲成 `BODY`。
+
+正确做法（现在的实现）：
+- 在 `onOpenAutoFocus` 里捕获 `document.activeElement` —— 这一刻焦点还在
+  触发者身上，是唯一可靠的捕获点；
+- 在 `onCloseAutoFocus` 里 `event.preventDefault()` 后自己 `opener.focus()`，
+  抢在 Radix 默认行为（找不存在的 `DialogTrigger`）之前。
+
+### 9.3 浅色主题的 `--chart-1..5` 改成灰阶
+
+`ui/analytics-chart.tsx` 的注释一直写着「本项目主题是纯 neutral（`--chart-1..5`
+全是灰阶）」，但那只在**深色**成立。浅色仍是 shadcn 默认的彩色（橙 / 青 / 蓝 /
+黄 / 琥珀），而 `DEFAULT_GRADIENT` 取 `--chart-2` → `--chart-4`，正好是青→黄的
+**装饰性渐变**，违反规则 5「颜色只标状态，不标装饰」。
+
+现在浅色五档是镜像灰阶 `oklch(0.28/0.4/0.5/0.58/0.66 0 0)`，白底对比度
+14.59 / 9.21 / 6.00 / 4.28 / 3.11，渐变两端都过 WCAG 3:1。深色五档不动
+（16.97 / 11.96 / 8.85 / 6.15 / 4.49）。
+
+### 9.4 §8 的纪律被突破了：本轮**碰了后端与协议层**
+
+§8 原来写「不碰 `src/lab/**`、不碰 `web/src/lib/api.ts`」——那条是**W8 的 UI
+重构阶段纪律**，前提是「这一轮只动外观」。本轮不是：用户要的是「设置里能选
+向量模型 / 精排模型，可以接本地也可以接 API」，这必须有运行期可改的后端配置。
+所以突破是需求带来的，不是走偏：
+
+- `src/lab/` 新增 `rag_settings.py`（落 `data/rag.json`）与
+  `api/rag_settings_routes.py`（`GET/PUT/DELETE /admin/settings/rag` +
+  `POST /admin/settings/rag/models:discover`），改了 `api/errors.py`、
+  `core/errors.py`、`api/rag_deps.py`、`rag/rerank/pipeline.py`、`api/main.py`、
+  `api/provider_routes.py`（草稿态发现）、`core/usage.py`（`UsageRecord` 加
+  `created_at`）
+- `web/src/lib/api.ts` 加了两类契约：RAG 设置（`fetchRagSettings` /
+  `saveRagSettings` / `clearRagSettings` / `discoverRagModels`）与草稿态发现
+  （`discoverDraftProviderModels`）；`RecentUsage` 加 `created_at`
+
+**没有破的三条**：`ui/*.tsx` 仍 33 个、0 个新依赖、lint 仍 10 warnings /
+0 errors（154 files，基线 149）。
+
+### 9.5 「运行状态」整页删除
+
+`web/src/features/ops/` 四个文件 986 行整体删除，`TabId` 从五值收到四值
+（`chat` / `knowledge` / `search` / `ask`）。使用量与账单**不再是独立页面**，
+作为设置弹窗的一个分区存在（`web/src/features/usage/`）。
+
+连带的影响：`use-ops-data.ts` 是全站唯一持续打后端的钩子，它的
+`reportHealth` 纠正能力由 `features/usage/use-usage-data.ts` 接过（同样只在
+`network_error` 时报 `false`，401 说明后端活着，不能报）。
+
+### 9.6 页脚「设置」不再弹下拉菜单
+
+页脚那个「设置」原来展开一个 `DropdownMenu`：顶部一行后端状态，中间五个分区
+入口（模型提供商 / 向量与精排 / MCP 服务器 / 使用量与账单 / 访问令牌），底部
+一条「重新检测」。现在**点一下直接打开居中弹窗**，落在「模型提供商」分区。
+
+三条理由：
+
+1. **同一件事被选了两遍**。菜单里那五项在弹窗左栏都是同一个集合，用户还得先
+   认出「我要的那件事在菜单第几行」，再在弹窗里确认高亮对不对。
+2. **菜单会糊住内容**。它是侧栏最底下一行往上弹的，展开高度正好盖住对话输入框
+   左下角（工作目录 chip 就在那儿）—— 而这个 chip 恰恰是最常看的位置之一。
+3. **「重新检测」不需要这一层**。顶栏本来就有 `RefreshCwIcon`，而且旁边常显
+   状态圆点，比菜单顶部那行状态更容易看见。菜单删掉后，那颗按钮补上了
+   `refreshWorkspace()`（原来「重新检测」会顺带刷工作目录），语义仍然是"把
+   界面上靠后端读出来的东西对齐一遍"。
+
+连带删掉的东西：
+
+- `use-mcp-servers.ts` 的 `enabled` 选项。它的唯一用途是让页脚菜单在展开前
+  不拉列表，菜单没了这个分支就永远走 `true`，留着只会让人以为它还有用。
+- 页脚按钮上的 `ChevronsUpDownIcon`（暗示"这里能展开"的箭头）。既然点了就跳
+  弹窗，箭头会误导成"先展开再说"，所以只留 `SettingsIcon`。
+
+窄屏还有一处必须保住的顺序：**先 `setOpenMobile(false)` 再 `openSettings()`**。
+窄屏侧栏本身就是 `SidebarProvider` 里那个 `Sheet`，同样是 `z-50`；不收起的话
+它和后打开的弹窗会叠在一起，用户看到的是两个遮罩。
