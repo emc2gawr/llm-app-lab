@@ -216,8 +216,6 @@ class Conversation(Base):
 
     __tablename__ = "conversations"
 
-    __tablename__ = "conversations"
-
     id: Mapped[uuid.UUID] = mapped_column(
         PgUUID(as_uuid=True),
         primary_key=True,
