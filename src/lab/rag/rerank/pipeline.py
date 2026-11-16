@@ -28,9 +28,10 @@ from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from typing import Any, Final, Protocol, cast
 
-from lab.core.config import Settings, get_settings
+from lab.core.config import Settings
 from lab.rag.errors import RerankError, RerankNotConfiguredError
 from lab.rag.rerank.client import RerankClient
+from lab.rag_settings import effective_settings
 
 logger = logging.getLogger(__name__)
 
@@ -107,7 +108,7 @@ def _make_client(settings: Settings) -> RerankCallable:
     return RerankClient.from_settings(settings)
 
 
-def rerank_model_name(settings: Settings) -> str | None:
+def rerank_model_name(settings: Settings | None = None) -> str | None:
     """当前生效的重排模型名；`RERANK_ENABLED=false` 时为 None。
 
     走 `_make_client(...).model` 而不是照 `settings.rerank_model` 拼字符串：
@@ -116,10 +117,15 @@ def rerank_model_name(settings: Settings) -> str | None:
     （见 `lab.rag.embedding.base.Embedder.model` 的注释），这次不重犯。
 
     构造客户端不发网络请求，所以可以安全地用在只读端点里。
+
+    `settings` 缺省时取 `effective_settings()`（`.env` + `data/rag.json` 的覆盖）：
+    设置页里改了精排模型，只读端点立刻显示新名字。显式传入的 `settings` 优先，
+    这样测试与 `rerank_hits(settings=...)` 的语义保持一致。
     """
-    if not settings.rerank_enabled:
+    resolved = settings if settings is not None else effective_settings()
+    if not resolved.rerank_enabled:
         return None
-    return _make_client(settings).model
+    return _make_client(resolved).model
 
 
 def _overlap_ratio(before: Sequence[RerankableHit], after: Sequence[RerankableHit]) -> float:
@@ -144,7 +150,9 @@ async def rerank_hits[HitT: RerankableHit](
     if top_n <= 0:
         raise ValueError(f"top_n 必须是正数，收到 {top_n}")
 
-    resolved = settings or get_settings()
+    # 缺省取「`.env` + `data/rag.json`」的合成结果：设置页里调了候选数/开关，
+    # 下一个请求就该照新的来，不需要重启进程（rerank 客户端每次新建，没有缓存）。
+    resolved = settings or effective_settings()
     requested = candidates if candidates is not None else resolved.rerank_candidates
     limit = max(MIN_CANDIDATES, min(requested, len(hits)))
 

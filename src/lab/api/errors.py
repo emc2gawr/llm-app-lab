@@ -78,6 +78,11 @@ _STATUS_BY_CODE: dict[str, int] = {
     "mcp_server_not_found": 404,
     # W7 补：知识库删文档时那条记录不存在。理由同上。
     "document_not_found": 404,
+    # W8-B3：设置页里的「向量与精排」。provider 取值不认识 / 候选数越界 / 模型名
+    # 是空串 —— 都是用户填错了（422）；覆盖文件读不出来是环境问题且可能自己好
+    # （503），用户改输入没用。两个码前端都已接好（web/src/lib/api.ts）。
+    "invalid_rag_settings": 422,
+    "rag_settings_unavailable": 503,
     "app_error": 500,
     "internal_error": 500,
 }

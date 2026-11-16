@@ -32,9 +32,9 @@ import uuid
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Annotated, Any, Protocol
 
-from fastapi import Depends, FastAPI, Request
+from fastapi import Depends, FastAPI, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -54,6 +54,7 @@ from lab.api.middleware import AccessLogMiddleware, MetricsMiddleware, RequestId
 from lab.api.page import INDEX_HTML
 from lab.api.provider_routes import register_provider_routes
 from lab.api.rag_routes import register_rag_routes
+from lab.api.rag_settings_routes import register_rag_settings_routes
 from lab.api.schemas import (
     AssistantMessage,
     ChatCompletionRequest,
@@ -556,6 +557,8 @@ def create_app(
     # W6.5 二期：自定义 provider 的 CRUD + `/v1/models`。
     register_provider_routes(app)
     register_settings_routes(app)
+    # W8-B3：「向量与精排」的运行期覆盖（data/rag.json），设置页的四个端点。
+    register_rag_settings_routes(app)
     # W8-F2：MCP 服务器的 CRUD + 连通性探测。
     register_mcp_routes(app)
     # W6.5 补 3：对话页的多会话读写。
@@ -623,13 +626,19 @@ def create_app(
         summary="查看进程内累计用量与成本",
         dependencies=[Depends(require_token)],
     )
-    def admin_usage(ledger: UsageLedgerDep) -> dict[str, Any]:
+    def admin_usage(
+        ledger: UsageLedgerDep,
+        recent: Annotated[int, Query(ge=0, le=1000)] = 20,
+    ) -> dict[str, Any]:
         """返回本进程启动以来的累计 token、成本与最近调用明细。
 
+        `recent` 控制明细条数（默认 20，0 表示不要明细，上限 1000 —— 与
+        `lab.core.usage.UsageLedger` 的环形缓冲容量一致，要更多得改那个容量，
+        不在这一层假装能拿）。累计值不受它影响。
+
         注意：这是内存账本，进程重启归零；生产要接 Postgres/Prometheus。
-        该接口没有鉴权，只能在内网或本地开发暴露。
         """
-        return ledger.snapshot()
+        return ledger.snapshot(recent=recent)
 
     @app.get(
         "/admin/resilience",

@@ -18,8 +18,9 @@ W2 的响应里已经有 `usage`，但那是“这一条响应”的快照；
 from __future__ import annotations
 
 import threading
+import time
 from collections import deque
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from typing import Any
 
 from lab.core.logging import get_logger
@@ -43,6 +44,15 @@ class UsageRecord:
     cached_tokens: int
     cost_usd: float
     latency_ms: int
+    #: 这条记录**被记下来的时刻**（`time.time()`）。有默认值，所以四个构造点
+    #: （聊天、流式、抽取、ask）全是关键字参数，一行都不用改。
+    #:
+    #: 语义要注意：**流式那条是「收尾」时刻**，不是首字时刻 ——
+    #: `stream_options.include_usage` 要到最后一帧才把 usage 送过来，在那之前
+    #: 我们既不知道 tokens 也不知道成本，只能等。所以相邻两条记录的
+    #: `created_at` 差**不是**吞吐量，单次请求的快慢要看 `latency_ms`。
+    #: 这个字段的用途是「按时间轴对齐日志/指标」与「界面显示相对时间」。
+    created_at: float = field(default_factory=time.time)
 
     @property
     def total_tokens(self) -> int:

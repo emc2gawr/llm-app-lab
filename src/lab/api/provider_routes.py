@@ -30,7 +30,9 @@
 
 from __future__ import annotations
 
-from typing import Annotated, Any
+import ipaddress
+from typing import Annotated, Any, Final
+from urllib.parse import urlsplit
 
 import httpx
 from fastapi import Depends, FastAPI, Path, status
@@ -47,6 +49,117 @@ from lab.providers.store import ProviderConfig
 #: 问上游 `/models` 的超时。给 10 秒：这个动作是「用户点了按钮在等」，
 #: 太长会让界面看起来卡死，太短则对慢的中转站不公平。
 _DISCOVER_TIMEOUT_S = 10.0
+
+#: 草稿态发现时最多收多少字节的上游响应。正常 `/models` 只有几 KB；
+#: 这个上限防的是「上游返回一个几百 MB 的 JSON 把我们撑爆」——
+#: 超了就报错，不解析。与 `store.MAX_MODELS` 的 200 条是两个不同的闸门：
+#: 一个限字节，一个限条目，都必要。
+_MAX_DISCOVER_BYTES: Final[int] = 1_000_000
+
+#: 云厂商的实例元数据地址。这些地址背后的 `IMDS` 不看 Authorization 头，
+#: 只认「你从这台机器上来」，所以把用户填的 URL 打过去等于把实例凭据
+#: 发给了一个不该拿到它的地方（响应里可能有 token）。
+_METADATA_IPS: Final[frozenset[Any]] = frozenset(
+    {
+        ipaddress.IPv4Address("169.254.169.254"),
+        ipaddress.IPv6Address("fd00:ec2::254"),
+    }
+)
+
+#: 不能当 host 的值：空、`0.0.0.0`（连不到也常被当成通配）、`::`。
+_UNUSABLE_HOSTS: Final[frozenset[str]] = frozenset({"", "0.0.0.0", "::", "[::]"})
+
+
+class InvalidRequestError(AppError):
+    """请求体里的某个值不合法，且不属于某个业务对象。
+
+    复用 `invalid_request` 这个已有错误码（`api/errors.py` 里映射 422，与
+    `RequestValidationError` 的默认码一致），不新增码：前端已经按 422 处理
+    「请求写错了」，多一个码只会多一条分支。单独建类仍然必要 —— 在路由里
+    `raise HTTPException(422)` 会绕开统一错误体。
+    """
+
+    code = "invalid_request"
+
+
+def _ip_literal(host: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    """把 host 解析成 IP 字面量；不是 IP 就返回 None。
+
+    除了标准写法，还认 `2852039166` / `0xA9FEA9FE` 这类**整数写法**：
+    glibc 的 `getaddrinfo` 会把纯数字 host 解释成 IPv4，所以
+    `http://2852039166/` 真的能打到 `169.254.169.254`。只查点分十进制等于
+    把这条绕过路径留着。
+    """
+    cleaned = host.strip()
+    if cleaned.startswith("[") and cleaned.endswith("]"):
+        cleaned = cleaned[1:-1]
+    try:
+        return ipaddress.ip_address(cleaned)
+    except ValueError:
+        pass
+    try:
+        if cleaned.isdigit():
+            return ipaddress.IPv4Address(int(cleaned))
+        if cleaned.lower().startswith("0x"):
+            return ipaddress.IPv4Address(int(cleaned, 16))
+    except ValueError:
+        return None
+    return None
+
+
+def _is_metadata_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    """是不是云元数据地址（含 `::ffff:169.254.169.254` 这种映射写法）。"""
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return ip in _METADATA_IPS
+
+
+def _validate_draft_base_url(raw: str) -> str:
+    """校验「草稿态发现」用的 base_url，返回去掉尾部斜杠的规范形式。
+
+    **只做静态检查，不发任何请求**（否则就成了「用一个请求去探另一个地址」）。
+    三道护栏：
+
+    1. scheme 只能是 http / https（`file:`、`gopher:`、`data:` 一律拒）；
+    2. host 不能为空 / 不能是 `0.0.0.0` / `::`；
+    3. host 解析成 IP 后不能是云元数据地址。
+
+    **特意不禁 127.0.0.1 与内网段**。这个项目的核心用法就是连本机的 LM Studio
+    （`http://127.0.0.1:1234/v1`），禁掉它等于把主要场景干掉了。取舍讲清楚：
+    本项目是单机自托管工具，后端与用户在同一台机器上，前端本来就能直接打
+    `127.0.0.1:1234`；这里防的是**误填云元数据地址导致把实例凭据发出去**，
+    不是防本机访问。真要多租户，这个函数得换成「出口白名单 + 固定解析结果」，
+    那是另一个量级的工程，不该顺手塞进这里。
+
+    也不对 DNS 名字做解析校验：解析结果可以被 rebinding 换掉，静态检查挡不住，
+    而每次发现都先解析一遍会把「连不上」的原因搞成两段。IP 字面量已经覆盖了
+    元数据地址的真实写法。
+    """
+    candidate = raw.strip()
+    if not candidate:
+        raise InvalidRequestError("base_url 不能为空")
+    parts = urlsplit(candidate)
+    if parts.scheme not in ("http", "https"):
+        raise InvalidRequestError(
+            f"base_url 必须以 http:// 或 https:// 开头，收到 {parts.scheme or '(没有协议)'}",
+            detail="model discovery 用 POST 只是为了不被缓存，协议本身仍然必须是 HTTP(S)",
+        )
+    host = parts.hostname or ""
+    if host.strip().lower() in _UNUSABLE_HOSTS:
+        raise InvalidRequestError(
+            f"base_url 里的 host 不可用: {host or '(空)'}",
+            detail="需要一个真实可达的主机名或 IP",
+        )
+    ip = _ip_literal(host)
+    if ip is not None and _is_metadata_ip(ip):
+        raise InvalidRequestError(
+            "base_url 指向了云厂商的实例元数据地址，拒绝访问",
+            detail=(
+                "这个地址背后的 IMDS 不看 Authorization 头，只认请求来自本机；"
+                "把请求发过去等于把实例凭据交出去。请填模型服务自己的地址。"
+            ),
+        )
+    return candidate.rstrip("/")
 
 
 class ProviderInputError(AppError):
@@ -102,6 +215,21 @@ class ModelEntry(BaseModel):
 class ModelListResponse(BaseModel):
     object: str = "list"
     data: list[ModelEntry]
+
+
+class DraftDiscoverInput(BaseModel):
+    """草稿态发现：拿**还没保存**的地址与密钥去问一次 `/models`。
+
+    `api_key` 在这里是普通 `str` 而不是 `SecretStr`：它不会被落盘、不会被
+    回显、不会进日志（本模块没有一行日志会碰它），用完即弃；`SecretStr` 的价值
+    （防止 `repr()` 泄露）在这个函数里体现不出来，反而让 `httpx` 那行要多一次
+    `get_secret_value()`。真正需要防的是「别把它写进 `data/providers.json`」，
+    那是保存路径的事，不是这里的事。
+    """
+
+    base_url: Annotated[str, Field(min_length=1, max_length=2048)]
+    protocol: str = "openai-chat"
+    api_key: str | None = None
 
 
 class DiscoverResponse(BaseModel):
@@ -289,9 +417,71 @@ def register_provider_routes(app: FastAPI) -> None:
         ]
         return DiscoverResponse(models=ids[: store.MAX_MODELS])
 
+    @app.post(
+        "/admin/providers/models:discover",
+        response_model=DiscoverResponse,
+        tags=["admin"],
+        summary="用还没保存的地址与密钥拉一次模型列表（不落盘）",
+        dependencies=[Depends(require_token)],
+    )
+    def discover_draft_models(body: DraftDiscoverInput) -> DiscoverResponse:
+        """问一次 `GET {base_url}/models`，**不落盘、不回显密钥、不进日志**。
+
+        为什么需要这个端点：新建 provider 时用户先得知道「这个地址到底提供哪些
+        模型」才能填 `models`。已保存的 provider 有 `{provider_id}/models:discover`，
+        但草稿态还没有 id，又不该为了试一下就先存一个半成品。
+
+        什么时候该拒、什么时候该返回 `error`：**请求本身写错了**（协议不对、
+        指向元数据地址）用 422 拒掉，因为重试没意义；**上游不给数据**用
+        `{"models": [], "error": "..."}`，因为用户改地址就能重试。与
+        `{provider_id}/models:discover` 的返回形状完全一致，前端一套代码两处用。
+        """
+        if body.protocol not in store.SUPPORTED_PROTOCOLS:
+            raise InvalidRequestError(
+                f"不支持的 API 协议: {body.protocol}",
+                detail=f"目前只支持：{', '.join(sorted(store.SUPPORTED_PROTOCOLS))}",
+            )
+        base_url = _validate_draft_base_url(body.base_url)
+        url = f"{base_url}/models"
+        headers = {"Authorization": f"Bearer {body.api_key or 'not-required'}"}
+        try:
+            with httpx.Client(
+                timeout=_DISCOVER_TIMEOUT_S,
+                trust_env=False,
+                # follow_redirects=False（httpx 的默认值，显式写出来是因为它是护栏的一部分）：
+                # 一个 302 到 `http://169.254.169.254/...` 就能绕过上面的静态检查。
+                follow_redirects=False,
+            ) as client:
+                resp = client.get(url, headers=headers)
+                resp.raise_for_status()
+                body_bytes = resp.content
+        except httpx.HTTPStatusError as exc:
+            return DiscoverResponse(error=f"上游返回 {exc.response.status_code}")
+        except httpx.HTTPError as exc:
+            return DiscoverResponse(error=f"连不上该地址: {exc.__class__.__name__}")
+        if len(body_bytes) > _MAX_DISCOVER_BYTES:
+            return DiscoverResponse(
+                error=f"上游响应过大（{len(body_bytes)} 字节，上限 {_MAX_DISCOVER_BYTES}）"
+            )
+        try:
+            payload = resp.json()
+        except ValueError:
+            return DiscoverResponse(error="上游返回的不是 JSON")
+        raw_items = payload.get("data") if isinstance(payload, dict) else None
+        if not isinstance(raw_items, list):
+            return DiscoverResponse(error="上游 /models 响应里没有 data 数组")
+        ids = [
+            item["id"]
+            for item in raw_items
+            if isinstance(item, dict) and isinstance(item.get("id"), str)
+        ]
+        return DiscoverResponse(models=ids[: store.MAX_MODELS])
+
 
 __all__ = [
     "DiscoverResponse",
+    "DraftDiscoverInput",
+    "InvalidRequestError",
     "ModelEntry",
     "ModelListResponse",
     "ProviderConflictError",

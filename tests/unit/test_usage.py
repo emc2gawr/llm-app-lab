@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
@@ -96,3 +97,44 @@ def test_ledger_rejects_invalid_max_recent() -> None:
     """max_recent 至少为 1，否则 deque 配置本身就是错的。"""
     with pytest.raises(ValueError):
         UsageLedger(max_recent=0)
+
+
+def test_record_carries_the_wall_clock_time_it_was_recorded() -> None:
+    """`created_at` 是「记下来的时刻」，不是模型返回的时刻。
+
+    界面用它给「最近调用」排序并显示成相对时间；运维用它把用量日志和
+    access log 对上。它必须有默认值：四个构造点全是关键字参数，
+    构造函数里不该再多一个必填项。
+
+    注意语义：**流式那条记的是收尾时刻**（`include_usage` 到最后一帧才送
+    usage），不是首字时刻 —— 单次快慢看 `latency_ms`。
+    """
+    ledger = UsageLedger()
+
+    before = time.time()
+    ledger.record(_record())
+    after = time.time()
+
+    record = ledger.snapshot(recent=1)["recent"][0]
+    assert isinstance(record["created_at"], float)
+    assert before <= record["created_at"] <= after
+    # 与 `latency_ms` 是不同的东西：前者是墙钟，后者是这次请求本身的耗时。
+    assert record["latency_ms"] == 120
+
+
+def test_created_at_defaults_so_existing_callers_need_no_change() -> None:
+    """不传 `created_at` 也能构造（默认值走 `factory=time.time`）。"""
+    record = UsageRecord(
+        request_id=None,
+        route="/v1/chat/completions",
+        model="deepseek/deepseek-flash",
+        provider="deepseek",
+        prompt_tokens=1,
+        completion_tokens=1,
+        cached_tokens=0,
+        cost_usd=0.0,
+        latency_ms=1,
+    )
+
+    assert record.created_at > 0
+    assert "created_at" in record.to_dict()

@@ -46,6 +46,15 @@ _PROTECTED = [
     ("POST", "/v1/ask"),
     ("GET", "/admin/usage"),
     ("GET", "/admin/resilience"),
+    # W8-B3：设置页里的「向量与精排」。GET 会回显当前在用的 provider/model
+    # （等于暴露部署形态），PUT/DELETE 能直接把检索换成另一个模型 —— 都要拦。
+    ("GET", "/admin/settings/rag"),
+    ("PUT", "/admin/settings/rag"),
+    ("DELETE", "/admin/settings/rag"),
+    ("POST", "/admin/settings/rag/models:discover"),
+    # W8-B3：草稿态发现。它会把用户填的 URL 与密钥发出去，不拦等于给匿名用户
+    # 一个可以打任意 http 地址的代理。
+    ("POST", "/admin/providers/models:discover"),
     # W6.5 补 3：对话页落库的 5 个入口。对话内容比用量数字敏感得多，
     # 漏挂 token 就是「谁都能读走别人的聊天记录」。
     ("GET", "/v1/chat/conversations"),

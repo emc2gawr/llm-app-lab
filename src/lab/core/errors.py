@@ -90,3 +90,26 @@ class WorkingDirectoryNotFound(AppError):
     """
 
     code = "working_directory_not_found"
+
+
+class InvalidRagSettings(AppError):
+    """用户提交的「向量与精排」设置不合法：provider 取值不认识、候选数越界、模型名为空。
+
+    单独建类而不是复用 `ConfigError`：`ConfigError` 在 `api/errors.py` 里映射成
+    500（语义是「服务端配置坏了」），而这条是**用户在设置页填错了**，必须是 422。
+    前端已经把这个错误码接在表单的字段级提示上了（`web/src/lib/api.ts` 的
+    `ErrorCode`），复用别的码会让提示落不到正确的位置。
+    """
+
+    code = "invalid_rag_settings"
+
+
+class RagSettingsUnavailable(AppError):
+    """「向量与精排」设置暂时读不出来（覆盖文件在、但读不了 / 写不进去）。
+
+    503 而不是 500：这不是代码 bug，是**环境问题且可能自己好**
+    （权限、磁盘满、另一进程正占着），前端可以照常提示「稍后重试」。
+    也不和 `invalid_rag_settings` 合并：那条要用户改输入，这条改输入没用。
+    """
+
+    code = "rag_settings_unavailable"

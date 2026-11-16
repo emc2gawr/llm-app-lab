@@ -36,6 +36,7 @@ from lab.rag.lexical import BM25Params
 from lab.rag.rerank.pipeline import RerankOutcome, rerank_hits
 from lab.rag.rewrite import RewriteOutcome, rewrite_question
 from lab.rag.search import SearchHit, search_chunks
+from lab.rag_settings import effective_settings
 
 
 class Indexer(Protocol):
@@ -99,8 +100,18 @@ async def get_rag_session() -> AsyncIterator[AsyncSession]:
 
 @lru_cache(maxsize=1)
 def get_embedder() -> Embedder:
-    """进程级单例：embedder 内有 httpx 连接池，别每个请求造一个。"""
-    return make_embedder(get_settings())
+    """进程级单例：embedder 内有 httpx 连接池，别每个请求造一个。
+
+    构造时用 `effective_settings()`（`.env` + `data/rag.json` 的覆盖）而不是
+    `get_settings()`：设置页里选了模型，下一个请求就该用上。
+
+    **代价**：`lru_cache` 不会自己知道文件变了。所以每个写 `data/rag.json` 的
+    端点写完必须 `get_embedder.cache_clear()` —— 先例是 `provider_routes` 里
+    写 provider 之后清 `get_client` 的缓存，不清就是「界面里改了模型，检索还是
+    用旧模型」，而且不报错，只能重启进程。rerank 那边不需要：`_make_client`
+    每次调用都新建客户端（没有连接池可复用）。
+    """
+    return make_embedder(effective_settings())
 
 
 async def index_path(
