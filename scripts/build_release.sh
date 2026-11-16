@@ -3,8 +3,8 @@
 #
 # 产出：`dist/llm-app-lab-<version>.zip`，解压后目录长这样：
 #
-#     llm-app-lab-0.2.0/
-#     ├── lab-0.2.0-py3-none-any.whl   # 带前端产物与部署资产的 wheel
+#     llm-app-lab-0.3.0/
+#     ├── lab-0.3.0-py3-none-any.whl   # 带前端产物与部署资产的 wheel
 #     ├── start.sh                     # Linux / macOS：一条命令装好并起服务
 #     ├── start.ps1                    # Windows（PowerShell）：同上
 #     └── README.md                    # 只读的说明（指向仓库）

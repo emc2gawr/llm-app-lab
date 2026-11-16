@@ -45,7 +45,7 @@ docker compose up -d --build             # app + postgres(pgvector) + redis
 ### 装 wheel
 
 ```bash
-pip install lab-0.2.0-py3-none-any.whl   # 或 uv pip install
+pip install lab-0.3.0-py3-none-any.whl   # 或 uv pip install
 lab init && lab serve
 ```
 
