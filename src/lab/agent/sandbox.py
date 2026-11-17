@@ -224,10 +224,28 @@ def _interpreter(language: str) -> tuple[list[str], str]:
 
 
 def _language_for(path: str, language: str) -> str:
+    """决定这次用哪个解释器。
+
+    三条优先级，最后一条是实测补的：
+
+    1. 显式 `language` 优先（模型知道自己在写什么）。
+    2. 有 `path` 时按扩展名推断。
+    3. **没有 `path`（直接给代码块）时默认 Python。**
+
+    第 3 条是踩出来的：模型写 `run_code({"code": "print(1+1)"})` 时压根没有
+    扩展名，原实现抛「没法从扩展名推断语言」，白烧一步 + 一次审批，下一轮它
+    才补上 `language`。而代码块里写的几乎总是 Python —— 它是模型最熟的语言，
+    也是这个仓的主要语言。
+
+    `path` 非空时**不**套用默认值：那个文件真有扩展名，推断不出来说明它不是
+    这三种脚本（比如 `.txt`），静默当 Python 跑会给出误导性的报错。
+    """
     if language:
         if language not in LANGUAGES:
             raise SandboxLanguageError(f"不支持的语言 {language!r}。可选：{'、'.join(LANGUAGES)}。")
         return language
+    if not path:
+        return "python"
     suffix = Path(path).suffix.lower()
     guessed = EXTENSION_LANGUAGES.get(suffix)
     if guessed is None:

@@ -89,6 +89,21 @@ def test_unknown_extension_needs_explicit_language() -> None:
         sandbox._language_for("script", "")
 
 
+def test_bare_code_defaults_to_python() -> None:
+    """只给代码块（没有 path）时默认 Python。
+
+    这条是实测补的：模型写 `run_code({"code": "print(1+1)"})` 时没有扩展名，
+    原实现直接报错，白烧一步加一次审批。代码块里写的几乎总是 Python。
+    """
+    assert sandbox._language_for("", "") == "python"
+
+
+def test_path_without_known_extension_still_errors() -> None:
+    """有 path 时不套用默认值 —— `.txt` 被静默当 Python 跑会给出误导的报错。"""
+    with pytest.raises(sandbox.SandboxLanguageError, match="扩展名"):
+        sandbox._language_for("notes.txt", "")
+
+
 def test_unsupported_language_is_rejected() -> None:
     with pytest.raises(sandbox.SandboxLanguageError, match="不支持的语言"):
         sandbox._language_for("x.py", "ruby")
