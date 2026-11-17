@@ -258,5 +258,7 @@ echo "  # 正文用 GitHub 自动生成的提交清单起个头，再在 Release
 echo
 echo "本地验收（模拟用户拿到 zip）："
 echo "  mkdir -p /tmp/relcheck && cd /tmp/relcheck && rm -rf ./*"
-echo "  python3 -c \"import zipfile; zipfile.ZipFile('${PWD}/${ZIP}').extractall('.')\""
+echo "  python3 -c \"import zipfile,os; zipfile.ZipFile('${PWD}/${ZIP}').extractall('.'); os.chmod('llm-app-lab-${VERSION}/start.sh', 0o755)\""
 echo "  cd llm-app-lab-${VERSION} && bash start.sh --no-browser"
+echo "  # 那条 chmod 不是多余的：zipfile.extractall 不还原外部权限位，解出来是 0644。"
+echo "  # 本机没有 unzip（有的话 unzip 会还原成 0755），所以提示里必须自己补。"
