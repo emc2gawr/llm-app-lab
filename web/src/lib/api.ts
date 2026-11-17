@@ -1179,6 +1179,16 @@ type ChatRequest = {
   model?: string | null
   temperature?: number
   max_tokens?: number | null
+  /**
+   * 任务模式的三档预算，只在 `/v1/agent/chat` 上生效。
+   *
+   * 三个都留空 = 后端走问答档（6 步 / 4 万 token / 同参重复 2 次），也就是
+   * 升级前的行为。任务档要更大是因为「写 → 跑 → 改 → 跑 → 改 → 跑」本身
+   * 就是六步，6 步会被自己的护栏切断。
+   */
+  max_steps?: number
+  token_budget?: number
+  max_repeats?: number
 }
 
 // ---------------------------------------------------------------------------
@@ -1719,6 +1729,26 @@ export type AgentToolResult = {
 
 /** 护栏为什么停下。`final` 之外的两个都意味着答案是被截断的。 */
 export type AgentStopReason = "final" | "max_steps" | "token_budget"
+
+/**
+ * 任务档的预算。
+ *
+ * **必须与 `src/lab/agent/loop.py` 的 `DEFAULT_TASK_*` 三个常量一致。**
+ * 后端有测试钉着「任务档比问答档大」，但两端数字对不上不会有任何报错 ——
+ * 只会表现为「任务模式偶尔跑到一半就停」，所以这里写死并注明出处。
+ *
+ * 为什么这么定：
+ * - `max_steps = 12`：一次「写脚本 → 跑 → 读报错 → 改 → 再跑」是 6~8 步，
+ *   12 步给两次纠错机会。再大就是给跑飞的循环烧 token 了。
+ * - `token_budget = 120_000`：六步里每步都带工具结果，4 万会中途截断。
+ * - `max_repeats = 4`：改完文件重跑同一条命令，参数完全相同，问答档的
+ *   `2` 会在第三次就拦下 —— 而那正是我们想要的行为。
+ */
+export const TASK_BUDGET = {
+  max_steps: 12,
+  token_budget: 120_000,
+  max_repeats: 4,
+} as const
 
 export type AgentFinished = {
   stopReason: AgentStopReason

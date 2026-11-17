@@ -425,7 +425,7 @@ export function ChatPage() {
             </h2>
             <p className="text-muted-foreground mt-2.5 text-center text-[13px] leading-relaxed">
               {mode === "task"
-                ? "现在是任务模式：模型会自己决定要不要查知识库、算数、读文件。"
+                ? "现在是任务模式：模型会自己决定要不要查知识库、算数、读写文件，也能在沙箱里真跑一段代码、读回报错再改。"
                 : "现在是对话模式：纯聊天，模型不会调用任何工具。"}
             </p>
             {/* mt-7：输入框贴着问候语，不是钉在底边。 */}
@@ -459,8 +459,8 @@ function EmptyHeroSuggestions({
     mode === "task"
       ? [
           "看看这个工作目录里有哪些 markdown 文件",
+          "写一个 python 脚本统计目录下每个文件的字节数，跑通了再告诉我结果",
           "帮我算一下 2025 年成本涨 30% 后是多少",
-          "查一下 TK-1002 这张工单现在什么情况",
         ]
       : []
 

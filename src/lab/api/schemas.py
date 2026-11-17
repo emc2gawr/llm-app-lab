@@ -33,6 +33,20 @@ class ChatCompletionRequest(BaseModel):
     temperature: float = Field(default=0.7, ge=0.0, le=2.0, description="采样温度")
     max_tokens: int | None = Field(default=None, ge=1, description="最大生成 token 数")
     stream: bool = Field(default=False, description="true 时走 SSE 流式返回")
+    # 任务模式的预算旋钮。默认全部缺席 = 走问答档，行为和以前完全一致。
+    # 三个都有上界：这是公开的请求体，不能让人把 max_steps 调成 10000 烧 token。
+    max_steps: int | None = Field(
+        default=None, ge=1, le=30, description="工具循环步数上限；留空按问答档 6 步"
+    )
+    token_budget: int | None = Field(
+        default=None, ge=1_000, le=500_000, description="累计 token 上限；留空按问答档 4 万"
+    )
+    max_repeats: int | None = Field(
+        default=None,
+        ge=1,
+        le=10,
+        description="同一工具+同一参数连续执行次数上限；留空按问答档 2",
+    )
 
 
 #: 用户能提交的审批结论。**故意不含 `cancelled` / `unavailable`** ——

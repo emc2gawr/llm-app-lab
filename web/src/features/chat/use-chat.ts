@@ -24,6 +24,7 @@ import {
   respondToApproval,
   streamAgent,
   streamChat,
+  TASK_BUDGET,
   type AgentApprovalOutcome,
   type AgentApprovalRequest,
   type AgentStopReason,
@@ -429,6 +430,9 @@ export function useChat() {
         await streamAgent({
           messages: [...history, { role: "user", content: prompt }],
           model: requestedModel || null,
+          // 这一条路径**就是**任务模式（`fireStream` 用它当 `agent` 分支），
+          // 所以三个预算直接用任务档 —— 不需要再多一个开关。
+          ...TASK_BUDGET,
           signal: controller.signal,
           onStart: (id) => {
             draft.requestId = id

@@ -34,7 +34,7 @@ from typing import Any, Final, Literal, Union, get_args, get_origin, get_type_hi
 
 from pydantic import BaseModel
 
-from lab.agent import file_tools
+from lab.agent import file_tools, sandbox
 
 logger = logging.getLogger(__name__)
 
@@ -648,6 +648,47 @@ def format_number(value: float) -> str:
     return f"{value:.6f}".rstrip("0").rstrip(".") or "0"
 
 
+# ------------------------------------------------------------ 执行结果的呈现
+
+
+def _describe_failure(run: sandbox.SandboxRun) -> str:
+    """给 `ToolResult.error` 用的一句话。要够短 —— 它会进 UI 的失败条。"""
+    if run.timed_out:
+        return f"执行超时（超过 {int(run.duration_ms)} ms），进程已被终止。"
+    if run.exit_code is None:
+        return "执行被打断，没有拿到退出码。"
+    tail = run.stderr.strip().splitlines()
+    last = tail[-1] if tail else ""
+    return f"退出码 {run.exit_code}：{last}" if last else f"退出码 {run.exit_code}"
+
+
+def _format_run(run: sandbox.SandboxRun) -> str:
+    """把一次执行拼成模型能读懂的一段文本。
+
+    顺序是刻意的：**先退出码，再 stderr，最后 stdout**。模型（和人）判断「这次
+    跑成没跑成」看的是退出码，而 `seed` 式的顺序会让它先读一堆正常输出、再被
+    末尾的 traceback 拽回来。traceback 放在 stdout 前面也同理。
+    """
+    parts: list[str] = [f"退出码：{run.exit_code if run.exit_code is not None else '（已终止）'}"]
+    if run.timed_out:
+        parts.append("状态：超时，进程已被 kill。")
+    if run.notes:
+        parts.extend(f"说明：{note}" for note in run.notes)
+
+    if run.stderr.strip():
+        clipped, was_clipped = sandbox._clip_output(run.stderr)  # noqa: SLF001
+        parts.append("stderr：" + ("（已截断，只留头尾）" if was_clipped else ""))
+        parts.append(clipped.rstrip())
+    if run.stdout.strip():
+        clipped, was_clipped = sandbox._clip_output(run.stdout)  # noqa: SLF001
+        parts.append("stdout：" + ("（已截断，只留头尾）" if was_clipped else ""))
+        parts.append(clipped.rstrip())
+    if not run.stderr.strip() and not run.stdout.strip():
+        parts.append("（没有输出）")
+
+    return "\n".join(parts)
+
+
 # ---------------------------------------------------------------- 工具集合构造
 
 
@@ -1080,7 +1121,98 @@ def build_default_registry(
                 return ToolResult(ok=False, error=str(exc), data={"path": path})
             return ToolResult(content=outcome.content, data=outcome.data)
 
-    # ------------------------------------------------- 9. MCP 服务器带进来的工具
+        # ----------------------------------------------------- 9. 执行代码（要审批）
+        # 这个工具让模型进入「写代码 → 跑 → 读报错 → 改 → 再跑」的闭环。没有它，
+        # 模型只能盲写文件：写错了它不知道，用户拿到一个跑不起来的脚本才发现。
+        #
+        # 为什么 kind 是 `dangerous` 而不是 `write`：它会执行模型自己写的任意代码，
+        # 这是本仓库里唯一一个「模型的输出直接变成宿主机的执行指令」的地方。
+        # `dangerous` 这个等级从 W7 就留在 `ToolKind` 里，一直没人用，就是给它留的。
+        #
+        # 隔离交给 `lab.agent.sandbox`（bwrap 优先、Landlock 兜底），三层都不可用时
+        # 它抛 `SandboxUnavailable` —— 这里转成 `ToolResult(ok=False)`，模型会看到
+        # 「这台机器没法执行代码」，从而改用 write_file 继续干活而不是反复重试。
+        #
+        # 也必须 `.tolist()` 到线程里跑：`subprocess.run` 是阻塞的，直接在事件循环
+        # 里调会把心跳和其他请求一起卡死。
+        if sandbox.available_tier() is not None:
+
+            @registry.tool(
+                name="run_code",
+                kind="dangerous",
+                needs_approval=True,
+                timeout_s=sandbox.MAX_TIMEOUT_S + 15,
+                description=(
+                    "在一个隔离沙箱里执行 Python / Bash / PowerShell 代码，把 stdout、"
+                    "stderr 和退出码返回给你。**只在这个用户的工作目录里执行**，"
+                    "写文件只有这个目录可写，网络默认关闭。"
+                    "两种用法二选一：① code 传一段代码直接执行（python/bash 用 -c，"
+                    "pwsh 用 -Command），适合试一行写法、验证报错；"
+                    "② path 传工作目录里已有的脚本文件（workdir 里的相对路径），"
+                    "适合跑用户自己写好的脚本，这时语言按扩展名推断，也可以显式传 language。"
+                    "脚本报错时 stderr 里会有完整的 traceback 和行号，照它改；"
+                    "改完可以再调一次 —— 但别用完全相同的参数重试，那不会有新结果。"
+                    "workdir 里没有 python 之外的依赖：要装包请让用户自己装。"
+                ),
+            )
+            async def run_code_tool(
+                code: str = "",
+                path: str = "",
+                language: str = "",
+                timeout_s: float = sandbox.DEFAULT_TIMEOUT_S,
+                net: bool = False,
+            ) -> ToolResult:
+                if not code and not path:
+                    return ToolResult(
+                        ok=False,
+                        error="code 和 path 至少要给一个：code 是直接执行的代码，path 是工作目录里的脚本。",
+                        data={"tool": "run_code"},
+                    )
+                if code and path:
+                    return ToolResult(
+                        ok=False,
+                        error="code 和 path 只能给一个，不要同时给。",
+                        data={"tool": "run_code"},
+                    )
+                if timeout_s <= 0 or timeout_s > sandbox.MAX_TIMEOUT_S:
+                    return ToolResult(
+                        ok=False,
+                        error=f"timeout_s 要在 0 到 {sandbox.MAX_TIMEOUT_S} 秒之间。",
+                        data={"tool": "run_code"},
+                    )
+                try:
+                    run = await asyncio.to_thread(
+                        sandbox.run,
+                        workspace=_file_root,
+                        language=language,
+                        code=code,
+                        path=path,
+                        timeout_s=timeout_s,
+                        net=net,
+                    )
+                except sandbox.SandboxLanguageError as exc:
+                    return ToolResult(ok=False, error=str(exc), data={"tool": "run_code"})
+                except sandbox.SandboxUnavailable as exc:
+                    return ToolResult(
+                        ok=False,
+                        error=str(exc),
+                        data={"tool": "run_code", "sandbox": sandbox.available_tier()},
+                    )
+
+                return ToolResult(
+                    ok=run.ok,
+                    content=_format_run(run),
+                    error=None if run.ok else _describe_failure(run),
+                    data={
+                        "tool": "run_code",
+                        "sandbox": run.tier,
+                        "exit_code": run.exit_code,
+                        "timed_out": run.timed_out,
+                        "duration_ms": round(run.duration_ms, 1),
+                    },
+                )
+
+    # ------------------------------------------------ 10. MCP 服务器带进来的工具
     # 名字在 manager 那边已经拼好 `mcp__{server}__{tool}` 前缀并去重过，这里只登记。
     # 仍然兜住 ValueError：这个参数是公开的，手写的 spec 可能撞名；而"一个工具撞名"
     # 不该让整轮对话 500 —— 模型少一个工具还能用别的，对话直接失败就什么都没有了。
@@ -1104,4 +1236,5 @@ __all__ = [
     "build_parameters_schema",
     "evaluate_expression",
     "format_number",
+    "sandbox",
 ]

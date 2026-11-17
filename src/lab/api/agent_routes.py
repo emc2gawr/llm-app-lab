@@ -59,6 +59,9 @@ from sqlalchemy import select
 from lab import workspace
 from lab.agent.approval import ApprovalBroker, pid_of
 from lab.agent.loop import (
+    DEFAULT_MAX_REPEATS,
+    DEFAULT_MAX_STEPS,
+    DEFAULT_TOKEN_BUDGET,
     AgentEvent,
     AgentFinished,
     ApprovalRequested,
@@ -814,6 +817,11 @@ async def _build_response(
         model=payload.model,
         temperature=payload.temperature,
         max_tokens=payload.max_tokens,
+        # 三个 None 时退回问答档默认值。前端开「任务模式」才把它们填上 ——
+        # 预算的分界留在请求体，这里不做「是不是任务模式」的判断。
+        max_steps=payload.max_steps or DEFAULT_MAX_STEPS,
+        token_budget=payload.token_budget or DEFAULT_TOKEN_BUDGET,
+        max_repeats=payload.max_repeats or DEFAULT_MAX_REPEATS,
         approvals=approvals,
     )
     return StreamingResponse(
