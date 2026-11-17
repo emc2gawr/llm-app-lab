@@ -39,6 +39,10 @@
  * - 删除类操作 = 破坏性 = 淡红底 + 红图标 + 红色主按钮；
  * - 其余写操作 = 中性 = 淡前景底 + muted 图标 + 墨色主按钮。
  *
+ * `run_code`（在沙箱里运行代码）归到**破坏性**那一档，和删除同级：它跑的是
+ * 模型刚写出来的任意代码，能删目录、能起子进程、能读环境变量；而写/改文件
+ * 至少能从参数里看出改了什么。同一个「允许」按钮，两件事的决心不一样。
+ *
  * 「2 分钟内不答复会自动取消」这行提示留在按钮行右侧：它是这张卡存在
  * 时限的唯一说明，删掉之后用户会以为它可以一直挂着。
  */
@@ -52,6 +56,7 @@ import {
   ShieldAlertIcon,
   ShieldCheckIcon,
   ShieldQuestionIcon,
+  TerminalIcon,
   Trash2Icon,
 } from "lucide-react"
 
@@ -89,6 +94,12 @@ function describeTool(name: string): ToolDescription {
   }
   if (name === "delete_file") {
     return { verb: "删除文件", icon: Trash2Icon, destructive: true }
+  }
+  if (name === "run_code") {
+    // 跑任意代码和「写一个文件」不是一个量级：它能删目录、能读环境变量、
+    // 能起子进程。用兜底的「执行写操作」概括它，用户点允许时并不知道自己
+    // 在批准什么。所以给它自己的动词，并按破坏性配色。
+    return { verb: "在沙箱里运行代码", icon: TerminalIcon, destructive: true }
   }
   return { verb: "执行写操作", icon: ShieldQuestionIcon, destructive: false }
 }
