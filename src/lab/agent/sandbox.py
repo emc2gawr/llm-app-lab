@@ -287,6 +287,17 @@ def _bwrap_argv(
     timeout_s: float,
 ) -> list[str]:
     argv = ["bwrap"]
+    # `--tmpfs /tmp` **必须排在所有落在 /tmp 下的绑定之前**。bwrap 按参数顺序
+    # 应用挂载：tmpfs 一旦挂上，之前往 /tmp 里绑的东西就全被盖掉，后面 exec
+    # 那个路径会得到 `No such file or directory`。
+    #
+    # 这条是装 wheel 时踩出来的：验收用的 venv 在 `/tmp/wheelcheck/venv`，
+    # 解释器就在 `/tmp` 下，于是 `run_code` 在「本地能跑、装出来跑不动」——
+    # 最糟的一类 bug，因为开发机上的路径恰好不在 /tmp。
+    #
+    # 反过来把 tmpfs 放最后也不对：那样 `/tmp` 就是**宿主的 /tmp**，沙箱里的
+    # 代码能读到宿主临时文件（也能写），隔离等于破了一个口。
+    argv.extend(["--tmpfs", "/tmp"])
     for root in _BWRAP_ROOTS:
         if os.path.exists(root):
             argv.extend(["--ro-bind", root, root])
@@ -297,9 +308,6 @@ def _bwrap_argv(
     # 工作区：可写，且是唯一可写的地方。
     argv.extend(["--bind", str(workspace), "/work"])
     argv.extend(["--dev", "/dev", "--proc", "/proc"])
-    # `--tmpfs /tmp` 必须放在所有 ro-bind **之后**：bwrap 按参数顺序应用挂载，
-    # 先 tmpfs 后 ro-bind 会把后面那些挂载点整个抹掉（实测连 `/bin/pwd` 都没了）。
-    argv.extend(["--tmpfs", "/tmp"])
     argv.extend(["--unshare-pid", "--die-with-parent", "--chdir", "/work"])
     if not net:
         argv.extend(["--unshare-net"])

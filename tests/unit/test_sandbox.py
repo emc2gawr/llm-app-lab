@@ -139,12 +139,22 @@ def _bwrap_index(argv: list[str], flag: str) -> int:
     return argv.index(flag)
 
 
-def test_tmpfs_comes_after_every_ro_bind(tmp_path: Path) -> None:
-    """`--tmpfs /tmp` 必须排在所有 `--ro-bind` 之后。
+def test_tmpfs_comes_before_every_bind(tmp_path: Path) -> None:
+    """`--tmpfs /tmp` 必须排在所有绑定**之前**。
 
-    这是实测踩出来的：bwrap 按参数顺序应用挂载，tmpfs 先挂会把它之后的挂载点
-    整个覆盖 —— 表现是 `execvp /bin/pwd: No such file or directory`，看起来像
-    「沙箱里没有 /bin」，实际是挂载顺序错了。
+    bwrap 按参数顺序应用挂载，**排在 tmpfs 前面的绑定会被它盖掉**。
+
+    这条测试原来断言的正好相反（tmpfs 要在最后），来源是一次误判：当时的探针
+    把工作区放在 `/tmp` 下，tmpfs 在前于是抹掉了工作区挂载点，报
+    `Can't chdir to /tmp/tmp.xxx`，看起来像「tmpfs 必须最后」。
+
+    装 wheel 时暴露了反面：验收 venv 在 `/tmp/wheelcheck/venv`，解释器就在
+    `/tmp` 下，tmpfs 排在所有 ro-bind 之后 → `execvp .../python: No such file
+    or directory`。这是最难查的一类 —— **本地能跑、装出来跑不动**，因为开发机
+    的 venv 恰好不在 `/tmp`。
+
+    另一头也不能省掉 tmpfs：不给它，`/tmp` 就是宿主的 `/tmp`，沙箱里的代码能
+    读到宿主的临时文件。
     """
     argv = sandbox._bwrap_argv(
         workspace=tmp_path,
@@ -154,10 +164,10 @@ def test_tmpfs_comes_after_every_ro_bind(tmp_path: Path) -> None:
         timeout_s=5.0,
     )
     tmpfs_at = _bwrap_index(argv, "--tmpfs")
-    # 所有 --ro-bind 的参数位置都得在 tmpfs 之前
+    assert argv[tmpfs_at + 1] == "/tmp"
     for index, token in enumerate(argv):
-        if token == "--ro-bind":
-            assert index < tmpfs_at, "--ro-bind 排在了 --tmpfs 之后"
+        if token in {"--ro-bind", "--bind", "--dev-bind", "--ro-bind-try"}:
+            assert index > tmpfs_at, f"{token} 排在了 --tmpfs 之前（会被 tmpfs 盖掉）"
 
 
 def test_bwrap_binds_the_workspace_writable(tmp_path: Path) -> None:
