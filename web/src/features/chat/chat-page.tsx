@@ -96,6 +96,7 @@ import { Spinner } from "@/components/ui/spinner"
 import { Textarea } from "@/components/ui/textarea"
 import { ApprovalCard } from "@/features/chat/approval-card"
 import { useChatWorkspace } from "@/features/chat/chat-workspace-context"
+import { MarkdownText } from "@/features/chat/markdown-text"
 import { ModelPicker } from "@/features/chat/model-picker"
 import { ToolSteps } from "@/features/chat/tool-steps"
 import { WorkspacePicker } from "@/features/chat/workspace-picker"
@@ -501,8 +502,8 @@ function TurnRow({
     // 读起来分不清"我说的"和"它说的"。
     return (
       <div className="flex justify-end">
-        <div className="max-w-[85%] rounded-2xl bg-foreground/[0.06] px-3.5 py-2 text-[13.5px] leading-relaxed dark:bg-foreground/[0.08]">
-          <span className="whitespace-pre-wrap">{turn.content}</span>
+        <div className="max-w-[85%] min-w-0 rounded-2xl bg-foreground/[0.06] px-3.5 py-2 dark:bg-foreground/[0.08]">
+          <MarkdownText content={turn.content} variant="user" />
         </div>
       </div>
     )
@@ -533,10 +534,9 @@ function TurnRow({
         </p>
       ) : (
         // 助手正文**不套气泡**：直排、可选中、可换行。行高 1.8 是中文的
-        // 舒适值（1.5 会显得挤，2.0 又太散）。
-        <p className="whitespace-pre-wrap break-words text-[13.5px] leading-[1.8] text-foreground/90">
-          {turn.content}
-        </p>
+        // 舒适值（1.5 会显得挤，2.0 又太散）—— 这些排版参数搬进了
+        // `MarkdownText`，因为它要同时管住段间距和代码块的内边距。
+        <MarkdownText content={turn.content} />
       )}
 
       {/* 操作行：和参考产品一样，图标一行、元信息下一行。

@@ -257,7 +257,12 @@ bash /mnt/e/learn/_webui_stage/ops/aui-lint-rules.sh
 - **新增的 0 条 lint warning**（10 条基线全是既有的、不许增加；其中 9 条在 `ui/` 与
   `assistant-ui/` 下的第三方文件里，剩 1 条在自写的 `src/hooks/use-mobile.ts`——
   它改不动，`matchMedia` 的订阅只能在 effect 里同步 setState）
-- **新增的 0 个依赖**
+- ~~新增的 0 个依赖~~
+  **2026-11-18 由用户明确豁免一次**：对话正文要渲染 Markdown，自己写解析器
+  要处理围栏代码、GFM 表格、嵌套列表和流式期间未闭合的 ``` ，成本远超用一个
+  成熟解析器。新增了 `react-markdown` / `remark-gfm` / `remark-breaks` 三个
+  （`dependencies` 13 → 16，产物 654.86 kB → 824.68 kB，gzip 195.73 → 247.73）。
+  这条门槛本身仍然有效，别把它当成「以后随便加」。
 - **`web/src/components/ui/*.tsx` 仍是 33 个文件**（不许加也不许删）
 - ~~不碰 `src/lab/**`（后端）、不碰 `web/src/lib/api.ts`（协议层）~~
   **这条只在纯外观改动时成立**。2026-11-16 的设置在需求上必须改后端
@@ -370,3 +375,64 @@ bash /mnt/e/learn/_webui_stage/ops/aui-lint-rules.sh
 窄屏还有一处必须保住的顺序：**先 `setOpenMobile(false)` 再 `openSettings()`**。
 窄屏侧栏本身就是 `SidebarProvider` 里那个 `Sheet`，同样是 `z-50`；不收起的话
 它和后打开的弹窗会叠在一起，用户看到的是两个遮罩。
+
+## 10. 2026-11-18：对话正文改 Markdown 渲染
+
+对话档与任务档的正文共用 `web/src/features/chat/markdown-text.tsx` 的
+`MarkdownText`。改之前正文是 `whitespace-pre-wrap` 的纯文本 —— 模型写的列表、
+代码块、表格全变成一坨原文，`**加粗**` 连星号一起显示。
+
+### 10.1 安全边界（三件都不能松）
+
+- **没有 `dangerouslySetInnerHTML`**。`react-markdown` 把 Markdown 转成 React
+  元素，不是 HTML 字符串。
+- **不装 `rehype-raw`**。`react-markdown` 默认 `skipHtml`，加上没装 raw 插件，
+  模型吐的 `<script>` / `<img onerror>` 一律当**纯文本**显示，永远进不了 DOM。
+  这是整套渲染里最要紧的一条：正文内容是模型生成的，等同于不可信输入。
+- **链接走默认的 `defaultUrlTransform`**：只放行 `http:` / `https:` / `mailto:`
+  / `ircs:` / `xmpp:` 与相对路径，`javascript:`、`data:`、`vbscript:` 全部被
+  替换成空串。外链另加 `target="_blank" rel="noopener noreferrer"`。
+
+### 10.2 视觉：把 Markdown 的语义映射回本文件的三条规则
+
+浏览器默认的 Markdown 样式会直接违反规则 3 与规则 5，所以每个块都自己映射：
+
+| Markdown | 映射 | 依据 |
+| --- | --- | --- |
+| `**粗体**` | `font-medium` + `text-foreground` | 规则 3：层级靠字号与颜色，`700` 在这套语言里等于第三档字重 |
+| `#` ~ `######` | `17 / 15 / 14 / 13.5 / 13.5 / 13px`，全部 `font-medium` | 规则 3：标题用字号分级，不用粗体 |
+| 围栏代码块 | `rounded-xl` + `field` 底色 + `codeScroll`/`codeSurface` | 规则 4（代码块属 `rounded-xl`）、规则 2（代码块属 `field` 档） |
+| 行内码 | `rounded-lg` + `bg-foreground/[0.06]` | 规则 4 的小徽标档；`dark:` 提到 `/[0.1]` |
+| 勾选框 | 自绘 `12px` 方框 + `CheckIcon` | 原生 `<input disabled checked>` 观感突兀，且 `checked` 不带 `onChange` 会让 React 打只读警告 |
+| 链接 | `underline decoration-foreground/30`，不加装饰色 | 规则 5：颜色只标状态 |
+| 分隔线 | `border-border/60`，`my-6`（气泡内 `my-4`） | 规则 2：不引入第三档表面 |
+| 表格 | `codeScroll` 横向滚动，`th`/`td` 只用 `border-border/60` 与 `/40` | 同上 |
+
+整个文件**没有一处 `font-semibold` / `font-bold`**。代码块不做语法高亮（没引
+shiki）—— 只给等宽字体、语言标签和复制按钮，头部结构照搬 `terminal-block.tsx`。
+
+### 10.3 流式期间的三条降级（都是有意为之）
+
+1. **未闭合的 ``` 会把后面全部当代码块**。这是 CommonMark 的行为，`react-markdown`
+   照做。可接受：闭合成对之后下一次渲染就恢复正常，且代码块头部显示的是语言名
+   而不是错误内容。**不要为此在流式期间做正则预处理** —— 那会把代码块里真正的
+   ``` 也当成围栏。
+2. **每帧重解析全文**。`react-markdown` 没有增量解析，回复变长后每帧的解析成本
+   线性上升。当前回复规模（几千字）下无感；真要优化也是先上虚拟滚动，不是在
+   解析器上打补丁。
+3. **`remark-breaks`**：CommonMark 把单个换行当空格合并，改渲染前正文是
+   `whitespace-pre-wrap`（换行可见）。不补这条插件就成了**观感退步**。它只影响
+   段内换行，不影响代码块与表格。
+
+### 10.4 用户消息也要渲染
+
+用户会在对话里贴报错、贴代码、写列表 —— 只把助手侧渲染成 Markdown 会让用户
+消息看起来像"没渲染成功"。所以两条链路共用同一个组件，只用一个 `compact` 布尔
+切排版松紧（气泡内边距只有 14px，正文那套段落间距会把气泡撑得很空）。
+
+### 10.5 这一轮真机才发现的 bug（记下来别再犯）
+
+**列表圆点消失**。GFM 会给含任务项的整个 `<ul>` 加 `contains-task-list`；最初
+按 `<ul>` 的类决定 `list-none`，于是混排列表（普通项 + 任务项）里普通项的圆点
+被整表关掉。判据必须下沉到 `<li>`：`task-list-item` 才是那个带勾选框的条目。
+`tsc` 与 `oxlint` 都发现不了这类问题 —— 这就是为什么规则要求**真机截图**。
