@@ -20,10 +20,13 @@ from typing import Any
 import pytest
 
 from lab.agent.compaction import (
+    DEFAULT_CHAT_CONTEXT_TOKENS,
     DEFAULT_KEEP_RECENT_STEPS,
     Compacted,
     build_summary_prompt,
     compact_history,
+    estimate_message_tokens,
+    estimate_messages_tokens,
     needs_compaction,
     render_unit,
     split_units,
@@ -132,7 +135,7 @@ def test_split_units_separates_independent_tool_messages() -> None:
         (47_999, 48_000, False),
         (48_000, 48_000, True),
         (100_000, 48_000, True),
-        # None / 0 / 负数 = 永不主动压（问答档走这条）
+        # None / 0 / 负数 = 永不主动压（只留超窗兜底那条路）
         (10_000_000, None, False),
         (10_000_000, 0, False),
         (10_000_000, -1, False),
@@ -381,3 +384,56 @@ def test_compact_history_sends_a_prompt_that_names_the_task() -> None:
     prompt = captured[0][0]["content"]
     assert "把 report.py 修好并跑通" in prompt
     assert "记录开始" in prompt and "记录结束" in prompt
+
+
+# ---- 估算（对话档 256k 那条阈值靠它） ----
+
+
+def test_estimate_counts_cjk_by_character() -> None:
+    """中文一字一 token —— 这是估算器赖以工作的基本假设。"""
+    assert estimate_message_tokens({"role": "user", "content": "你好"}) == 2 + 4
+    assert estimate_message_tokens({"role": "user", "content": ""}) == 4, "空正文只剩固定开销"
+
+
+def test_estimate_counts_tool_call_arguments() -> None:
+    """工具调用的参数必须计入。
+
+    `write_file` 与 `run_code` 的 arguments 里可能是整份文件或一整段代码，
+    漏掉它会让估算在任务型对话上偏掉一个数量级 —— 而这条偏差只在真机上
+    表现为「明明快到窗口了却一直不压」。
+    """
+    plain = estimate_message_tokens({"role": "assistant", "content": ""})
+    loaded = estimate_message_tokens(
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {
+                    "id": "call_1",
+                    "type": "function",
+                    "function": {
+                        "name": "write_file",
+                        "arguments": '{"path": "a.py", "content": "' + "写" * 500 + '"}',
+                    },
+                }
+            ],
+        }
+    )
+    assert loaded > plain + 500
+
+
+def test_estimate_sums_the_whole_array() -> None:
+    """整段估算就是逐条相加 —— 不做任何取整或平均。"""
+    messages = [
+        {"role": "user", "content": "一二三"},
+        {"role": "assistant", "content": "四五"},
+    ]
+    assert estimate_messages_tokens(messages) == sum(
+        estimate_message_tokens(message) for message in messages
+    )
+    assert estimate_messages_tokens([]) == 0
+
+
+def test_chat_context_budget_is_256k() -> None:
+    """对话档的上下文政策上限是 256k —— 用户明确要求的那个数。"""
+    assert DEFAULT_CHAT_CONTEXT_TOKENS == 256_000

@@ -2,7 +2,7 @@
 
 ## 为什么需要它
 
-问答档一轮最多 6 步，历史怎么长都撑不满窗口。任务模式不一样 ——
+问一句答一句的对话几步就结束，历史怎么长都撑不满窗口。但
 「写代码 → 跑 → 读报错 → 改 → 再跑」可以跑几十步，而**每一步都要把完整历史
 重发一遍**。到某个点必然超过模型的上下文窗口，上游直接 400。
 
@@ -36,11 +36,13 @@ with 'tool_calls'`）。所以切分的最小单位不是「一条消息」，�
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any, Final
 
 from lab.core.client import LLMClient
 from lab.core.cost import Usage
+from lab.core.tokens import estimate_tokens
 from lab.providers.base import LLMResponse
 
 #: 上一次调用的 `prompt_tokens` 超过它就压缩。
@@ -62,6 +64,27 @@ DEFAULT_MAX_COMPACTIONS: Final[int] = 8
 #: 就什么都不剩，模型连用户在问什么都不知道了。8 条约等于最新的一问一答
 #: 加上前面两三轮，接得上上下文，又不至于把摘要挤没。
 DEFAULT_CHAT_KEEP_RECENT_MESSAGES: Final[int] = 8
+
+#: 对话档（`/v1/chat/completions`）的上下文预算。
+#:
+#: 和任务模式那条 48k 不是一回事：任务模式有服务端历史，上一步的
+#: `usage.prompt_tokens` 是上游亲口给的实测值，48k 只是「该担心了」的位置。
+#: 对话档的历史由客户端掌握、服务端不留状态，手里只有一串消息、没有实测值
+#: 可参考，所以这里定的是一个**政策**上限：估算值到 256k 就先压一轮，
+#: 不等上游拒绝。
+#:
+#: 为什么是 256k 而不是更小：这个数字不是「模型的窗口」，是「我们愿意让
+#: 一次请求带多长」。定小了会白压 —— 还装得下就压，白丢细节又多花钱；
+#: 定大了则每轮都真的顶到窗口边缘，靠兜底那条路维持，每次多一轮失败的往返。
+#: 256k 落在「大部分商业 API 装得下」的区间里。真装不下时
+#: `ContextWindowExceeded` 那条路仍然是兜底。
+DEFAULT_CHAT_CONTEXT_TOKENS: Final[int] = 256_000
+
+#: 每条消息除正文以外的固定开销（role 标记、分隔符）。
+#:
+#: 4 是 OpenAI 格式的经验值。它不影响「压不压」的精度（几千条消息才差几 k），
+#: 写出来只是让下面的估算函数看起来不像在漏掉什么。
+_MESSAGE_OVERHEAD_TOKENS: Final[int] = 4
 
 #: 摘要本身的输出上限（token）。
 SUMMARY_MAX_TOKENS: Final[int] = 700
@@ -119,12 +142,38 @@ def needs_compaction(prompt_tokens: int, trigger_tokens: int | None) -> bool:
     """这一次调用之前要不要压缩。
 
     `trigger_tokens` 为 `None` / `<= 0` 时永远不主动压缩（只保留「撞到超窗
-    错误再压」那条路）。问答档就是这么用的：它跑不到这个量级，
-    主动压缩只会让本来能完整回答的对话提前丢细节。
+    错误再压」那条路）。正常链路都带阈值（agent 循环用实测 `prompt_tokens`，
+    对话模式用估算值比 256k），传 `None` 只剩测试与排查在用 —— 用途是把主动
+    压缩关掉，单独验兜底那条路。
     """
     if trigger_tokens is None or trigger_tokens <= 0:
         return False
     return prompt_tokens >= trigger_tokens
+
+
+def estimate_message_tokens(message: dict[str, Any]) -> int:
+    """估算一条消息占多少 token（正文 + 工具调用的名字与参数 + 固定开销）。
+
+    工具调用也要算：`arguments` 里可能是整份文件内容（`write_file`）或者一段
+    代码（`run_code`），漏掉它会让估算在任务型对话上偏得很离谱。
+    """
+    total = _MESSAGE_OVERHEAD_TOKENS
+    total += estimate_tokens(_as_text(message.get("content")))
+    for call in message.get("tool_calls") or ():
+        function = (call or {}).get("function") or {}
+        total += estimate_tokens(_as_text(function.get("name")))
+        total += estimate_tokens(_as_text(function.get("arguments")))
+    return total
+
+
+def estimate_messages_tokens(messages: Iterable[dict[str, Any]]) -> int:
+    """估算一整个 `messages` 数组的 token 数。
+
+    误差约 ±15%（见 `lab.core.tokens`）。所以拿它跟 `DEFAULT_CHAT_CONTEXT_TOKENS`
+    比时要记得：这是个**政策**判断，不是硬保证 —— 真的估低了，上游那条
+    `ContextWindowExceeded` 仍然兜得住。
+    """
+    return sum(estimate_message_tokens(message) for message in messages)
 
 
 def split_units(messages: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
@@ -338,6 +387,7 @@ def compact_history(
 
 
 __all__ = [
+    "DEFAULT_CHAT_CONTEXT_TOKENS",
     "DEFAULT_CHAT_KEEP_RECENT_MESSAGES",
     "DEFAULT_COMPACT_TRIGGER_TOKENS",
     "DEFAULT_KEEP_RECENT_STEPS",
@@ -345,6 +395,8 @@ __all__ = [
     "Compacted",
     "build_summary_prompt",
     "compact_history",
+    "estimate_message_tokens",
+    "estimate_messages_tokens",
     "inject_context_summary",
     "needs_compaction",
     "render_unit",

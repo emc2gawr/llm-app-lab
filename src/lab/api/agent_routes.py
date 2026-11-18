@@ -64,9 +64,6 @@ from lab.agent.loop import (
     DEFAULT_COMPACT_TRIGGER_TOKENS,
     DEFAULT_MAX_REPEATS,
     DEFAULT_MAX_STEPS,
-    DEFAULT_TASK_MAX_REPEATS,
-    DEFAULT_TASK_MAX_STEPS,
-    DEFAULT_TASK_TOKEN_BUDGET,
     DEFAULT_TOKEN_BUDGET,
     AgentEvent,
     AgentFinished,
@@ -811,7 +808,7 @@ def register_agent_routes(app: FastAPI) -> None:
 class Budget:
     """一次 agent 请求最终用到的预算，全部已解析成具体值。
 
-    存在的意义是让「档位选择」与「跑循环」分开：`_build_response` 里只需
+    存在的意义是让「解析覆盖」与「跑循环」分开：`_build_response` 里只需
     传 `budget.max_steps` 这些字段，不必在装配代码里塞三行 `or` 表达式 ——
     那种写法很容易漏掉一个（尤其后来新增旋钮时）。
     """
@@ -820,37 +817,30 @@ class Budget:
     token_budget: int
     max_repeats: int
     #: 非空 = 每步前按上次实测的 `prompt_tokens` 主动压缩。
-    #: 问答档是 `None`：它 6 步就到顶，主动压缩只会白丢细节。
     compact_trigger_tokens: int | None
 
 
 def _resolve_budget(payload: ChatCompletionRequest) -> Budget:
-    """把「模式 + 三个可选覆盖」解析成一组具体预算。
+    """那套唯一的预算，再叠上请求体里显式给了的值。
 
-    两层，顺序不能反：
+    只有一套配方：不设步数上限 + 100 万 token + 同参重复 4 次 + 每步前主动
+    压缩。这四项是**一套**，因为它们互相依赖：步数放开后历史必然变长，所以
+    必须同时开压缩；历史变长后单步更贵，所以预算要放宽；而「改完文件重跑
+    同一条命令」正是任务里最该允许的动作，所以重复上限要放宽。只调其中一项
+    都会在几步之后撞墙 —— 所以它们不是三个独立开关，是一起取值。
 
-    1. **先按 `task_mode` 选档位**。任务模式 = 不设步数上限 + 100 万 token +
-       放宽重复拦截 + 打开上下文压缩。这四项是**一套**，因为它们互相依赖：
-       步数放开后历史必然变长，所以必须同时开压缩；历史变长后单步更贵，
-       所以预算要放宽；而「改完文件重跑同一条命令」正是任务里最该允许的动作，
-       所以重复上限要从 2 提到 4。只调其中一项都会在几步之后撞墙。
-    2. **再用请求体里显式给了的值覆盖**。评测要「只跑 2 步验证护栏」、
-       排查要「把预算压到 5 千看压缩触不触发」，靠一个布尔开关做不到。
+    没有「模式开关」：`/v1/agent/chat` 走到这里就一定是这条链路。一问一答的
+    对话走 `/v1/chat/completions`，不经过 `_resolve_budget`，那边按 256k
+    估算值判断要不要压缩（见 `lab.agent.compaction.DEFAULT_CHAT_CONTEXT_TOKENS`）。
 
-    注意 `max_steps=None` 是**有意义的值**（不限步数），不能被 `or` 吃掉 ——
-    所以这里用 `is not None` 而不是真值判断。`0` 已经被 pydantic 的 `ge=1`
-    挡在门外，不用担心。
+    覆盖仍要处理：评测要「只跑 2 步验证护栏」、排查要「把预算压到 5 千看压缩
+    触不触发」，靠改常量做不到。注意 `max_steps=None` 是**有意义的值**
+    （不限步数），不能被 `or` 吃掉 —— 所以这里用 `is not None` 而不是真值
+    判断。`0` 已经被 pydantic 的 `ge=1` 挡在门外，不用担心。
     """
-    if payload.task_mode:
-        max_steps = DEFAULT_TASK_MAX_STEPS
-        token_budget = DEFAULT_TASK_TOKEN_BUDGET
-        max_repeats = DEFAULT_TASK_MAX_REPEATS
-        compact_trigger = DEFAULT_COMPACT_TRIGGER_TOKENS
-    else:
-        max_steps = DEFAULT_MAX_STEPS
-        token_budget = DEFAULT_TOKEN_BUDGET
-        max_repeats = DEFAULT_MAX_REPEATS
-        compact_trigger = None
+    max_steps: int | None = DEFAULT_MAX_STEPS
+    token_budget = DEFAULT_TOKEN_BUDGET
+    max_repeats = DEFAULT_MAX_REPEATS
 
     if payload.max_steps is not None:
         max_steps = payload.max_steps
@@ -863,7 +853,7 @@ def _resolve_budget(payload: ChatCompletionRequest) -> Budget:
         max_steps=max_steps,
         token_budget=token_budget,
         max_repeats=max_repeats,
-        compact_trigger_tokens=compact_trigger,
+        compact_trigger_tokens=DEFAULT_COMPACT_TRIGGER_TOKENS,
     )
 
 

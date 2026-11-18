@@ -44,7 +44,10 @@ from starlette.concurrency import run_in_threadpool
 from starlette.types import Receive, Scope, Send
 
 from lab.agent import compaction
-from lab.agent.compaction import DEFAULT_CHAT_KEEP_RECENT_MESSAGES
+from lab.agent.compaction import (
+    DEFAULT_CHAT_CONTEXT_TOKENS,
+    DEFAULT_CHAT_KEEP_RECENT_MESSAGES,
+)
 from lab.api.agent_routes import register_agent_routes
 from lab.api.ask_routes import register_ask_routes
 from lab.api.auth import require_token
@@ -170,7 +173,12 @@ def _record_compaction_usage(
 
 
 def _chat_compacted_frame(
-    *, request_id: str, created: int, model: str, compacted: ChatCompactionOut
+    *,
+    request_id: str,
+    created: int,
+    model: str,
+    compacted: ChatCompactionOut,
+    reason: str,
 ) -> dict[str, Any]:
     """流式里「历史被压过一段」的提示帧。
 
@@ -190,7 +198,7 @@ def _chat_compacted_frame(
         "kept": compacted.kept,
         "summary_chars": len(compacted.summary),
         "summary": compacted.summary,
-        "reason": "overflow",
+        "reason": reason,
     }
 
 
@@ -811,8 +819,35 @@ def create_app(
         )
         request_id = _current_request_id(request)
 
+        # ---- 主动压缩（对话档 256k）----
+        # 任务模式能在「上一步实测 prompt_tokens 超 48k」时提前压缩，是因为它有
+        # 服务端历史、拿得到上游亲口报的实测值。对话档不一样：服务端不留状态，
+        # 手里只有这一串消息，没有任何实测值可参考 —— 所以这里按**估算值**判断，
+        # 估算器与切片共用同一份口径（`lab.core.tokens`，误差约 ±15%）。
+        #
+        # 估低了会怎样：估低了就不会提前压，请求照发，上游报超窗，走下面那条
+        # `ContextWindowExceeded` 的兜底路 —— 所以这里不需要估得很准。
+        #
+        # 为什么压完还要留着兜底：一次压缩最多减到「保留最近 8 条」，如果那 8 条
+        # 本身就装不下（一条二十万字的粘贴），主动压缩压不动，还是得靠兜底那条路
+        # 把原始错误抛给用户。
+        proactive_out: ChatCompactionOut | None = None
+        if compaction.estimate_messages_tokens(messages) >= DEFAULT_CHAT_CONTEXT_TOKENS:
+            proactive_pair = await run_in_threadpool(
+                _compact_for_chat,
+                messages,
+                client=client,
+                model=payload.model,
+                ledger=ledger,
+                request_id=request_id,
+                route="/v1/chat/completions",
+            )
+            if proactive_pair is not None:
+                messages, proactive_out = proactive_pair
+
         if not payload.stream:
-            compaction_out: ChatCompactionOut | None = None
+            # 沿用主动压缩的结果（压过就报给客户端，没压过就是 None）
+            compaction_out: ChatCompactionOut | None = proactive_out
             try:
                 result = client.complete(
                     messages,
@@ -870,6 +905,18 @@ def create_app(
         captured_usage: list[StreamUsage] = []
         started_at = time.perf_counter()
         leading: list[dict[str, Any]] = []
+        if proactive_out is not None:
+            # 主动压缩发生在第一个字节之前，所以这条帧一定在正文之前 ——
+            # 必须在模型开口之前说清「你看到的历史是被压过的」。
+            leading.append(
+                _chat_compacted_frame(
+                    request_id=request_id,
+                    created=int(time.time()),
+                    model=display_model(payload.model or client.default_model),
+                    compacted=proactive_out,
+                    reason="proactive",
+                )
+            )
 
         def _start_stream(messages_in: list[dict[str, Any]]) -> Iterator[str]:
             # 用参数而不是闭包捕获 `messages`：压缩之后那个变量会被重新赋值，
@@ -909,6 +956,7 @@ def create_app(
                         created=int(time.time()),
                         model=display_model(payload.model or client.default_model),
                         compacted=compaction_out,
+                        reason="overflow",
                     )
                 )
                 iterator = _start_stream(messages)

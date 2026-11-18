@@ -122,6 +122,10 @@ async def test_third_identical_call_is_blocked_and_not_executed() -> None:
 
     为什么第 2 次不能直接拦：实测模型会「原样重试一次」——它以为自己上一轮没调到。
     直接拦下它永远学不到「参数要改」，于是下一轮还是同参，白白烧步数。
+
+    这里显式传 `max_repeats=2`：要验的是「第 `max_repeats + 1` 次拦下」这套计数与
+    拦截逻辑，不是生产默认值本身。生产默认已经放宽到 4（任务模式要允许「改完文件
+    重跑同一条命令」），让它跟着漂会把一条机制测试变成一条常量测试。
     """
     same_call = ToolCall(id="call_1", name="query_ticket_db", arguments='{"status": "open"}')
     provider = MockProvider(
@@ -131,7 +135,7 @@ async def test_third_identical_call_is_blocked_and_not_executed() -> None:
     )
     client = _client(provider)
 
-    events = await _collect(client, build_default_registry())
+    events = await _collect(client, build_default_registry(), max_repeats=2)
 
     executed = [event for event in events if isinstance(event, ToolExecuted)]
     assert len(executed) == 3

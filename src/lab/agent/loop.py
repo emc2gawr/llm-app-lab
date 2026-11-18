@@ -10,7 +10,7 @@
 | stop_reason | 触发条件 | 有没有最终回答 |
 |---|---|---|
 | `final` | 模型某轮不再返回 `tool_calls` | 有，就是那轮的 `content` |
-| `max_steps` | 跑满 `max_steps` 轮仍在调工具 | 靠最后一轮「摘掉 tools 强制总结」补 |
+| `max_steps` | 显式给了步数上限且跑满（默认不限） | 靠最后一轮「摘掉 tools 强制总结」补 |
 | `token_budget` | 累计 token 超过 `token_budget` | 同上 |
 
 为什么 `final` 那一轮**不能再调一次 `client.stream()`**：模型在这一轮已经给出了
@@ -20,18 +20,24 @@
 
 ## 四道护栏各自的依据
 
-1. **`max_steps = 6`**：D5 评测里最长的一条链路是 3 步（检索 → 取上下文 → 计算），
-   留一倍余量。设 20 不是「更安全」，而是让一个跑飞的循环多烧 14 轮 token。
+1. **步数不设上限**（`max_steps = None`）：什么时候停由数据决定，不由计数器决定 ——
+   模型不再调工具（`final`）或者撞上 token 预算才停。以前那个 6 是给问答标定的
+   （D5 里最长链路 3 步，留一倍余量），但那是「问一句答一句」的形状；
+   「写代码 → 跑 → 读报错 → 改 → 再跑」跑三十步是常态，而下一步要几步取决于
+   模型撞了几次墙。**放开步数有一个前提：上下文压缩**（见 `lab.agent.compaction`），
+   否则历史每步重发，十几步之后必撑爆窗口。
 2. **重复调用**：同 `(工具名, 规范化参数)` **连续**第 1 次正常执行，连续第 2 次
    仍执行但在结果末尾追加提示（给模型一次自我纠正的机会），连续第 3 次直接拦下
    不执行。实测模型确实会「同一个参数原样再试一次」—— 它以为自己上一轮没调到，
    所以第 2 次不能直接拦，否则它永远学不到「参数要改」。**只数连续**，不是全程
    累计：模型查完工单再去查设备、回头又查一次工单，那是正常的取证顺序，不是
    死循环；全程累计会把它误判成重复。真正「A、B、A、B」来回震荡的情况由
-   `max_steps` 兜住。
-3. **`token_budget = 40_000`**：`max_steps` 管的是轮数，管不了「历史膨胀」。
-   工具如果返回一大团文本进历史，每一轮都要重发它。实测单轮约 900 token，
-   6 轮正常在 6_000 上下；40_000 是给「工具返回了大块内容」留的兜底，不是紧预算。
+   `token_budget` 兜住（步数已经不设限了）。
+3. **`token_budget = 1_000_000`**：步数不设限之后，「跑飞了」就只剩这一道闸。
+   这不是「一个任务该花多少」，而是「什么时候该认为它卡住了」：模型陷入
+   「改一行 → 跑 → 报错 → 改回来」的循环时，没有步数上限意味着它可以跑到
+   天荒地老。1M token 对 deepseek-flash 大约是几毛钱，本地模型则是零成本 ——
+   真撞上这个数，几乎一定是循环而不是任务。
 4. **`tool_timeout_s = 30.0`**：前三道管的是「轮数、重复、总量」，都不管
    「某一步内部卡住不返回」。工具是裸 await，没有超时的话一个网络挂死的
    工具会让整个请求一直挂到网关掐连接 —— 用户看到的是一直转圈，日志里
@@ -76,44 +82,24 @@ from lab.providers.base import LLMResponse
 
 logger = logging.getLogger(__name__)
 
-#: 循环上限。依据见模块 docstring 第 1 条。
-DEFAULT_MAX_STEPS: Final[int] = 6
+#: 步数上限。`None` = 不设上限。依据见模块 docstring 第 1 条。
+#:
+#: 这里只有一套值：`/v1/agent/chat` 就是这条链路，没有第二种配方。
+#: 一问一答的对话走的是另一条路（`/v1/chat/completions`），它压根不进这个循环。
+DEFAULT_MAX_STEPS: Final[int | None] = None
 
-#: 累计 token 上限（prompt + completion 都算）。依据见模块 docstring 第 3 条。
-DEFAULT_TOKEN_BUDGET: Final[int] = 40_000
+#: 累计 token 上限（prompt + completion 都算，连压缩那次调用也算）。
+#:
+#: 依据见模块 docstring 第 3 条：这不是「一个任务该花多少」，是「跑飞了拉闸」。
+DEFAULT_TOKEN_BUDGET: Final[int] = 1_000_000
 
 #: 同一 `(工具名, 参数)` 允许连续执行的次数；第 `max_repeats + 1` 次会被拦下。
-DEFAULT_MAX_REPEATS: Final[int] = 2
-
-# ---- 任务模式档位 ----
-# 上面那三个默认值是按「问答」标定的：D5 里最长链路 3 步，留一倍余量到 6。
-# 但任务模式做的事不一样 ——「写代码 → 跑 → 读报错 → 改 → 再跑」不是固定
-# 几轮：一个大任务跑三十步是常态，而下一步要几步取决于模型撞了几次墙。
-#
-# 所以任务模式**不设步数上限**（`None`）：什么时候停由数据决定，不由计数器
-# 决定 —— 模型不再调工具（`final`）或者撞上 token 预算才停。
-#
-# 那为什么以前设了 12？因为没有压缩，步数越多历史越长，大约十几步就必然
-# 撑爆上下文窗口。现在有了 `lab.agent.compaction`，历史长度被压在窗口以内，
-# 步数才可以真正放开。**「无限步」和「上下文压缩」是同一件事的两半**，
-# 只放开其中一个，另一个就会在几步之后把对话掐死。
-DEFAULT_TASK_MAX_STEPS: Final[int | None] = None
-
-#: 任务模式的 token 预算（**累计**，连压缩那次调用也算）。
 #:
-#: 这不是「这个任务该花多少」，而是跑飞了要有人拉闸：模型陷入「改一行 → 跑 →
-#: 报错 → 改回来」的循环时，步数不设限就意味着它可以跑到天荒地老。
-#: 1M token 对 deepseek-flash 大约是几毛钱，本地模型则是零成本 ——
-#: 真撞上这个数，几乎一定是循环而不是任务。
-DEFAULT_TASK_TOKEN_BUDGET: Final[int] = 1_000_000
-
-#: 任务模式下同一 `(工具名, 参数)` 允许连续执行的次数。
-#:
-#: 问答档的 2 会误伤编码任务：「改完文件重跑同一条命令」的参数往往完全一样
+#: 为什么是 4 而不是 2：「改完文件重跑同一条命令」的参数往往完全一样
 #: （`{"path": "check.py"}`），第 3 次就被 `blocked` 了。而这里恰恰是**最该
 #: 允许**的行为 —— 改了文件、命令没变，正是验证修复的方式。放到 4 仍然能拦住
 #: 真正的死循环（同样的输入连跑 5 次不可能有新结果）。
-DEFAULT_TASK_MAX_REPEATS: Final[int] = 4
+DEFAULT_MAX_REPEATS: Final[int] = 4
 
 #: 单个工具的墙钟上限（秒）。依据见模块 docstring 第 4 条。
 DEFAULT_TOOL_TIMEOUT_S: Final[float] = 30.0
@@ -692,7 +678,7 @@ async def run_agent(
     system_prompt: str | None = DEFAULT_SYSTEM_PROMPT,
     approvals: ApprovalBroker | None = None,
     approval_timeout_s: float = DEFAULT_APPROVAL_TIMEOUT_S,
-    compact_trigger_tokens: int | None = None,
+    compact_trigger_tokens: int | None = DEFAULT_COMPACT_TRIGGER_TOKENS,
     keep_recent_steps: int = DEFAULT_KEEP_RECENT_STEPS,
     max_compactions: int = DEFAULT_MAX_COMPACTIONS,
 ) -> AsyncIterator[AgentEvent]:
@@ -741,8 +727,8 @@ async def run_agent(
     2. **被动**：上游拿 400 说输入太长时（`ContextWindowExceeded`），压一次
        再重试同一步。这是兜底 —— 阈值定低了会走到这里，阈值定高了也会。
 
-    `max_steps` 为 `None` 时不做「跑满步数后强制总结」那一轮（没有「跑满」这
-    回事）；问答档仍然保留那个行为，它的步数上限是真的。
+    `max_steps` 为 `None`（默认）时不做「跑满步数后强制总结」那一轮（没有
+    「跑满」这回事）；显式给了上限时仍然保留那个行为。
     """
     if max_steps is not None and max_steps < 1:
         raise ValueError(f"max_steps 必须 >= 1 或为 None，收到 {max_steps}")
@@ -760,8 +746,8 @@ async def run_agent(
     total_cost = 0.0
     answer_parts: list[str] = []
     # 默认值改成 `final`：`max_steps=None` 时没有「跑满步数」这个结局，
-    # 唯一的正常出口就是模型不再调工具。问答档跑满时会在循环里显式改成
-    # `max_steps`，行为不变。
+    # 唯一的正常出口就是模型不再调工具。显式给了上限并且真的跑满时，
+    # 会在循环里改成 `max_steps`。
     stop_reason: StopReason = "final"
     #: 最近一次模型调用报的 `prompt_tokens`。压缩阈值就拿它比 —— 这是上游
     #: 亲口给的实测值，比自己按字符估算准得多（同样的字符数，中英文差一倍）。
@@ -1111,8 +1097,6 @@ __all__ = [
     "DEFAULT_MAX_REPEATS",
     "DEFAULT_MAX_STEPS",
     "DEFAULT_SYSTEM_PROMPT",
-    "DEFAULT_TASK_MAX_STEPS",
-    "DEFAULT_TASK_TOKEN_BUDGET",
     "DEFAULT_TOKEN_BUDGET",
     "REPEAT_HINT",
     "AgentEvent",

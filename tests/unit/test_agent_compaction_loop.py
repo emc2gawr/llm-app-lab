@@ -45,9 +45,9 @@ _TIGHT_KEEP = 1
 
 #: 这些用例必须给足 token 预算。
 #:
-#: 默认问答档预算是 40k，而压缩阈值是 48k —— **预算会先于阈值撞线**，
-#: 循环以 `token_budget` 结束，压缩一次都不会触发。真机上任务档预算
-#: 是 100 万，所以这个组合是正常的；测试里显式给一个大值才测得到压缩。
+#: 这些用例跑几十步、每步报的 token 又少，**总累计**很容易先撞上预算就
+#: 退出循环 —— 那样压缩一次都不会触发，断言全是假失败。生产默认是 100 万，
+#: 量级对得上；测试里显式给更大一个值才测得稳。
 _ROOMY_BUDGET = 10_000_000
 
 
@@ -282,9 +282,10 @@ async def test_proactive_compaction_fires_on_measured_prompt_tokens() -> None:
 
 @pytest.mark.asyncio
 async def test_no_compaction_when_trigger_is_none() -> None:
-    """`compact_trigger_tokens=None`（问答档）时一次都不压。
+    """`compact_trigger_tokens=None` 时一次都不压。
 
-    问答档 6 步就到顶，主动压缩只会让本来能完整回答的对话提前丢细节。
+    正常链路都带阈值（agent 循环用实测 `prompt_tokens`），这个组合只剩测试
+    与排查在用：把主动压缩关掉，单独验「撞到超窗再压」那条兜底路。
     """
     huge = Usage(prompt_tokens=10_000_000, completion_tokens=50)
     rounds: list[_Round] = [

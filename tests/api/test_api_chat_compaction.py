@@ -386,3 +386,96 @@ def test_compaction_reports_the_same_summary_in_both_modes(stream: bool) -> None
             "/v1/chat/completions", json={"messages": _long_history(), "stream": False}
         )
         assert resp.json()["compaction"]["summary"] == fake.summary
+
+
+# ---------- 主动压缩（按估算值 ≥256k，发请求之前就压） ----------
+
+
+def _oversized_history() -> list[dict[str, str]]:
+    """足够长且**估得动**的历史：把一大段正文放在最早的几条里。
+
+    那段文字必须落在保留区之外，否则压完它还在，`dropped` 为 0 就白压了。
+    300k 个汉字按估算器就是 300k token，稳稳越过 256k 门槛。
+    """
+    messages: list[dict[str, str]] = [{"role": "user", "content": "测" * 300_000}]
+    for index in range(14):
+        role = "assistant" if index % 2 == 0 else "user"
+        messages.append({"role": role, "content": f"第 {index} 句"})
+    return messages
+
+
+def test_non_stream_compacts_proactively_before_the_request() -> None:
+    """估算值越过 256k 时，发请求之前就先压一轮。
+
+    这样上游根本不会看到超窗，用户看到的是一次正常回答 + 一条压缩说明；
+    如果只留「等上游拒绝再压」那条路，每次长对话都要先吃一次 400 才转弯。
+    """
+    fake = _CompactionClient(overflow_times=0)
+    client = _client_with(fake)
+
+    resp = client.post(
+        "/v1/chat/completions",
+        json={"messages": _oversized_history(), "stream": False},
+    )
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["compaction"] is not None
+    assert body["compaction"]["dropped"] > 0
+    assert fake.summary_calls == 1, "主动压缩要花且只花一次摘要调用"
+    assert len(fake.chat_requests) == 1, "压完直接发，不该再有第二次尝试"
+    assert len(fake.chat_requests[0]) < 15, "发出去的历史必须已经是压缩后的"
+
+
+def test_stream_compaction_frame_says_proactive() -> None:
+    """流式主动压缩的帧要标 `reason="proactive"`，与超窗兜底区分开。
+
+    前端靠这个字段判断「这次压缩是我预期的，还是上游已经拒绝过一次」——
+    两者对用户的意义不同（后者意味着上一轮确实撞墙了）。
+    """
+    fake = _CompactionStreamClient(overflow_times=0)
+    client = _client_with(fake)
+
+    frames = _sse_frames(client, {"messages": _oversized_history(), "stream": True})
+
+    assert frames[0]["type"] == "context_compacted"
+    assert frames[0]["reason"] == "proactive"
+    assert frames[0]["dropped"] > 0
+    assert fake.summary_calls == 1
+    assert len(fake.chat_requests) == 1
+
+
+def test_short_history_is_below_the_threshold() -> None:
+    """普通长度的历史不触发主动压缩 —— 那一轮摘要调用是真金白银。"""
+    from lab.agent.compaction import DEFAULT_CHAT_CONTEXT_TOKENS, estimate_messages_tokens
+
+    history = _long_history()
+    assert estimate_messages_tokens(history) < DEFAULT_CHAT_CONTEXT_TOKENS
+
+    fake = _CompactionClient(overflow_times=0)
+    client = _client_with(fake)
+    resp = client.post("/v1/chat/completions", json={"messages": history, "stream": False})
+
+    assert resp.status_code == 200
+    assert resp.json()["compaction"] is None
+    assert fake.summary_calls == 0
+
+
+def test_oversized_but_uncompactable_history_still_goes_through() -> None:
+    """超了阈值但**结构上压不动**时不要拦下请求。
+
+    只有一条巨长的消息时压缩器无东西可压（`len(units) <= keep` 返回 None）。
+    这时不能因此报错 —— 用户的这次请求可能本来就能成功（阈值是估算的，
+    有 ±15% 误差，估高一点很正常）。压不动就当没这回事，让请求照发。
+    """
+    fake = _CompactionClient(overflow_times=0)
+    client = _client_with(fake)
+
+    resp = client.post(
+        "/v1/chat/completions",
+        json={"messages": [{"role": "user", "content": "测" * 300_000}], "stream": False},
+    )
+
+    assert resp.status_code == 200
+    assert resp.json()["compaction"] is None
+    assert fake.summary_calls == 0, "结构上就判定了压不动，不该先花一次调用"

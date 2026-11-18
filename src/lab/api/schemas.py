@@ -33,19 +33,6 @@ class ChatCompletionRequest(BaseModel):
     temperature: float = Field(default=0.7, ge=0.0, le=2.0, description="采样温度")
     max_tokens: int | None = Field(default=None, ge=1, description="最大生成 token 数")
     stream: bool = Field(default=False, description="true 时走 SSE 流式返回")
-    # ---- 任务模式 ----
-    # 前端只发这一个开关：开了就是「不设步数上限 + 自动压缩上下文 + 更大预算」，
-    # 关着就是问答档，行为和以前一字不差。
-    #
-    # 为什么不把预算拆成三个必填字段让前端算：那三个数是**互相配套**的
-    # （步数放开就必须同时放开 token 预算和上下文压缩），拆开发就等于允许
-    # 「只放开步数」这种必然撑爆窗口的组合。让服务端决定这套配方，
-    # 前端只需要回答「这是不是任务模式」。
-    task_mode: bool = Field(
-        default=False,
-        description="任务模式：不设步数上限、自动压缩上下文、预算提到 100 万 token",
-    )
-
     # ---- 对话模式的长上下文 ----
     # 上一次响应里 `compaction.summary` 的值。服务端会把它插在 system 之后、
     # 正文之前，让模型知道「早期轮次发生了什么」。
@@ -60,27 +47,30 @@ class ChatCompletionRequest(BaseModel):
     )
 
     # ---- 预算手动覆盖（可选，一般不需要）----
-    # 留空 = 按 `task_mode` 取对应档位的默认值。有值则以此为准（仍受上面的上界约束）。
+    # 服务端只有**一套**预算（不设步数上限 + 100 万 token + 同参重复 4 次 +
+    # 每步前主动压缩），没有「模式开关」：`/v1/agent/chat` 就是这条链路，
+    # 一问一答的对话走 `/v1/chat/completions`，压根不进这个循环。
     #
-    # 保留这三个字段而不是全部收进 `task_mode`：评测和排查需要「只跑 2 步看
-    # 护栏对不对」这种精确控制，靠一个布尔开关做不出来。
+    # 留空 = 用那套默认值。有值则以此为准（仍受下面的上界约束）。
+    # 保留这三个字段而不是全收进常量：评测和排查需要「只跑 2 步看护栏对不对」
+    # 这种精确控制，靠改常量做不出来。
     max_steps: int | None = Field(
         default=None,
         ge=1,
         le=100,
-        description="工具循环步数上限；留空按档位取默认（问答 6 步，任务模式不限）",
+        description="工具循环步数上限；留空按默认（不设上限）",
     )
     token_budget: int | None = Field(
         default=None,
         ge=1_000,
         le=2_000_000,
-        description="累计 token 上限；留空按档位取默认（问答 4 万，任务模式 100 万）",
+        description="累计 token 上限；留空按默认（100 万，跑飞了才该撞上）",
     )
     max_repeats: int | None = Field(
         default=None,
         ge=1,
         le=10,
-        description="同一工具+同一参数连续执行次数上限；留空按档位取默认（问答 2，任务模式 4）",
+        description="同一工具+同一参数连续执行次数上限；留空按默认（4 次）",
     )
 
 

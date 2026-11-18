@@ -547,9 +547,8 @@ export function useChat() {
         await streamAgent({
           messages: [...history, { role: "user", content: prompt }],
           model: requestedModel || null,
-          // 这一条路径**就是**任务模式（`fireStream` 用它当 `agent` 分支），
-          // 所以只发这个开关，整套预算由后端按它自己选档。
-          task_mode: true,
+          // 这条路径（`fireStream` 的 `agent` 分支）后端只有一套预算，所以
+          // 请求体里没有任何预算字段 —— 要调就得改后端的常量。
           context_summary: summary,
           signal: controller.signal,
           onStart: (id) => {

@@ -103,15 +103,14 @@ def test_agent_route_without_context_summary_sends_history_untouched() -> None:
     assert history[1]["content"] == "你好"
 
 
-def test_task_mode_and_context_summary_work_together() -> None:
-    """任务模式 `task_mode=true` 与摘要注入互不干扰（真实用法就是这两个一起）。"""
+def test_context_summary_works_on_the_agent_route() -> None:
+    """`/v1/agent/chat` 上摘要注入真的生效（这是真实用法：长任务压过之后带回来）。"""
     fake = _RecordingClient()
     _run(
         fake,
         {
             "messages": [{"role": "user", "content": "接着改"}],
             "stream": True,
-            "task_mode": True,
             "context_summary": "已经把 report.py 的 rows 改成 buckets",
         },
     )
