@@ -19,6 +19,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
+from lab.agent.compaction import DEFAULT_COMPACT_TRIGGER_TOKENS
 from lab.agent.loop import (
     DEFAULT_MAX_REPEATS,
     DEFAULT_MAX_STEPS,
@@ -131,20 +132,76 @@ def test_defaults_unchanged_for_plain_q_and_a() -> None:
     assert DEFAULT_MAX_REPEATS == 2
 
 
+def test_task_steps_are_unbounded() -> None:
+    """任务档不设步数上限 —— 这是「无限步」这个需求的落点。
+
+    写死成任何具体数字（12、30、100）都只是把「跑到一半停」推迟几步：
+    真正长的任务什么时候结束只有模型知道。上限拿掉的代价不是无限的，
+    因为 token 预算和上下文压缩这两道闸门还在（见下面两条测试）。
+    """
+    assert DEFAULT_TASK_MAX_STEPS is None
+
+
 def test_task_defaults_are_more_generous() -> None:
     """任务档必须真的更宽，否则这个档位没有存在意义。"""
-    assert DEFAULT_TASK_MAX_STEPS > DEFAULT_MAX_STEPS
+    # 步数不设上限：None 比任何整数都宽，单独断言更清楚（见上一条）。
+    assert DEFAULT_TASK_MAX_STEPS is None
     assert DEFAULT_TASK_TOKEN_BUDGET > DEFAULT_TOKEN_BUDGET
     assert DEFAULT_TASK_MAX_REPEATS > DEFAULT_MAX_REPEATS
 
 
-def test_task_steps_cover_the_full_edit_loop() -> None:
-    """12 步是「写 → 跑 → 改 → 跑 → 改 → 跑」跑完并能读到结果的下限。
+def test_task_budget_is_a_runaway_brake_not_a_target() -> None:
+    """100 万 token 是「跑飞了拉闸」，不是「任务该花这么多」。
 
-    低估的症状是「模型跑到一半停了、什么都没说」—— 用户完全看不出是被截断。
+    如果这个数定得跟问答档一个量级（4 万），无限步只是个说法：模型改到
+    第五六个来回就撞上预算停了，症状和步数上限一模一样。所以它必须比
+    单次任务的合理开销高出一个数量级，才有资格叫保险丝。
     """
-    # 写(1) 跑(2) 改(3) 跑(4) 改(5) 跑(6) 读结果并作答(7)
-    assert DEFAULT_TASK_MAX_STEPS >= 7
+    assert DEFAULT_TASK_TOKEN_BUDGET >= 20 * DEFAULT_TOKEN_BUDGET
+    # 但它仍然有限 —— 模型进入死循环（比如反复读同一个大文件）时必须能停。
+    assert DEFAULT_TASK_TOKEN_BUDGET < 100 * DEFAULT_TOKEN_BUDGET
+
+
+def test_task_mode_opens_compaction() -> None:
+    """步数放开与压缩是两个必须同时打开的东西。
+
+    只放开步数：历史每步重发，十几步后必撑爆窗口，对话以「上游 400」结束。
+    只开压缩：6 步就到顶，压缩永远不触发，纯属白改。
+    所以档位绑定在 `_resolve_budget` 里，而不是三个独立开关。
+    """
+    from lab.api.agent_routes import _resolve_budget
+    from lab.api.schemas import ChatCompletionRequest, ChatMessage
+
+    messages = [ChatMessage(role="user", content="你好")]
+
+    plain = _resolve_budget(ChatCompletionRequest(messages=messages))
+    assert plain.max_steps == DEFAULT_MAX_STEPS
+    assert plain.compact_trigger_tokens is None, "问答档不该压 —— 它压根到不了阈值"
+
+    task = _resolve_budget(ChatCompletionRequest(messages=messages, task_mode=True))
+    assert task.max_steps is None
+    assert task.compact_trigger_tokens == DEFAULT_COMPACT_TRIGGER_TOKENS
+
+
+def test_explicit_fields_override_the_mode() -> None:
+    """两个方向都要能覆盖 —— 否则评测没法「只跑 2 步验护栏」。
+
+    反方向（任务档里把步数压回 3）同样重要：排查压缩逻辑时要用小步数复现。
+    """
+    from lab.api.agent_routes import _resolve_budget
+    from lab.api.schemas import ChatCompletionRequest, ChatMessage
+
+    messages = [ChatMessage(role="user", content="你好")]
+
+    # 问答档上覆盖：变成小号任务档（步数给了，但压缩仍关着 —— 覆盖只改给了的项）
+    overridden = _resolve_budget(ChatCompletionRequest(messages=messages, max_steps=3))
+    assert overridden.max_steps == 3
+    assert overridden.token_budget == DEFAULT_TOKEN_BUDGET
+
+    # 任务档上覆盖：压回 2 步
+    shrunk = _resolve_budget(ChatCompletionRequest(messages=messages, task_mode=True, max_steps=2))
+    assert shrunk.max_steps == 2
+    assert shrunk.token_budget == DEFAULT_TASK_TOKEN_BUDGET
 
 
 # ---------------------------------------------------------------- 请求体校验
@@ -154,9 +211,9 @@ def test_task_steps_cover_the_full_edit_loop() -> None:
     ("field", "value"),
     [
         ("max_steps", 0),
-        ("max_steps", 31),
+        ("max_steps", 101),
         ("token_budget", 999),
-        ("token_budget", 500_001),
+        ("token_budget", 2_000_001),
         ("max_repeats", 0),
         ("max_repeats", 11),
     ],

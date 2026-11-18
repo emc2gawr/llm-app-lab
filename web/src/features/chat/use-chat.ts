@@ -24,17 +24,13 @@ import {
   respondToApproval,
   streamAgent,
   streamChat,
-  TASK_BUDGET,
   type AgentApprovalOutcome,
   type AgentApprovalRequest,
   type AgentStopReason,
   type ChatMessage,
+  type ContextCompaction,
   type Usage,
 } from "@/lib/api"
-
-/** 上下文窗口：最近 20 轮。一问一答算一轮，所以是 40 条消息。 */
-export const MAX_HISTORY_ROUNDS = 20
-const MAX_HISTORY_MESSAGES = MAX_HISTORY_ROUNDS * 2
 
 /**
  * 一次工具调用 + 它的结果，摊平成一条。
@@ -101,6 +97,14 @@ export type TurnMeta = {
    */
   stopReason?: AgentStopReason
   /**
+   * 这一轮里上下文被压缩了几次。
+   *
+   * 存的是**次数**而不是被压掉的条数：条数是差异化细节，而「这条回答是在
+   * 上下文被截过之后才写出来的」才是用户需要知道的事 —— 它解释了
+   * 「它为什么忘了前面那句话」。
+   */
+  compactions?: number
+  /**
    * 这一轮开始的那一刻（`Date.now()` 的毫秒数）。
    *
    * 界面用它显示「几秒前」这种相对时间 —— 参考产品的助手消息头部就是这个
@@ -127,6 +131,8 @@ type TurnDraft = {
   usage?: Usage
   steps: ToolStep[]
   stopReason?: AgentStopReason
+  /** 本轮累计压缩次数。压缩是流中途发生的事，只能一路累加。 */
+  compactions: number
 }
 
 /**
@@ -164,21 +170,68 @@ function nextId(): string {
 /**
  * 把界面上的消息列表压成请求里的 `messages`。
  *
- * 三条规则，每条都对着一个真实的坏情况：
+ * 两条过滤规则，每条都对着一个真实的坏情况：
  *
  * 1. **空正文不发**。后端 `ChatMessage.content` 是 `min_length=1`，发空串直接
  *    422。流式首字未到达时的助手占位正好是空串。
  * 2. **没说完的半句话不发**（`meta.incomplete`）。留着它，模型会以为那就是
  *    它的完整回答，然后顺着半句话往下续写。
- * 3. **只留最近 `MAX_HISTORY_MESSAGES` 条**。每轮重发全历史，`prompt_tokens`
- *    会随对话线性增长；20 轮封顶足够接住「它」「上面那个」这类指代，又不至于
- *    把一次普通对话顶到模型的上下文上限。
+ *
+ * **不再按条数截断了。** 以前这里有一行 `.slice(-40)`，它就是「对话模式上下文
+ * 有问题」的真凶：超过 40 条的消息被**静默丢掉**，用户看不出边界在哪里，只会
+ * 觉得模型变笨了、忘了前面说的。超长的处理交给后端 —— 它在超窗时会把早期
+ * 消息压成一条摘要再重发（见 `context_compacted` 帧 / `compaction` 响应字段）。
+ *
+ * `skip` 是「前多少条已经被摘要代表了」，是 **`turns` 里的下标**，所以必须
+ * **在 filter 之前** slice：下面那两条过滤会把空正文和 incomplete 的条目剔掉，
+ * 先过滤再 slice 的话同一个下标就指向另一条消息了 —— 而且只要有一条被过滤，
+ * 就会开始静默地多发或少发，不报错。
  */
-function buildHistory(turns: ChatTurn[]): ChatMessage[] {
-  return turns
-    .filter((turn) => !turn.meta?.incomplete && turn.content.trim().length > 0)
-    .slice(-MAX_HISTORY_MESSAGES)
-    .map((turn) => ({ role: turn.role, content: turn.content }))
+function buildHistory(turns: ChatTurn[], skip = 0): ChatMessage[] {
+  return turns.slice(skip).filter(isSendable).map(toChatMessage)
+}
+
+/**
+ * 这条消息能不能进请求。
+ *
+ * 抽成函数是为了让「发出去的条数」和「`turns` 里的下标」之间的换算有**唯一**
+ * 一份过滤条件（`buildHistory` 与 `advanceCovered` 共用）。两边各写一遍，
+ * 以后加第三条过滤规则时必漏一边 —— 症状是压缩后下一次请求多发或少发，
+ * 不报错。
+ */
+function isSendable(turn: ChatTurn): boolean {
+  return !turn.meta?.incomplete && turn.content.trim().length > 0
+}
+
+function toChatMessage(turn: ChatTurn): ChatMessage {
+  return { role: turn.role, content: turn.content }
+}
+
+/**
+ * 「后端说它压掉了前 `dropped` 条」→「这在 `turns` 里是第几条」。
+ *
+ * 不能直接用 `skip + dropped`：`dropped` 数的是**发出去的那些消息**，而
+ * `turns` 里还夹着空正文和没说完的半句话（它们没发出去，自然也不在被压掉的
+ * 那一段里）。差一条，下一次请求就会把已经压进摘要的那条原文再发一遍 ——
+ * 既费 token，又和摘要重复，而且每压一次还会再错一次。
+ *
+ * 走同一套 `isSendable` 逐条数过去，下标才对得上。找不到那么多条
+ * （`dropped` 比实际发出去的多，例如后端多算了一条摘要消息）就停在末尾，
+ * 宁可多发原文，也不要让下标越界把整段历史抹掉。
+ */
+function advanceCovered(turns: ChatTurn[], skip: number, dropped: number): number {
+  if (dropped <= 0) {
+    return skip
+  }
+  let index = Math.max(0, skip)
+  let seen = 0
+  while (index < turns.length && seen < dropped) {
+    if (isSendable(turns[index])) {
+      seen += 1
+    }
+    index += 1
+  }
+  return index
 }
 
 export function useChat() {
@@ -207,11 +260,59 @@ export function useChat() {
    * 唯一写入口是 `commit()`，所以两个值不会分叉。
    */
   const turnsRef = useRef<ChatTurn[]>([])
+  /**
+   * 已经被压缩掉的早期历史的摘要。
+   *
+   * 它和 `turns` 是**两份不同的东西**：`turns` 是界面要显示的全部消息（一条不少，
+   * 用户往上滚还能看到），而发送请求时只需要「摘要 + 还没被压缩的部分」——
+   * 把被压缩的原文再发一遍等于压缩白做。
+   *
+   * 这两个值只影响**发送窗口**，不影响渲染：收到压缩事件时界面上已有的
+   * `turns` 一条都不能删，删了用户就没法往回看了。
+   */
+  const [summary, setSummary] = useState<string | null>(null)
+  /**
+   * `turns` 里前多少条已经被 `summary` 代表。
+   *
+   * 用**计数**而不是记录 id 集合：后端压缩的是消息序列前缀的一个连续区间，
+   * 存一个数字就够了，而且不会随着 `turns` 增长而膨胀。
+   */
+  const [coveredMessages, setCoveredMessages] = useState(0)
 
   const commit = useCallback((next: ChatTurn[]) => {
     turnsRef.current = next
     setTurns(next)
   }, [])
+
+  /**
+   * 收到一次压缩结果：记下摘要，把「发送窗口」往前移。
+   *
+   * 只改发送窗口，**不动 `turns`**：界面上那些被压缩的消息必须一条不少地留着，
+   * 否则用户往上滚就看不到自己说过什么。「压缩」只发生在那份发给模型的副本上。
+   *
+   * 必须用函数式更新累加：一轮里可能压缩不止一次，`prev + dropped` 才不会被
+   * 第二次覆盖掉第一次（两次拿到的都是同一份旧快照）。
+   */
+  const applyCompaction = useCallback(
+    (compaction: ContextCompaction): boolean => {
+      // 摘要为空就**不动窗口**。这是一条防静默丢数据的保险：`dropped` 一加，
+      // 那几条原文本轮就不再发了，如果摘要又没拿到，这段历史等于凭空消失
+      // （模型看不到、用户也不知道）—— 正是本功能要根治的那种故障。
+      // 宁可多发几十条原文，也不要发一段没有替身的空白。
+      // 真实触发场景：老版本 / 精简配置的帧里只有 `summary_chars`，没有 `summary`。
+      if (compaction.summary.length === 0) {
+        return false
+      }
+      // 换算见 `advanceCovered`：`dropped` 是「发出去的第几条」，不是「turns 的
+      // 第几条」。函数式更新保证一轮里压缩多次时每次都读到最新的窗口。
+      setCoveredMessages((prev) =>
+        advanceCovered(turnsRef.current, prev, compaction.dropped)
+      )
+      setSummary(compaction.summary)
+      return true
+    },
+    []
+  )
 
   useEffect(() => {
     return () => {
@@ -277,6 +378,7 @@ export function useChat() {
             // 轨迹也一起留着 —— 失败时「它调了什么、卡在哪」才是关键信息。
             steps: draft.steps.length > 0 ? [...draft.steps] : undefined,
             stopReason: draft.stopReason,
+            compactions: draft.compactions > 0 ? draft.compactions : undefined,
           },
         })
       }
@@ -302,7 +404,8 @@ export function useChat() {
       }
 
       // 先定格「这一轮之前」的对话，再往列表里追加本轮的两条。
-      const history = buildHistory(turnsRef.current)
+      // 已被压成摘要的前缀不再重发（那份历史由 `context_summary` 代表）。
+      const history = buildHistory(turnsRef.current, coveredMessages)
 
       controllerRef.current?.abort()
       const controller = new AbortController()
@@ -319,6 +422,7 @@ export function useChat() {
         accumulated: "",
         requestId: null,
         steps: [],
+        compactions: 0,
       }
 
       try {
@@ -326,6 +430,9 @@ export function useChat() {
           messages: [...history, { role: "user", content: prompt }],
           // 空字符串 = 不指定，走默认部署。后端把 undefined / 空串都当"没传"。
           model: requestedModel || null,
+          // 显式传 `null` 而不是省略：后端两种都接，但 `null` 能表达「我知道
+          // 这个字段存在、现在没有」，少一个 key 就多一处「是没传还是传丢了」。
+          context_summary: summary,
           signal: controller.signal,
           onStart: (id) => {
             draft.requestId = id
@@ -342,6 +449,13 @@ export function useChat() {
           onUsage: (next) => {
             draft.usage = next
           },
+          onCompacted: (compacted) => {
+            // 只有真的换上摘要才记一次：`applyCompaction` 会拒收空摘要，
+            // 那种情况下窗口没动，角标也不该说「压缩过」。
+            if (applyCompaction(compacted)) {
+              draft.compactions += 1
+            }
+          },
         })
 
         patch(assistantId, {
@@ -353,6 +467,7 @@ export function useChat() {
             model: draft.model,
             usage: draft.usage,
             at: draft.firedAt,
+            compactions: draft.compactions > 0 ? draft.compactions : undefined,
           },
         })
         setState({ phase: "idle" })
@@ -361,7 +476,7 @@ export function useChat() {
         settle(assistantId, draft, error, "流式对话失败")
       }
     },
-    [append, patch, reportHealth, settle]
+    [append, applyCompaction, coveredMessages, patch, reportHealth, settle, summary]
   )
 
   /**
@@ -384,7 +499,7 @@ export function useChat() {
         return
       }
 
-      const history = buildHistory(turnsRef.current)
+      const history = buildHistory(turnsRef.current, coveredMessages)
 
       controllerRef.current?.abort()
       const controller = new AbortController()
@@ -401,6 +516,7 @@ export function useChat() {
         accumulated: "",
         requestId: null,
         steps: [],
+        compactions: 0,
       }
 
       /**
@@ -422,6 +538,7 @@ export function useChat() {
             at: draft.firedAt,
             steps: [...draft.steps],
             stopReason: draft.stopReason,
+            compactions: draft.compactions > 0 ? draft.compactions : undefined,
           },
         })
       }
@@ -431,8 +548,9 @@ export function useChat() {
           messages: [...history, { role: "user", content: prompt }],
           model: requestedModel || null,
           // 这一条路径**就是**任务模式（`fireStream` 用它当 `agent` 分支），
-          // 所以三个预算直接用任务档 —— 不需要再多一个开关。
-          ...TASK_BUDGET,
+          // 所以只发这个开关，整套预算由后端按它自己选档。
+          task_mode: true,
+          context_summary: summary,
           signal: controller.signal,
           onStart: (id) => {
             draft.requestId = id
@@ -505,6 +623,11 @@ export function useChat() {
               { ...request, argumentsText: source?.arguments ?? "" },
             ])
           },
+          onCompacted: (compacted) => {
+            if (applyCompaction(compacted)) {
+              draft.compactions += 1
+            }
+          },
           onFinished: (finished) => {
             draft.stopReason = finished.stopReason
           },
@@ -519,7 +642,7 @@ export function useChat() {
         settle(assistantId, draft, error, "Agent 对话失败", "agent")
       }
     },
-    [append, patch, reportHealth, settle]
+    [append, applyCompaction, coveredMessages, patch, reportHealth, settle, summary]
   )
 
   const sendOnce = useCallback(
@@ -529,7 +652,7 @@ export function useChat() {
         return
       }
 
-      const history = buildHistory(turnsRef.current)
+      const history = buildHistory(turnsRef.current, coveredMessages)
 
       controllerRef.current?.abort()
       const controller = new AbortController()
@@ -546,9 +669,16 @@ export function useChat() {
             messages: [...history, { role: "user", content: prompt }],
             model: requestedModel || null,
             stream: false,
+            context_summary: summary,
           } as ChatRequestPayload,
           controller.signal
         )
+        // 非流式没有 `context_compacted` 帧，压缩结果挂在响应体上。收下它，
+        // 否则下一次请求又会把这一整段原文重新发一遍 —— 压缩白做，而且每轮
+        // 都会再撞一次窗口。
+        const compactedOnce = body.compaction
+          ? applyCompaction(body.compaction)
+          : false
         append({
           id: nextId(),
           role: "assistant",
@@ -561,6 +691,9 @@ export function useChat() {
             provider: body.provider,
             usage: body.usage,
             at: firedAt,
+            // 非流式一次请求至多压缩一次，所以是 0/1。和流式一样按「真的
+            // 换上摘要了」算，而不是按响应里带没带这个字段算。
+            compactions: compactedOnce ? 1 : undefined,
           },
         })
         setState({ phase: "idle" })
@@ -577,7 +710,7 @@ export function useChat() {
         setState({ phase: "error", error: apiError })
       }
     },
-    [append, reportHealth]
+    [append, applyCompaction, coveredMessages, reportHealth, summary]
   )
 
   /**
@@ -620,6 +753,10 @@ export function useChat() {
     controllerRef.current?.abort()
     setPendingApprovals([])
     commit([])
+    // 摘要属于「这通对话的上下文」，清空消息就必须一起清：留着它，下一轮会带着
+    // 一段已经不存在的历史的摘要发出去，模型会答非所问，而界面上一片空白。
+    setSummary(null)
+    setCoveredMessages(0)
     setState({ phase: "idle" })
   }, [commit])
 
@@ -636,6 +773,12 @@ export function useChat() {
       // 换了一通对话，上一通留下的审批单在新对话里既没意义也不好回答。
       setPendingApprovals([])
       commit(next)
+      // 摘要和「已经覆盖到第几条」都只对原来那通对话成立。漏掉这两行，新会话
+      // 会带着旧会话的摘要发出去 —— 症状是「新建对话后它答上一个话题」，
+      // 而且因为 `coveredMessages` 还停在上一个会话的计数上，新会话的前几条
+      // 消息会被整个跳过。这是本功能最容易埋的 bug。
+      setSummary(null)
+      setCoveredMessages(0)
       setState({ phase: "idle" })
     },
     [commit]
@@ -657,6 +800,11 @@ export function useChat() {
       setPendingApprovals([])
       const next = turnsRef.current.slice(0, Math.max(0, count))
       commit(next)
+      // 被截掉的那段可能正是摘要的来源，也可能把发送窗口切在中间。两个值都
+      // 只对「原来那个列表」成立，所以退回到「整份历史都还在 `turns` 里」的
+      // 状态重来一次：宁可多发几条原文，也不要带着对不上的摘要去问。
+      setSummary(null)
+      setCoveredMessages(0)
       setState({ phase: "idle" })
     },
     [commit]
@@ -665,6 +813,9 @@ export function useChat() {
   return {
     state,
     turns,
+    /** 这通对话的早期历史摘要（被压缩掉那部分的替身）。界面目前不直接显示它， */
+    /** 只有 `meta.compactions` 那个角标。留给排查与将来的"查看摘要"入口。 */
+    summary,
     pendingApprovals,
     answeringId,
     answerApproval,
@@ -686,6 +837,8 @@ type ChatRequestPayload = {
   /** 空 = 走默认部署。 */
   model?: string | null
   stream?: boolean
+  /** 早期历史摘要。字段语义见 `api.ts` 的 `ChatRequest`。 */
+  context_summary?: string | null
 }
 
 /** 把任意异常收敛成 `ApiError`，顺带给出能直接显示的中文兜底文案。 */

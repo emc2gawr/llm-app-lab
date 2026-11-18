@@ -14,7 +14,7 @@ from __future__ import annotations
 from collections.abc import Iterator
 from dataclasses import dataclass, field, replace
 
-from lab.core.errors import ProviderError
+from lab.core.errors import ContextWindowExceeded, ProviderError
 from lab.core.resilience import CircuitBreaker, ConcurrencyLimiter
 from lab.core.retry import RetryPolicy, call_with_retry
 from lab.providers.base import BaseProvider, LLMRequest, LLMResponse, UsageCallback
@@ -87,6 +87,18 @@ class FallbackChain:
 
             try:
                 response, _ = call_with_retry(call, self.policy)
+            except ContextWindowExceeded:
+                # **不降级、不记冷却**。换一家 provider 也没用：超窗说的是
+                # 「这次请求的输入太长」，不是「这家上游有病」。同一个历史发给
+                # 任何模型都会被拒，而去别的 provider 试一遍要花一次往返和
+                # 一次真金白银的调用。
+                #
+                # 更要紧的是语义：上层（`lab.agent.loop`）拿这个异常当信号去
+                # 压缩历史。在这里被降级成「所有 provider 均不可用」的话，
+                # 那套压缩逻辑一次都不会触发 —— 用户看到的是「上游挂了」，
+                # 实际该做的是把历史压短。这条是单测抓出来的（见
+                # `tests/unit/test_agent_compaction_loop.py`）。
+                raise
             except ProviderError as exc:
                 self.cooldown.record_failure(deployment.key)
                 errors.append(f"{deployment.key}: {exc}")
@@ -134,6 +146,10 @@ class FallbackChain:
             except StopIteration:
                 self.cooldown.record_success(deployment.key)
                 return
+            except ContextWindowExceeded:
+                # 同 `_complete`：超窗不是「这家上游有病」，换一家也一样，
+                # 而且要留给上层去压缩历史。所以不记冷却、直接上抛。
+                raise
             except ProviderError as exc:
                 self.cooldown.record_failure(deployment.key)
                 errors.append(f"{deployment.key}: {exc}")

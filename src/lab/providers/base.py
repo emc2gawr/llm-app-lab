@@ -103,6 +103,27 @@ class StreamUsage:
 UsageCallback = Callable[[StreamUsage], None]
 
 
+def _raise_if_context_overflow(status: int, response: httpx.Response, url: str) -> None:
+    """把 400/413 响应体交给 `classify_status` 判定；是超窗就抛出去。
+
+    单独一层的理由：`classify_status` 在 `openai_compat` 里（协议细节该留在
+    协议层），但两个模板方法都要用，而 `base` 不能反向 import 子类。
+    读响应体要防着点：极少数失败响应没有 body，`httpx.Response.text` 在
+    没有 content 时返回空串，不会抛。
+
+    万一读 body 本身出错（连接已断、流已被消费），就当认不出来 —— 抛
+    `UnicodeDecodeError` 出去会把「上游返回 400」变成「解码失败」，
+    与这里要做的事毫无关系。
+    """
+    try:
+        body = response.text
+    except Exception:  # noqa: BLE001 - 读不到 body 就当普通 400 处理
+        return
+    from lab.providers.openai_compat import classify_status
+
+    classify_status(status, body, request_url=url)
+
+
 def _int_or_zero(value: object) -> int:
     """宽松转 int：上游偶尔给字符串或 None，别让脏字段把整个流打断。"""
     if isinstance(value, bool):
@@ -179,6 +200,9 @@ class BaseProvider(ABC):
                 raise RateLimitError("上游限流", detail=str(exc)) from exc
             if status >= 500:
                 raise ProviderServerError(f"上游返回 {status}", detail=str(exc)) from exc
+            # 超窗要抢在通用 ProviderError 之前认出来：它的处理方式完全不同
+            # （压缩历史重试，而不是降级到别的 provider）。
+            _raise_if_context_overflow(status, exc.response, url)
             raise ProviderError(f"上游返回 {status}", detail=str(exc)) from exc
         except httpx.RequestError as exc:
             raise ProviderConnectionError("上游连接失败", detail=str(exc)) from exc
@@ -268,6 +292,7 @@ class BaseProvider(ABC):
                 raise RateLimitError("上游限流", detail=str(exc)) from exc
             if status >= 500:
                 raise ProviderServerError(f"上游返回 {status}", detail=str(exc)) from exc
+            _raise_if_context_overflow(status, exc.response, url)
             raise ProviderError(f"上游返回 {status}", detail=str(exc)) from exc
         except httpx.RequestError as exc:
             raise ProviderConnectionError("上游流式连接失败", detail=str(exc)) from exc

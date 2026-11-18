@@ -71,6 +71,25 @@ class ConcurrencyLimitError(AppError):
     code = "concurrency_limit"
 
 
+class ContextWindowExceeded(ProviderError):
+    """上游拒了这次请求：输入超过模型的上下文窗口。
+
+    单独一个类而不是让 `ProviderServerError` 兜住，唯一的原因是**它的处理方式
+    完全不同**：5xx 该重试或降级到别的 provider，而超窗重试一百次也不会成功
+    —— 同样的输入就是同样超长，换个 provider 也只是把错误换一句话。
+    唯一有效的动作是**把历史压短再试**（`lab.agent.compaction`）。
+
+    归在 `ProviderError` 下（而不是 `AppError`）：它确实是上游报的错，
+    而且在没开压缩的场景下，让它走 `FallbackChain` 的常规失败处理是对的。
+
+    识别门槛故意定得很低（见 `providers.openai_compat.classify_status`）：
+    宁可把一个普通的 400 误判成超窗（代价是多压一次历史，形状正确、无损），
+    也不能漏判（代价是整轮对话直接失败）。误判只会让历史提前变短一点。
+    """
+
+    code = "context_window_exceeded"
+
+
 class InvalidWorkingDirectory(AppError):
     """用户提交的工作目录不合法：相对路径、空串、指向文件、无法解析。
 

@@ -194,6 +194,13 @@ function readMeta(raw: Record<string, unknown> | null): TurnMeta | undefined {
   if (stopReason) {
     meta.stopReason = stopReason
   }
+  // 累计压缩次数。读不回来这个角标在刷新页面后就凭空消失了，而那正好是
+  // 用户最需要它的时候（重开旧对话，想知道它到底被压缩过几轮）。
+  // 0 也当没有：0 次和「这条老消息当时还没这功能」在界面上是同一件事。
+  const compactions = asNumber(raw.compactions)
+  if (compactions !== undefined && compactions > 0) {
+    meta.compactions = compactions
+  }
   const usage = raw.usage
   if (usage && typeof usage === "object") {
     const record = usage as Record<string, unknown>

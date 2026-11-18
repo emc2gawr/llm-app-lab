@@ -43,6 +43,8 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, create_model
 from starlette.concurrency import run_in_threadpool
 from starlette.types import Receive, Scope, Send
 
+from lab.agent import compaction
+from lab.agent.compaction import DEFAULT_CHAT_KEEP_RECENT_MESSAGES
 from lab.api.agent_routes import register_agent_routes
 from lab.api.ask_routes import register_ask_routes
 from lab.api.auth import require_token
@@ -57,6 +59,7 @@ from lab.api.rag_routes import register_rag_routes
 from lab.api.rag_settings_routes import register_rag_settings_routes
 from lab.api.schemas import (
     AssistantMessage,
+    ChatCompactionOut,
     ChatCompletionRequest,
     ChatCompletionResponse,
     Choice,
@@ -72,8 +75,9 @@ from lab.api.sse import (
     sse_data,
     usage_chunk_payload,
 )
+from lab.core.client import LLMClient
 from lab.core.config import get_settings
-from lab.core.errors import AppError
+from lab.core.errors import AppError, ContextWindowExceeded
 from lab.core.logging import setup_logging
 from lab.core.metrics import MetricsRegistry
 from lab.core.usage import UsageLedger, UsageRecord
@@ -132,6 +136,107 @@ def _record_usage(
             cost_usd=response.cost_usd,
             latency_ms=response.latency_ms,
         )
+    )
+
+
+def _record_compaction_usage(
+    ledger: UsageLedger,
+    request_id: str,
+    route: str,
+    compacted: compaction.Compacted,
+    latency_ms: int,
+) -> None:
+    """把「摘要那一次模型调用」也记进账本。
+
+    不记的话 token 与成本都是假账：一次压缩要把几万 token 的历史重读一遍，
+    常常比一次普通生成还贵。用户看用量时不会知道有一部分花在「让对话能继续
+    下去」上 —— 而那恰恰是最该被看见的成本。
+    """
+    if compacted.usage is None:  # pragma: no cover - compact_history 成功时必有
+        return
+    ledger.record(
+        UsageRecord(
+            request_id=request_id,
+            route=route,
+            model=compacted.model or "unknown",
+            provider=compacted.provider or "unknown",
+            prompt_tokens=compacted.usage.prompt_tokens,
+            completion_tokens=compacted.usage.completion_tokens,
+            cached_tokens=compacted.usage.cached_tokens,
+            cost_usd=compacted.cost_usd,
+            latency_ms=latency_ms,
+        )
+    )
+
+
+def _chat_compacted_frame(
+    *, request_id: str, created: int, model: str, compacted: ChatCompactionOut
+) -> dict[str, Any]:
+    """流式里「历史被压过一段」的提示帧。
+
+    和 Agent 那条 `context_compacted` 帧形状一致（前端可以共用一套解析），
+    但多带 `summary`：对话模式没有服务端历史，摘要只能靠这条帧送到前端，
+    再由前端下一次请求带回来。少这个字段，压缩就等于数据丢失。
+
+    时间上的位置是**正文第一帧之前** —— 必须在模型开口之前说清「你看到的历史
+    是被压过的」，否则客户端会以为是「答到一半追加了一条提示」。
+    """
+    return {
+        "type": "context_compacted",
+        "id": request_id,
+        "created": created,
+        "model": model,
+        "dropped": compacted.dropped,
+        "kept": compacted.kept,
+        "summary_chars": len(compacted.summary),
+        "summary": compacted.summary,
+        "reason": "overflow",
+    }
+
+
+def _compact_for_chat(
+    messages: list[dict[str, Any]],
+    *,
+    client: LLMClient,
+    model: str | None,
+    ledger: UsageLedger,
+    request_id: str,
+    route: str,
+) -> tuple[list[dict[str, Any]], ChatCompactionOut] | None:
+    """撞到超窗时压一次早期历史。同步函数，必须在 `run_in_threadpool` 里调。
+
+    返回 `None` 表示**压不动**（历史太短、全是最近的消息，或者压缩本身失败）——
+    调用方应当把原始的超窗错误抛出去。压不动还硬发一次空历史只会再撞一次，
+    白花一次上游调用，而且用户看到的错误会从「输入太长」变成更难懂的东西。
+
+    为什么压缩失败也返回 None 而不是抛：压不动的原因（摘要调用自己超窗、
+    上游 5xx、模型返回空摘要）和用户真正需要知道的「你这次输入太长了」
+    是两件事。把后者的错误盖掉，只会让人去查错方向。
+    """
+    started = time.perf_counter()
+    try:
+        compacted = compaction.compact_history(
+            messages,
+            client=client,
+            model=model,
+            keep_recent=DEFAULT_CHAT_KEEP_RECENT_MESSAGES,
+        )
+    except Exception:
+        logger.warning("对话模式上下文压缩失败，按原始错误返回", exc_info=True)
+        return None
+    if compacted is None:
+        return None
+    _record_compaction_usage(
+        ledger,
+        request_id,
+        route,
+        compacted,
+        latency_ms=int((time.perf_counter() - started) * 1000),
+    )
+    return compacted.messages, ChatCompactionOut(
+        summary=compacted.summary,
+        dropped=compacted.dropped,
+        kept=compacted.kept,
     )
 
 
@@ -334,6 +439,7 @@ async def _sse_stream(
     usage_sink: list[StreamUsage] | None = None,
     ledger: UsageLedger | None = None,
     started_at: float | None = None,
+    leading: list[dict[str, Any]] | None = None,
     route: str = "/v1/chat/completions",
 ) -> AsyncIterator[str]:
     """把同步的 `LLMClient.stream()` 适配成 SSE 异步生成器。
@@ -343,6 +449,9 @@ async def _sse_stream(
     2. `request.is_disconnected()` 每块检查一次，客户端走了就停止拉上游，避免白花钱；
     3. 等待下一块时用 `asyncio.wait_for` 加超时，超时就发 `: ping\n\n` 心跳；
        这里用 `asyncio.shield` 保护正在等待的 task，超时只发心跳、不取消上游读取。
+
+    `leading` 是正文之前要先发的帧（目前只有对话模式压缩后的 `context_compacted`）。
+    由调用方在预取首块时算好传进来：那时还没开始发响应体，是唯一能改状态码的时机。
 
     `usage_sink` 是上游流式收尾时写入用量的列表（由 `client.stream(on_usage=...)` 填）。
     流正常走完时，本函数把用量拼成最后一帧发出去并记账；客户端中途断开、
@@ -355,6 +464,9 @@ async def _sse_stream(
     next_task: asyncio.Task[str | None] | None = None
     started = started_at if started_at is not None else time.perf_counter()
     try:
+        for frame in leading or ():
+            yield sse_data(frame)
+
         pending = first
         while True:
             if pending is not None:
@@ -691,18 +803,46 @@ def create_app(
         `stream=true` 走 `client.stream()`，再包装成 SSE。
         """
         # Pydantic 模型 -> 核心层需要的 list[dict[str, str]]
-        messages = [m.model_dump() for m in payload.messages]
+        #
+        # `inject_context_summary` 把客户端带回来的摘要插在 system 之后：对话模式
+        # 没有服务端历史，被压缩掉的早期轮次只能靠这条摘要续上。
+        messages = compaction.inject_context_summary(
+            [m.model_dump() for m in payload.messages], payload.context_summary
+        )
         request_id = _current_request_id(request)
 
         if not payload.stream:
-            result = client.complete(
-                messages,
-                temperature=payload.temperature,
-                max_tokens=payload.max_tokens,
-                # 显式模型优先（不传 = 默认部署，与之前完全一致）；
-                # 未知模型不报错，靠 FallbackChain 退回默认部署。
-                model=payload.model,
-            )
+            compaction_out: ChatCompactionOut | None = None
+            try:
+                result = client.complete(
+                    messages,
+                    temperature=payload.temperature,
+                    max_tokens=payload.max_tokens,
+                    # 显式模型优先（不传 = 默认部署，与之前完全一致）；
+                    # 未知模型不报错，靠 FallbackChain 退回默认部署。
+                    model=payload.model,
+                )
+            except ContextWindowExceeded:
+                # 输入超过窗口：压短历史再发一次。只重试一次 —— 压完还超通常是
+                # 单条消息本身就装不下（一条二十万字的粘贴），再压也没用。
+                compacted_pair = await run_in_threadpool(
+                    _compact_for_chat,
+                    messages,
+                    client=client,
+                    model=payload.model,
+                    ledger=ledger,
+                    request_id=request_id,
+                    route="/v1/chat/completions",
+                )
+                if compacted_pair is None:
+                    raise
+                messages, compaction_out = compacted_pair
+                result = client.complete(
+                    messages,
+                    temperature=payload.temperature,
+                    max_tokens=payload.max_tokens,
+                    model=payload.model,
+                )
             _record_usage(ledger, request_id, "/v1/chat/completions", result)
             return ChatCompletionResponse(
                 id=request_id,
@@ -716,6 +856,7 @@ def create_app(
                     total_tokens=result.usage.total_tokens,
                     cost_usd=result.cost_usd,
                 ),
+                compaction=compaction_out,
             )
 
         # 流式：先预取第一个 chunk，再决定 HTTP 状态码。
@@ -728,15 +869,50 @@ def create_app(
         # 发给客户端一帧（前端能显示 token 与成本），并写进 `/admin/usage`。
         captured_usage: list[StreamUsage] = []
         started_at = time.perf_counter()
-        iterator = client.stream(
-            messages,
-            temperature=payload.temperature,
-            max_tokens=payload.max_tokens,
-            on_usage=captured_usage.append,
-            model=payload.model,
-        )
+        leading: list[dict[str, Any]] = []
+
+        def _start_stream(messages_in: list[dict[str, Any]]) -> Iterator[str]:
+            # 用参数而不是闭包捕获 `messages`：压缩之后那个变量会被重新赋值，
+            # 闭包靠的是 late binding 这种说不清的东西；而这里两次调用必须分别
+            # 对应「压缩前」「压缩后」两份历史，显式传参才不会读错。
+            return client.stream(
+                messages_in,
+                temperature=payload.temperature,
+                max_tokens=payload.max_tokens,
+                on_usage=captured_usage.append,
+                model=payload.model,
+            )
+
+        iterator = _start_stream(messages)
         try:
-            first = await run_in_threadpool(_next_or_none, iterator)
+            try:
+                first = await run_in_threadpool(_next_or_none, iterator)
+            except ContextWindowExceeded:
+                # 状态码还没发出去，这是唯一还来得及压缩重试的地方。
+                # `_sse_stream` 内部已经是 200 之后了，只能发 SSE error 事件。
+                _close_iterator(iterator)
+                compacted_pair = await run_in_threadpool(
+                    _compact_for_chat,
+                    messages,
+                    client=client,
+                    model=payload.model,
+                    ledger=ledger,
+                    request_id=request_id,
+                    route="/v1/chat/completions",
+                )
+                if compacted_pair is None:
+                    raise
+                messages, compaction_out = compacted_pair
+                leading.append(
+                    _chat_compacted_frame(
+                        request_id=request_id,
+                        created=int(time.time()),
+                        model=display_model(payload.model or client.default_model),
+                        compacted=compaction_out,
+                    )
+                )
+                iterator = _start_stream(messages)
+                first = await run_in_threadpool(_next_or_none, iterator)
         except BaseException:
             _close_iterator(iterator)
             raise
@@ -752,6 +928,7 @@ def create_app(
                 usage_sink=captured_usage,
                 ledger=ledger,
                 started_at=started_at,
+                leading=leading,
             ),
             upstream=iterator,
             media_type="text/event-stream",

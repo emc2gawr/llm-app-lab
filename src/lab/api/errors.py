@@ -44,6 +44,11 @@ _STATUS_BY_CODE: dict[str, int] = {
     "provider_timeout": 504,
     "rate_limit": 429,
     "concurrency_limit": 503,
+    # 输入超过模型的上下文窗口。502 而不是 500：这不是服务坏了，是上游拒了
+    # 这次输入。对话模式会先自动压缩再重试，所以走到这里说明**压完还是装不下**
+    # （通常是单条消息本身就超过窗口）—— 那是客户端能自己解决的事（少带点历史），
+    # 报成 internal_error 只会把人引去看日志。
+    "context_window_exceeded": 502,
     "extraction_error": 502,
     # W4-D6：解析/清洗/上传/embedding 这几类错误的 HTTP 语义
     "unsupported_format": 415,

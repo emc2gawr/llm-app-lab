@@ -100,6 +100,13 @@ export type ChatCompletionResponse = {
     finish_reason: string | null
   }>
   usage: Usage
+  /**
+   * 非流式：这次请求里是否压缩过历史。`null` / 缺省 = 没压缩。
+   *
+   * 流式走 `context_compacted` 帧，两条路径都必须拿得到 —— 否则非流式模式
+   * 下压缩一次之后摘要就丢了，下一轮又把超长的原文整段发上去，压缩白做。
+   */
+  compaction?: ContextCompaction | null
 }
 
 export type ChatCompletionChunk = {
@@ -1180,15 +1187,21 @@ type ChatRequest = {
   temperature?: number
   max_tokens?: number | null
   /**
-   * 任务模式的三档预算，只在 `/v1/agent/chat` 上生效。
+   * 任务模式：一个开关决定整套预算配方。
    *
-   * 三个都留空 = 后端走问答档（6 步 / 4 万 token / 同参重复 2 次），也就是
-   * 升级前的行为。任务档要更大是因为「写 → 跑 → 改 → 跑 → 改 → 跑」本身
-   * 就是六步，6 步会被自己的护栏切断。
+   * 后端按这个布尔值自己选档（`true` = 不设步数上限 + 自动压缩上下文 +
+   * 100 万 token 预算 + 更大的重复容忍）。前端**不再自己算数**：
+   * 两套数字分别维护必然漂移，而漂移的症状是「任务模式偶尔跑到
+   * 一半就停」—— 不报错、日志里也看不出异常，只能靠数对常量。
    */
-  max_steps?: number
-  token_budget?: number
-  max_repeats?: number
+  task_mode?: boolean
+  /**
+   * 前几轮被压缩掉的早期历史留下的摘要，`null` = 这一段还没有摘要。
+   *
+   * 每轮只发「摘要 + 还没被压缩的那部分」：把已经压成摘要的原文
+   * 再发一遍，等于压缩白做（既费 token 又让下一轮又超窗）。
+   */
+  context_summary?: string | null
 }
 
 // ---------------------------------------------------------------------------
@@ -1467,6 +1480,11 @@ type StreamChatOptions = ChatRequest & {
    * 所以这里可能一次都不触发 —— 不要用「有没有回调」判断请求成败。
    */
   onUsage?: (usage: Usage) => void
+  /**
+   * 早期历史被压成摘要时回调一次。**在正文帧之前**到达，
+   * 即使不接它也不会报错 —— 但下一轮就不知道自己应该发摘要而不是原文。
+   */
+  onCompacted?: (event: AgentContextCompacted) => void
   /** 流结束时拿到完整文本与耗时信息。 */
   onDone?: (fullText: string) => void
 }
@@ -1628,7 +1646,16 @@ async function runSse(
  * 的客户端是可互换的 —— 那是 agent 端点的降级兼容，不是巧合。
  */
 export async function streamChat(options: StreamChatOptions): Promise<string> {
-  const { onStart, onDelta, onModel, onUsage, onDone, signal, ...payload } = options
+  const {
+    onStart,
+    onDelta,
+    onModel,
+    onUsage,
+    onCompacted,
+    onDone,
+    signal,
+    ...payload
+  } = options
 
   let fullText = ""
   let modelReported = false
@@ -1637,6 +1664,13 @@ export async function streamChat(options: StreamChatOptions): Promise<string> {
     signal,
     onStart,
     onFrame: (frame) => {
+      // 压缩帧和 OpenAI 的 chunk 完全不是一个形状（它没有 `choices`），
+      // **必须在读 `chunk` 字段之前分派掉**：否则它会被当成一个空正文帧
+      // 静默丢掉，摘要留不下来，下一轮又开始超窗。
+      if (frame.type === "context_compacted") {
+        onCompacted?.(readCompacted(frame))
+        return
+      }
       const chunk = frame as ChatCompletionChunk
       // 模型名只在第一个 chunk 报一次；后面对比没意义，不必回调多次。
       if (!modelReported && typeof chunk.model === "string" && chunk.model.length > 0) {
@@ -1731,24 +1765,31 @@ export type AgentToolResult = {
 export type AgentStopReason = "final" | "max_steps" | "token_budget"
 
 /**
- * 任务档的预算。
+ * 一次上下文压缩的结果：早期若干条消息被换成了 `summary` 这一条。
  *
- * **必须与 `src/lab/agent/loop.py` 的 `DEFAULT_TASK_*` 三个常量一致。**
- * 后端有测试钉着「任务档比问答档大」，但两端数字对不上不会有任何报错 ——
- * 只会表现为「任务模式偶尔跑到一半就停」，所以这里写死并注明出处。
- *
- * 为什么这么定：
- * - `max_steps = 12`：一次「写脚本 → 跑 → 读报错 → 改 → 再跑」是 6~8 步，
- *   12 步给两次纠错机会。再大就是给跑飞的循环烧 token 了。
- * - `token_budget = 120_000`：六步里每步都带工具结果，4 万会中途截断。
- * - `max_repeats = 4`：改完文件重跑同一条命令，参数完全相同，问答档的
- *   `2` 会在第三次就拦下 —— 而那正是我们想要的行为。
+ * 单独一个类型而不是塞进 `AgentFinished`：压缩发生在**流中途**（可能不止一次），
+ * 而结束帧只描述整轮结局；非流式响应体里的 `compaction` 是同一个形状，
+ * 两条路径共用它才不会各写一份「摘要 + dropped + kept」。
  */
-export const TASK_BUDGET = {
-  max_steps: 12,
-  token_budget: 120_000,
-  max_repeats: 4,
-} as const
+export type ContextCompaction = {
+  /** 被压掉的那段历史浓缩成的摘要，下一轮请求原样带回（`context_summary`）。 */
+  summary: string
+  /** 被换掉的原文条数。界面上的压缩角标按它累加。 */
+  dropped: number
+  /** 压缩后留下的条数（含那条摘要消息）。 */
+  kept: number
+}
+
+/**
+ * 流式 `context_compacted` 帧。
+ *
+ * `reason` 是 `string` 而不是字面量 `"overflow"`：前端不对它分支、只展示，
+ * 写死字面量等于让后端日后多一个原因就静默丢掉整整一帧。
+ */
+export type AgentContextCompacted = ContextCompaction & {
+  /** 压下去的原因。目前只有 `overflow`（撞了上下文窗口）。 */
+  reason: string
+}
 
 export type AgentFinished = {
   stopReason: AgentStopReason
@@ -1765,6 +1806,10 @@ type StreamAgentOptions = ChatRequest & {
   onToolCall?: (event: AgentToolCall) => void
   onToolResult?: (event: AgentToolResult) => void
   onApprovalRequest?: (event: AgentApprovalRequest) => void
+  /**
+   * 上下文被压缩一段时回调。**在正文帧之前**到达，一整轮可能不止一次。
+   */
+  onCompacted?: (event: AgentContextCompacted) => void
   onFinished?: (event: AgentFinished) => void
 }
 
@@ -1838,11 +1883,26 @@ function readFinished(record: Record<string, unknown>): AgentFinished {
 }
 
 /**
+ * `context_compacted` 帧 → `AgentContextCompacted`。
+ *
+ * 用 `readString` / `readNumber` 而不是强转：帧里的字段名是 snake_case 且
+ * 由后端厂站定，拿不到就当没有 —— 一个压缩计数对不上不该让整条流断。
+ */
+function readCompacted(record: Record<string, unknown>): AgentContextCompacted {
+  return {
+    summary: readString(record, "summary"),
+    dropped: readNumber(record, "dropped"),
+    kept: readNumber(record, "kept"),
+    reason: readString(record, "reason"),
+  }
+}
+
+/**
  * 流式对话 + 工具调用（`POST /v1/agent/chat`）。
  *
  * 与 `streamChat` 的差别只有一个：这个端点在正文帧之外**多下发几种带
  * `type` 的帧**（`tool_call` / `tool_result` / `approval_request` /
- * `agent_finished`），正文仍然走
+ * `context_compacted` / `agent_finished`），正文仍然走
  * `choices[0].delta.content`。所以分派顺序必须是「先看 type，再看 OpenAI
  * 字段」—— 反过来会把工具帧当成空正文悄悄丢掉，页面看起来一切正常，只是
  * 永远不显示它调了什么。
@@ -1859,6 +1919,7 @@ export async function streamAgent(options: StreamAgentOptions): Promise<string> 
     onToolCall,
     onToolResult,
     onApprovalRequest,
+    onCompacted,
     onFinished,
     signal,
     ...payload
@@ -1882,6 +1943,12 @@ export async function streamAgent(options: StreamAgentOptions): Promise<string> 
       }
       if (type === "approval_request") {
         onApprovalRequest?.(readApprovalRequest(frame))
+        return
+      }
+      if (type === "context_compacted") {
+        // **必须在读 `choices` 之前分派**：压缩帧没有 `choices`，落到兜底分支
+        // 就是一个空正文帧 —— 静默丢掉。
+        onCompacted?.(readCompacted(frame))
         return
       }
       if (type === "agent_finished") {

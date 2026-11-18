@@ -49,6 +49,7 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import logging
 import time
@@ -56,13 +57,21 @@ from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass, field
 from typing import Any, Final, Literal
 
+from lab.agent import compaction
 from lab.agent.approval import (
     DEFAULT_APPROVAL_TIMEOUT_S,
     ApprovalBroker,
     ApprovalOutcome,
 )
+from lab.agent.compaction import (
+    DEFAULT_COMPACT_TRIGGER_TOKENS,
+    DEFAULT_KEEP_RECENT_STEPS,
+    DEFAULT_MAX_COMPACTIONS,
+    needs_compaction,
+)
 from lab.agent.tools import ToolRegistry, ToolResult
 from lab.core.client import LLMClient
+from lab.core.errors import ContextWindowExceeded
 from lab.providers.base import LLMResponse
 
 logger = logging.getLogger(__name__)
@@ -78,18 +87,25 @@ DEFAULT_MAX_REPEATS: Final[int] = 2
 
 # ---- 任务模式档位 ----
 # 上面那三个默认值是按「问答」标定的：D5 里最长链路 3 步，留一倍余量到 6。
-# 但「写代码 → 跑 → 读报错 → 改 → 再跑」这个闭环本身就要 6 步：写文件(1) 跑(2)
-# 改(3) 跑(4) 改(5) 跑(6) —— 第 6 步刚跑完，模型还没机会读结果，`max_steps`
-# 就把这一轮截断了，用户看到的是「跑到一半停了」。
+# 但任务模式做的事不一样 ——「写代码 → 跑 → 读报错 → 改 → 再跑」不是固定
+# 几轮：一个大任务跑三十步是常态，而下一步要几步取决于模型撞了几次墙。
 #
-# 翻倍到 12 不是「更安全」，而是这条链路的下限；再往上加只会让跑飞的循环多烧
-# token。任务模式由调用方显式选择（请求体的 `max_steps`），问答请求仍然走 6 ——
-# 这条分界必须留着，否则默认成本翻倍。
-DEFAULT_TASK_MAX_STEPS: Final[int] = 12
+# 所以任务模式**不设步数上限**（`None`）：什么时候停由数据决定，不由计数器
+# 决定 —— 模型不再调工具（`final`）或者撞上 token 预算才停。
+#
+# 那为什么以前设了 12？因为没有压缩，步数越多历史越长，大约十几步就必然
+# 撑爆上下文窗口。现在有了 `lab.agent.compaction`，历史长度被压在窗口以内，
+# 步数才可以真正放开。**「无限步」和「上下文压缩」是同一件事的两半**，
+# 只放开其中一个，另一个就会在几步之后把对话掐死。
+DEFAULT_TASK_MAX_STEPS: Final[int | None] = None
 
-#: 任务模式的 token 预算。一次「跑 → 读 traceback → 改」通常 3k~6k token，
-#: 12 步按平均 5k 算是 60k；给到 120k 是留出「读了一个大文件」的余量。
-DEFAULT_TASK_TOKEN_BUDGET: Final[int] = 120_000
+#: 任务模式的 token 预算（**累计**，连压缩那次调用也算）。
+#:
+#: 这不是「这个任务该花多少」，而是跑飞了要有人拉闸：模型陷入「改一行 → 跑 →
+#: 报错 → 改回来」的循环时，步数不设限就意味着它可以跑到天荒地老。
+#: 1M token 对 deepseek-flash 大约是几毛钱，本地模型则是零成本 ——
+#: 真撞上这个数，几乎一定是循环而不是任务。
+DEFAULT_TASK_TOKEN_BUDGET: Final[int] = 1_000_000
 
 #: 任务模式下同一 `(工具名, 参数)` 允许连续执行的次数。
 #:
@@ -267,6 +283,28 @@ class UsageReported:
 
 
 @dataclass(frozen=True)
+class ContextCompacted:
+    """早期的对话段被摘要替换掉了。前端据此在时间线上插一条分隔说明。
+
+    `dropped` / `kept` 是**消息条数**，不是 token：这里要回答的是「丢了多大一块
+    历史」，条数就够看，给 token 数反而需要一个我们没法准确算的值。
+    """
+
+    step: int
+    dropped: int
+    kept: int
+    summary_chars: int
+    #: 摘要正文。**必须带出去**：服务端不留历史，客户端把被删掉的轮次过滤之后
+    #: 就没有第二份记录了。只发 `summary_chars` 等于告诉前端「我删了一些东西，
+    #: 但删的是什么不告诉你」—— 下次请求补不回来，模型就真失忆了。
+    #: 这也意味着这个事件不再只是给界面看的（见 `_compacted_frame` 的说明）。
+    summary: str
+    #: `proactive` = 每步前按阈值主动压；`overflow` = 撞上上游 400 才压。
+    #: 两者对用户是同一件事，分开只是为了排查时能看出阈值定得准不准。
+    reason: Literal["proactive", "overflow"]
+
+
+@dataclass(frozen=True)
 class AgentFinished:
     """循环结束。`steps` 就是落库用的轨迹。"""
 
@@ -285,6 +323,7 @@ AgentEvent = (
     | ToolExecuted
     | TextDelta
     | UsageReported
+    | ContextCompacted
     | AgentFinished
 )
 
@@ -551,6 +590,90 @@ async def _invoke_with_timeout(
         return _tool_timeout_result(name, budget)
 
 
+# ------------------------------------------------------------------ 上下文压缩
+
+
+async def _compact_blocking(
+    history: list[dict[str, Any]],
+    *,
+    client: LLMClient,
+    model: str | None,
+    keep_recent: int,
+) -> compaction.Compacted | None:
+    """同步压缩的入口，**只能从 `asyncio.to_thread` 调**。
+
+    单独包一层是为了让 `functools.partial` 能干净地绑参数（`to_thread` 只吃
+    位置参数），也为了让「这是个阻塞调用」在调用点上看得见。
+    """
+    return await asyncio.to_thread(
+        functools.partial(
+            compaction.compact_history,
+            client=client,
+            model=model,
+            keep_recent=keep_recent,
+        ),
+        history,
+    )
+
+
+#: 压缩失败后至少隔多少步再试。
+#:
+#: 不隔的话：阈值没变（还是那个 `last_prompt_tokens`），下一步立刻又满足条件，
+#: 于是每一步都发一次注定失败的摘要请求 —— 本来只是「优化没做成」，
+#: 会变成「每一步多花一次调用的钱」。隔几步的意义是让循环先用手上的历史往前走，
+#: 走不动了自然会撞超窗，那条路是必压的。
+_COMPACTION_BACKOFF_STEPS: Final[int] = 3
+
+
+async def _maybe_compact(
+    history: list[dict[str, Any]],
+    *,
+    client: LLMClient,
+    model: str | None,
+    keep_recent: int,
+    step: int,
+    reason: Literal["proactive", "overflow"],
+) -> tuple[list[dict[str, Any]], compaction.Compacted] | None:
+    """压缩一次。成功返回 `(新历史, 结果)`，失败返回 `None`。
+
+    **失败绝不抛出**：压缩是优化，优化失败不该让用户的整个任务失败。
+    失败时往历史里追一条 tool 结果告诉模型「上下文太长了，说简短点」——
+    这样模型至少能自己减负，而不是我们默默放弃然后下一步照旧 400。
+    """
+    try:
+        compacted = await _compact_blocking(
+            history, client=client, model=model, keep_recent=keep_recent
+        )
+    except Exception as exc:  # noqa: BLE001 - 压缩失败只能降级，不能中断任务
+        logger.warning("第 %d 步上下文压缩失败（%s），继续用原历史：%s", step, reason, exc)
+        # 告诉模型「上下文压不动了」——它能据此自己减负（说简短点、别贴长内容），
+        # 这比我们默默放弃、然后下一步照旧被拒绝要有用。
+        history.append(
+            {
+                "role": "user",
+                "content": (
+                    f"（系统提示）上下文压缩失败了（{type(exc).__name__}: {exc}）。"
+                    "历史没有被改动，但对话可能因为太长而被上游拒绝 —— "
+                    "请尽量给出简短的结果，不要再读大文件或贴长段内容。"
+                ),
+            }
+        )
+        return None
+    if compacted is None:
+        # 没什么可压的（单元太少）。这不是错误，静默跳过。
+        logger.info("第 %d 步上下文压缩跳过（%s）：可压的历史不够一段", step, reason)
+        return None
+    logger.info(
+        "第 %d 步上下文压缩完成（%s）：丢弃 %d 条，保留 %d 条，摘要 %d 字",
+        step,
+        reason,
+        compacted.dropped,
+        compacted.kept,
+        len(compacted.summary),
+    )
+    return compacted.messages, compacted
+
+
 # ------------------------------------------------------------------------ 主循环
 
 
@@ -562,13 +685,16 @@ async def run_agent(
     model: str | None = None,
     temperature: float = 0.0,
     max_tokens: int | None = None,
-    max_steps: int = DEFAULT_MAX_STEPS,
+    max_steps: int | None = DEFAULT_MAX_STEPS,
     token_budget: int = DEFAULT_TOKEN_BUDGET,
     max_repeats: int = DEFAULT_MAX_REPEATS,
     tool_timeout_s: float = DEFAULT_TOOL_TIMEOUT_S,
     system_prompt: str | None = DEFAULT_SYSTEM_PROMPT,
     approvals: ApprovalBroker | None = None,
     approval_timeout_s: float = DEFAULT_APPROVAL_TIMEOUT_S,
+    compact_trigger_tokens: int | None = None,
+    keep_recent_steps: int = DEFAULT_KEEP_RECENT_STEPS,
+    max_compactions: int = DEFAULT_MAX_COMPACTIONS,
 ) -> AsyncIterator[AgentEvent]:
     """跑一轮完整对话，吐出事件流。
 
@@ -596,9 +722,32 @@ async def run_agent(
     审批事件**不进对话历史、不进 `meta.steps`**（照 DSH
     `refs/approval.md` 的 log-only 原则）。模型只看到最终那条 tool 结果 ——
     否则模型会学会「描述审批过程」，而用户根本没在看对话窗口。
+
+    ## 无限步与上下文压缩（任务模式）
+
+    `max_steps=None` 表示不设步数上限 —— 什么时候停由数据决定：模型不再要求
+    调工具（`final`），或者累计 token 撞上 `token_budget`。任务模式就走这条。
+
+    但步数不设限会撞上另一个天花板：**每一步都要把完整历史重发一遍**，
+    几十步之后必然超过模型的上下文窗口。所以「无限步」和「压缩」必须同时
+    存在，缺一个另一个就在几步之后失效。
+
+    两条压缩路径：
+
+    1. **主动**（`compact_trigger_tokens` 非空时）：每步调模型之前，看上一次
+       调用真实的 `usage.prompt_tokens` 有没有超过阈值，超了就把早期段压成
+       摘要。用实测值而不是推算值，是因为「每个模型的窗口多大」那张表永远
+       缺一个模型，而 `prompt_tokens` 是上游亲口说的。
+    2. **被动**：上游拿 400 说输入太长时（`ContextWindowExceeded`），压一次
+       再重试同一步。这是兜底 —— 阈值定低了会走到这里，阈值定高了也会。
+
+    `max_steps` 为 `None` 时不做「跑满步数后强制总结」那一轮（没有「跑满」这
+    回事）；问答档仍然保留那个行为，它的步数上限是真的。
     """
-    if max_steps < 1:
-        raise ValueError(f"max_steps 必须 >= 1，收到 {max_steps}")
+    if max_steps is not None and max_steps < 1:
+        raise ValueError(f"max_steps 必须 >= 1 或为 None，收到 {max_steps}")
+    if max_compactions < 0:
+        raise ValueError(f"max_compactions 必须 >= 0，收到 {max_compactions}")
 
     history = _ensure_system_prompt(messages, system_prompt)
     tools = registry.specs()
@@ -610,9 +759,70 @@ async def run_agent(
     total_tokens = 0
     total_cost = 0.0
     answer_parts: list[str] = []
-    stop_reason: StopReason = "max_steps"
+    # 默认值改成 `final`：`max_steps=None` 时没有「跑满步数」这个结局，
+    # 唯一的正常出口就是模型不再调工具。问答档跑满时会在循环里显式改成
+    # `max_steps`，行为不变。
+    stop_reason: StopReason = "final"
+    #: 最近一次模型调用报的 `prompt_tokens`。压缩阈值就拿它比 —— 这是上游
+    #: 亲口给的实测值，比自己按字符估算准得多（同样的字符数，中英文差一倍）。
+    last_prompt_tokens = 0
+    compactions = 0
+    compact_blocked_until = 0
+    step = 0
 
-    for step in range(1, max_steps + 1):
+    # `max_steps=None` 就是无限步：不设 range 上界，靠 break 停下来。
+    while max_steps is None or step < max_steps:
+        step += 1
+
+        # ---- 主动压缩：在发这一步的请求之前判断。
+        #
+        # 放在这里而不是「上一步结束之后」：判断依据是上一次调用真实的
+        # prompt_tokens，它在上一步的 UsageReported 里才拿得到。
+        if (
+            compactions < max_compactions
+            and step >= compact_blocked_until
+            and needs_compaction(last_prompt_tokens, compact_trigger_tokens)
+        ):
+            compacted_result = await _maybe_compact(
+                history,
+                client=client,
+                model=model,
+                keep_recent=keep_recent_steps,
+                step=step,
+                reason="proactive",
+            )
+            if compacted_result is None:
+                # 失败了（或没什么可压）：退避几步再试，别每步都发一次
+                # 注定失败的摘要请求。
+                compact_blocked_until = step + _COMPACTION_BACKOFF_STEPS
+            else:
+                history, compacted = compacted_result
+                compactions += 1
+                total_tokens += compacted.usage.total_tokens if compacted.usage else 0
+                total_cost += compacted.cost_usd
+                if compacted.usage is not None:
+                    yield UsageReported(
+                        step=step,
+                        prompt_tokens=compacted.usage.prompt_tokens,
+                        completion_tokens=compacted.usage.completion_tokens,
+                        total_tokens=compacted.usage.total_tokens,
+                        cost_usd=compacted.cost_usd,
+                        model=compacted.model,
+                        provider=compacted.provider,
+                        cached_tokens=compacted.usage.cached_tokens,
+                        latency_ms=0,
+                    )
+                yield ContextCompacted(
+                    step=step,
+                    dropped=compacted.dropped,
+                    kept=compacted.kept,
+                    summary_chars=len(compacted.summary),
+                    summary=compacted.summary,
+                    reason="proactive",
+                )
+                # 压完了，下一次调用的真实值还不知道。归零，别用旧值再触发一次。
+                last_prompt_tokens = 0
+
         yield StepStarted(step=step)
         started = time.perf_counter()
         trace = StepTrace(step=step)
@@ -621,15 +831,74 @@ async def run_agent(
         # ---- 决策轮：**非流式**。带 tools 的流式响应里 arguments 是半截 JSON，
         # 要按 index 增量聚合才能拼出完整对象，而 W7 的决策轮根本不需要逐字输出，
         # 所以直接用非流式，一次拿全 tool_calls。这是有意识的取舍，不是偷懒。
-        response = await asyncio.to_thread(
-            client.complete,
-            history,
-            temperature=temperature,
-            max_tokens=max_tokens,
-            model=model,
-            tools=tools,
-        )
+        #
+        # 超窗兜底：上游拿 400 说输入太长时，压一次历史重试同一步。
+        # **只重试一次**：压完还超，说明单条消息本身就装不下（比如用户直接贴了
+        # 一本书）—— 再压也是同样的结果，多试几次只是把失败延迟一倍。
+        # 这时把异常抛给上层，让它按 provider_error 报给用户，比无限重试诚实。
+        try:
+            response = await asyncio.to_thread(
+                client.complete,
+                history,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                model=model,
+                tools=tools,
+            )
+        except ContextWindowExceeded:
+            if compactions >= max_compactions:
+                logger.warning("第 %d 步超窗且已压缩 %d 次，不再尝试", step, compactions)
+                raise
+            logger.info("第 %d 步上游报输入超窗，压缩后重试", step)
+            compacted_result = await _maybe_compact(
+                history,
+                client=client,
+                model=model,
+                keep_recent=keep_recent_steps,
+                step=step,
+                reason="overflow",
+            )
+            if compacted_result is None:
+                # 压不动（没什么可压 / 压缩本身失败）：如实抛出去。
+                # 这里**不吞**，与主动压缩不同 —— 主动压缩失败时历史还是合法的、
+                # 下一步可能自己就好了；而这里是上游刚刚拒绝了这次请求，
+                # 不压缩就必然再失败一次，吞掉只会让用户多等一个往返。
+                raise
+            history, compacted = compacted_result
+            compactions += 1
+            total_tokens += compacted.usage.total_tokens if compacted.usage else 0
+            total_cost += compacted.cost_usd
+            if compacted.usage is not None:
+                yield UsageReported(
+                    step=step,
+                    prompt_tokens=compacted.usage.prompt_tokens,
+                    completion_tokens=compacted.usage.completion_tokens,
+                    total_tokens=compacted.usage.total_tokens,
+                    cost_usd=compacted.cost_usd,
+                    model=compacted.model,
+                    provider=compacted.provider,
+                    cached_tokens=compacted.usage.cached_tokens,
+                    latency_ms=0,
+                )
+            yield ContextCompacted(
+                step=step,
+                dropped=compacted.dropped,
+                kept=compacted.kept,
+                summary_chars=len(compacted.summary),
+                summary=compacted.summary,
+                reason="overflow",
+            )
+            response = await asyncio.to_thread(
+                client.complete,
+                history,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                model=model,
+                tools=tools,
+            )
         trace.tokens = response.usage.total_tokens
+        # 下一步的压缩判断就看这个值：它是上游对「这次输入有多长」的实测回答。
+        last_prompt_tokens = response.usage.prompt_tokens
         total_tokens += response.usage.total_tokens
         total_cost += response.cost_usd
         yield UsageReported(
@@ -772,6 +1041,11 @@ async def run_agent(
         if total_tokens >= token_budget:
             stop_reason = "token_budget"
             break
+    else:
+        # while 的条件把循环掐断了 —— 这是「跑满 max_steps」，是真正的护栏触发。
+        # `max_steps=None` 时 while 只靠 break 出来，走不到这里，所以无限步
+        # 永远不会有 `max_steps` 这个结局。
+        stop_reason = "max_steps"
 
     # ---- 被护栏打断：历史里没有最终回答，补一轮「摘掉 tools」的流式总结。
     # 这是唯一该调 `client.stream()` 的地方，理由见模块 docstring。
@@ -833,13 +1107,17 @@ async def run_agent(
 
 
 __all__ = [
+    "DEFAULT_COMPACT_TRIGGER_TOKENS",
     "DEFAULT_MAX_REPEATS",
     "DEFAULT_MAX_STEPS",
     "DEFAULT_SYSTEM_PROMPT",
+    "DEFAULT_TASK_MAX_STEPS",
+    "DEFAULT_TASK_TOKEN_BUDGET",
     "DEFAULT_TOKEN_BUDGET",
     "REPEAT_HINT",
     "AgentEvent",
     "AgentFinished",
+    "ContextCompacted",
     "StepStarted",
     "StepTrace",
     "StopReason",

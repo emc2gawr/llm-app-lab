@@ -12,7 +12,7 @@ from typing import Any
 
 from lab.core.config import Settings
 from lab.core.cost import Usage
-from lab.core.errors import ProviderServerError
+from lab.core.errors import ContextWindowExceeded, ProviderServerError
 from lab.providers.base import BaseProvider, LLMRequest, LLMResponse, ToolCall
 
 
@@ -90,6 +90,62 @@ class OpenAICompatProvider(BaseProvider):
             tool_calls=_parse_tool_calls(message.get("tool_calls")),
             finish_reason=finish_reason if isinstance(finish_reason, str) else None,
         )
+
+
+#: 上游「输入太长」类错误的特征词，全部小写比较。
+#:
+#: 覆盖各家实际用的说法（都是运行时实测/文档里出现过的原文）：
+#: OpenAI `context_length_exceeded` / `maximum context length`、
+#: DeepSeek `context length`、vLLM `maximum model length`、
+#: LM Studio `context window`、Anthropic 风格 `prompt is too long`、
+#: 智谱 `tokens exceed`、部分网关直接说 `too many tokens`。
+#:
+#: 只匹配这些词是**有意的宽松**：多识别一次（把普通 400 当超窗）的代价是
+#: 多压一次历史 —— 压完还是 400，那条 400 会带着原始 detail 抛出去，用户照样
+#: 能看到真正的原因；而漏识别的代价是整轮任务直接失败，模型连「我该少说点」
+#: 都来不及。顺序上先宽松地救，救不了再如实报错。
+_OVERFLOW_MARKERS: tuple[str, ...] = (
+    "context_length_exceeded",
+    "context length",
+    "context_length",
+    "context window",
+    "maximum context",
+    "max context",
+    "maximum model length",
+    "model length",
+    "too many tokens",
+    "too long",
+    "tokens exceed",
+    "exceeds the maximum",
+    "request too large",
+)
+
+
+def classify_status(status: int, body: str, *, request_url: str = "") -> None:
+    """上游返回非 2xx 时，从状态码 + 响应体里认出「输入超窗」。
+
+    **只在 400/413 上判定**：超窗在各家的实现里都是这两个码之一
+    （OpenAI 400、vLLM 400、部分网关 413）。别的码不猜 —— 500 是上游自己崩了，
+    429 是限流，把它们也算超窗会让压缩逻辑在无关故障上狂烧预算。
+
+    认出来就抛 `ContextWindowExceeded`（带原始 body 前 500 字进 detail，
+    排查时能直接看到上游原话）。认不出来返回 `None`，调用方照常映射成
+    `ProviderServerError` / `ProviderError`。
+
+    为什么不复用 `ProviderServerError`：那个会被 `RetryPolicy` 重试三次
+    （`retry_on` 里有它），而超窗重试一百次也是同样的超长输入，只是把
+    失败延迟了 1.5 秒。`ContextWindowExceeded` 不在 `retry_on` 里，会立刻抛给
+    循环层去做压缩重试 —— 那才是唯一有效的动作。
+    """
+    if status not in (400, 413):
+        return
+    lowered = body.lower()
+    if not any(marker in lowered for marker in _OVERFLOW_MARKERS):
+        return
+    raise ContextWindowExceeded(
+        "输入超过模型的上下文窗口",
+        detail=f"{body[:500]}" if body else f"HTTP {status}",
+    )
 
 
 def _preview(data: dict[str, Any], limit: int = 200) -> str:

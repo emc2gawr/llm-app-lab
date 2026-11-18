@@ -33,19 +33,54 @@ class ChatCompletionRequest(BaseModel):
     temperature: float = Field(default=0.7, ge=0.0, le=2.0, description="采样温度")
     max_tokens: int | None = Field(default=None, ge=1, description="最大生成 token 数")
     stream: bool = Field(default=False, description="true 时走 SSE 流式返回")
-    # 任务模式的预算旋钮。默认全部缺席 = 走问答档，行为和以前完全一致。
-    # 三个都有上界：这是公开的请求体，不能让人把 max_steps 调成 10000 烧 token。
+    # ---- 任务模式 ----
+    # 前端只发这一个开关：开了就是「不设步数上限 + 自动压缩上下文 + 更大预算」，
+    # 关着就是问答档，行为和以前一字不差。
+    #
+    # 为什么不把预算拆成三个必填字段让前端算：那三个数是**互相配套**的
+    # （步数放开就必须同时放开 token 预算和上下文压缩），拆开发就等于允许
+    # 「只放开步数」这种必然撑爆窗口的组合。让服务端决定这套配方，
+    # 前端只需要回答「这是不是任务模式」。
+    task_mode: bool = Field(
+        default=False,
+        description="任务模式：不设步数上限、自动压缩上下文、预算提到 100 万 token",
+    )
+
+    # ---- 对话模式的长上下文 ----
+    # 上一次响应里 `compaction.summary` 的值。服务端会把它插在 system 之后、
+    # 正文之前，让模型知道「早期轮次发生了什么」。
+    #
+    # 为什么由客户端带回来：压缩发生在我们这一侧的历史副本里，请求一结束那份
+    # 副本就没了。下一次请求的历史由前端重新拼，如果前端已经把被摘要覆盖的
+    # 轮次过滤掉却不带摘要，模型就会莫名其妙地失忆 —— 而且**不会报错**，
+    # 表现只是「它忘了前面说的」。
+    context_summary: str | None = Field(
+        default=None,
+        description="上一次响应里的 compaction.summary；用来补回被压缩掉的早期轮次",
+    )
+
+    # ---- 预算手动覆盖（可选，一般不需要）----
+    # 留空 = 按 `task_mode` 取对应档位的默认值。有值则以此为准（仍受上面的上界约束）。
+    #
+    # 保留这三个字段而不是全部收进 `task_mode`：评测和排查需要「只跑 2 步看
+    # 护栏对不对」这种精确控制，靠一个布尔开关做不出来。
     max_steps: int | None = Field(
-        default=None, ge=1, le=30, description="工具循环步数上限；留空按问答档 6 步"
+        default=None,
+        ge=1,
+        le=100,
+        description="工具循环步数上限；留空按档位取默认（问答 6 步，任务模式不限）",
     )
     token_budget: int | None = Field(
-        default=None, ge=1_000, le=500_000, description="累计 token 上限；留空按问答档 4 万"
+        default=None,
+        ge=1_000,
+        le=2_000_000,
+        description="累计 token 上限；留空按档位取默认（问答 4 万，任务模式 100 万）",
     )
     max_repeats: int | None = Field(
         default=None,
         ge=1,
         le=10,
-        description="同一工具+同一参数连续执行次数上限；留空按问答档 2",
+        description="同一工具+同一参数连续执行次数上限；留空按档位取默认（问答 2，任务模式 4）",
     )
 
 
@@ -95,6 +130,22 @@ class Choice(BaseModel):
     finish_reason: str = "stop"
 
 
+class ChatCompactionOut(BaseModel):
+    """「这次请求的历史被压缩过」的说明。
+
+    `summary` 必须回传前端：它是**唯一**一份记录了被删掉那些轮次的副本，
+    丢了就真丢了。所以这个字段不是日志，是数据 —— 前端要存下来，
+    下一次请求用 `context_summary` 带回来。
+
+    `dropped` / `kept` 只用于展示（「较早的 N 条已摘要」），单位是**消息条数**
+    而不是轮次：一个单元可能包含一条 assistant 加若干条 tool 结果。
+    """
+
+    summary: str = Field(description="早期历史的摘要正文；下一次请求请原样带回")
+    dropped: int = Field(ge=0, description="被摘要替换掉的消息条数")
+    kept: int = Field(ge=0, description="原样保留在摘要之后的消息条数")
+
+
 class ChatCompletionResponse(BaseModel):
     """OpenAI 兼容的非流式响应。"""
 
@@ -105,6 +156,9 @@ class ChatCompletionResponse(BaseModel):
     provider: str
     choices: list[Choice]
     usage: UsageOut
+    # 只有真的压缩过历史才非空。OpenAI 协议里没有这个字段，多一个不影响兼容
+    # （客户端不认识就当没看见），但前端靠它知道「这里丢过东西」。
+    compaction: ChatCompactionOut | None = None
 
 
 class DeltaMessage(BaseModel):

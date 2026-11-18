@@ -50,6 +50,7 @@ import functools
 import os
 import time
 from collections.abc import AsyncIterator
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from fastapi import Depends, FastAPI, HTTPException, Request
@@ -57,14 +58,20 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy import select
 
 from lab import workspace
+from lab.agent import compaction
 from lab.agent.approval import ApprovalBroker, pid_of
 from lab.agent.loop import (
+    DEFAULT_COMPACT_TRIGGER_TOKENS,
     DEFAULT_MAX_REPEATS,
     DEFAULT_MAX_STEPS,
+    DEFAULT_TASK_MAX_REPEATS,
+    DEFAULT_TASK_MAX_STEPS,
+    DEFAULT_TASK_TOKEN_BUDGET,
     DEFAULT_TOKEN_BUDGET,
     AgentEvent,
     AgentFinished,
     ApprovalRequested,
+    ContextCompacted,
     StepStarted,
     TextDelta,
     ToolCallRequested,
@@ -392,6 +399,47 @@ def _tool_result_frame(
     }
 
 
+def _compacted_frame(
+    *,
+    request_id: str,
+    created: int,
+    model: str,
+    compacted: ContextCompacted,
+) -> dict[str, Any]:
+    """上下文被压缩了一段的提示帧。
+
+    前端拿它插一条分隔说明（「较早的 N 条记录已摘要」）。**不进对话历史、
+    也不进 `meta.steps`**：它描述的是我们的内部动作，不是模型说过的话 ——
+    和审批帧同一个理由（log-only）。模型那边看到的是历史里那条摘要消息本身。
+
+    **但它不是纯 log-only —— `summary` 正文是数据，必须一起发出去。**
+    服务端不留历史，被压掉的那几轮只有摘要这一份替代物。前端把原文过滤掉、
+    却没拿到摘要，下次请求就补不回来，模型会静默失忆。所以这条帧的形状和
+    `/v1/chat/completions` 的 `context_compacted` 帧刻意保持一致（前端共用
+    一套解析）。
+
+    `reason` 一起发出去：`overflow` 说明我们设的阈值偏低（撞了才压），
+    排查「怎么老是压缩」时第一个要看的就是这个字段。
+
+    记账说明：压缩那次模型调用会**单独发一个 `UsageReported` 帧**（在事件流里
+    紧挨着这个事件之前），所以账本只在那边记一条 —— 这里不再记，否则同一次
+    调用会被算两遍，`/admin/usage` 的 requests 会虚高。
+    """
+    return {
+        "type": "context_compacted",
+        "id": request_id,
+        "created": created,
+        "model": model,
+        "step": compacted.step,
+        "dropped": compacted.dropped,
+        "kept": compacted.kept,
+        "summary_chars": compacted.summary_chars,
+        # 正文不可省：见 docstring 里「它不是纯 log-only」那一段。
+        "summary": compacted.summary,
+        "reason": compacted.reason,
+    }
+
+
 def _finished_frame(
     *, request_id: str, created: int, model: str, finished: AgentFinished
 ) -> dict[str, Any]:
@@ -579,6 +627,12 @@ async def _agent_sse(
                         ).model_dump(),
                     }
                 )
+            elif isinstance(item, ContextCompacted):
+                yield sse_data(
+                    _compacted_frame(
+                        request_id=request_id, created=created, model=model, compacted=item
+                    )
+                )
             elif isinstance(item, AgentFinished):
                 finished_event = item
                 yield sse_data(
@@ -750,6 +804,69 @@ def register_agent_routes(app: FastAPI) -> None:
         )
 
 
+# ------------------------------------------------------------------ 预算档位
+
+
+@dataclass(frozen=True)
+class Budget:
+    """一次 agent 请求最终用到的预算，全部已解析成具体值。
+
+    存在的意义是让「档位选择」与「跑循环」分开：`_build_response` 里只需
+    传 `budget.max_steps` 这些字段，不必在装配代码里塞三行 `or` 表达式 ——
+    那种写法很容易漏掉一个（尤其后来新增旋钮时）。
+    """
+
+    max_steps: int | None
+    token_budget: int
+    max_repeats: int
+    #: 非空 = 每步前按上次实测的 `prompt_tokens` 主动压缩。
+    #: 问答档是 `None`：它 6 步就到顶，主动压缩只会白丢细节。
+    compact_trigger_tokens: int | None
+
+
+def _resolve_budget(payload: ChatCompletionRequest) -> Budget:
+    """把「模式 + 三个可选覆盖」解析成一组具体预算。
+
+    两层，顺序不能反：
+
+    1. **先按 `task_mode` 选档位**。任务模式 = 不设步数上限 + 100 万 token +
+       放宽重复拦截 + 打开上下文压缩。这四项是**一套**，因为它们互相依赖：
+       步数放开后历史必然变长，所以必须同时开压缩；历史变长后单步更贵，
+       所以预算要放宽；而「改完文件重跑同一条命令」正是任务里最该允许的动作，
+       所以重复上限要从 2 提到 4。只调其中一项都会在几步之后撞墙。
+    2. **再用请求体里显式给了的值覆盖**。评测要「只跑 2 步验证护栏」、
+       排查要「把预算压到 5 千看压缩触不触发」，靠一个布尔开关做不到。
+
+    注意 `max_steps=None` 是**有意义的值**（不限步数），不能被 `or` 吃掉 ——
+    所以这里用 `is not None` 而不是真值判断。`0` 已经被 pydantic 的 `ge=1`
+    挡在门外，不用担心。
+    """
+    if payload.task_mode:
+        max_steps = DEFAULT_TASK_MAX_STEPS
+        token_budget = DEFAULT_TASK_TOKEN_BUDGET
+        max_repeats = DEFAULT_TASK_MAX_REPEATS
+        compact_trigger = DEFAULT_COMPACT_TRIGGER_TOKENS
+    else:
+        max_steps = DEFAULT_MAX_STEPS
+        token_budget = DEFAULT_TOKEN_BUDGET
+        max_repeats = DEFAULT_MAX_REPEATS
+        compact_trigger = None
+
+    if payload.max_steps is not None:
+        max_steps = payload.max_steps
+    if payload.token_budget is not None:
+        token_budget = payload.token_budget
+    if payload.max_repeats is not None:
+        max_repeats = payload.max_repeats
+
+    return Budget(
+        max_steps=max_steps,
+        token_budget=token_budget,
+        max_repeats=max_repeats,
+        compact_trigger_tokens=compact_trigger,
+    )
+
+
 async def _build_response(
     *,
     payload: ChatCompletionRequest,
@@ -810,18 +927,29 @@ async def _build_response(
         file_root=file_root,
     )
 
+    budget = _resolve_budget(payload)
     events = run_agent(
         client=client,
         registry=registry,
-        messages=[message.model_dump() for message in payload.messages],
+        # `inject_context_summary` 把前端带回来的摘要插在 system 之后。
+        #
+        # 为什么任务模式也需要它：压缩虽然发生在下面这个循环自己持有的历史里，
+        # **但前端也在同步收窄它的发送窗口** —— 收到 `context_compacted` 帧就
+        # 把「已覆盖的条数」往前推，之后只发剩下的。如果这里不认 `context_summary`，
+        # 那些被前端摘掉的轮次就真的没了：模型既看不到原文、也拿不到摘要，
+        # 而且不会报错。症状是「任务跑完一轮之后它忘了前面在做什么」。
+        # 和 `/v1/chat/completions` 走同一个函数，两条路的行为才不会分叉。
+        messages=compaction.inject_context_summary(
+            [message.model_dump() for message in payload.messages],
+            payload.context_summary,
+        ),
         model=payload.model,
         temperature=payload.temperature,
         max_tokens=payload.max_tokens,
-        # 三个 None 时退回问答档默认值。前端开「任务模式」才把它们填上 ——
-        # 预算的分界留在请求体，这里不做「是不是任务模式」的判断。
-        max_steps=payload.max_steps or DEFAULT_MAX_STEPS,
-        token_budget=payload.token_budget or DEFAULT_TOKEN_BUDGET,
-        max_repeats=payload.max_repeats or DEFAULT_MAX_REPEATS,
+        max_steps=budget.max_steps,
+        token_budget=budget.token_budget,
+        max_repeats=budget.max_repeats,
+        compact_trigger_tokens=budget.compact_trigger_tokens,
         approvals=approvals,
     )
     return StreamingResponse(

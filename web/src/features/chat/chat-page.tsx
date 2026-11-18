@@ -712,6 +712,13 @@ function MetaLine({ meta }: { meta: TurnMeta }) {
     // 而且它不会进下一轮的上下文 —— 见 use-chat.ts 的 buildHistory()。
     parts.push("已中断")
   }
+  // 压缩过就必须说一声。用户看不到的是一次「压缩」，能看到的只是模型忽然
+  // 记得/不记得某段内容 —— 没有这个角标，任何一次「它怎么忘了」都只能靠猜。
+  // 放在元信息行而不是 `ToolSteps` 里，是因为那条折叠区在没有工具调用的
+  // 轮次（纯流式 / 非流式）根本不渲染，而压缩在三种模式下都会发生。
+  if (meta.compactions !== undefined && meta.compactions > 0) {
+    parts.push(`已压缩 ${formatInt(meta.compactions)} 次`)
+  }
   if (meta.chars !== undefined) {
     parts.push(`输出 ${formatInt(meta.chars)} 字`)
   }
