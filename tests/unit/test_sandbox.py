@@ -20,9 +20,9 @@ from pathlib import Path
 
 import pytest
 
-from lab.agent import sandbox
+from lab.agent import _sandbox_runner, sandbox
 
-#: 这台机器上真正能用的档位；`None` 表示三层都没有（那几条真跑测试会 skip）。
+#: 这台机器上真正能用的档位；`None` 表示两层都没有（那几条真跑测试会 skip）。
 _OPEN_TIER = sandbox.available_tier(refresh=True)
 
 
@@ -49,7 +49,7 @@ def test_available_tier_is_none_on_win32(monkeypatch: pytest.MonkeyPatch) -> Non
 def test_describe_tiers_mentions_the_actual_mechanism() -> None:
     """说明文字里要写清用的是哪一层 —— 用户/模型据此判断隔离强度。"""
     text = sandbox.describe_tiers()
-    assert text  # 三层都没有时是「没有可用的隔离机制」，也有内容
+    assert text  # 两层都没有时是「没有可用的隔离机制」，也有内容
     if _OPEN_TIER == "bwrap":
         assert "bwrap" in text
     elif _OPEN_TIER == "landlock":
@@ -327,7 +327,7 @@ def test_run_rejects_missing_workspace(tmp_path: Path) -> None:
 def test_run_is_fail_closed_without_any_tier(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """三层都没有时必须拒绝执行，且错误里要说明原因。
+    """两层都没有时必须拒绝执行，且错误里要说明原因。
 
     这是整个沙箱模块最重要的一条：悄悄退回裸跑的后果是模型写的 `shutil.rmtree`
     直接作用在宿主机上，而所有功能测试依然全绿。
@@ -335,6 +335,80 @@ def test_run_is_fail_closed_without_any_tier(
     monkeypatch.setattr(sandbox, "_detected", None)
     with pytest.raises(sandbox.SandboxUnavailable, match="隔离"):
         sandbox.run(workspace=tmp_path, language="python", code="print(1)")
+
+
+def test_unshare_failure_is_recognised() -> None:
+    """unshare 自己报错时要能认出来 —— 那是沙箱不可用，不是脚本失败。"""
+    assert (
+        sandbox._unshare_failure("unshare: unshare failed: Operation not permitted\n")
+        == "unshare: unshare failed: Operation not permitted"
+    )
+    assert sandbox._unshare_failure("NameError: name 'x' is not defined\n") is None
+    assert sandbox._unshare_failure("") is None
+
+
+def test_landlock_net_request_fails_closed_when_unshare_breaks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Landlock 档要断网但 unshare 失败时，必须抛 `SandboxUnavailable` 而不是返回退出码 1。
+
+    这是在容器里会真实发生的场景（内核禁止非特权 user namespace）：不识别的话，
+    模型拿到「退出码 1 + 一段它没写过的 unshare 报错」，会去改自己的代码，改多少轮
+    都改不对。用假 unshare 脚本模拟 —— 本机是允许 user namespace 的，真环境复现
+    不出这个失败。
+
+    注意 `_clean_env` 不继承 `os.environ`（沙箱里不能有宿主代理与密钥），所以不能
+    用 `monkeypatch.setenv("PATH", ...)`；要改的是 `_clean_env` 造出来的那份 PATH。
+    """
+    # 用「内核支持 Landlock 吗」判断，而不是「自动探测选了哪一档」：本机自动探测
+    # 选中的是 bwrap，但 `tier="landlock"` 显式指定仍然可用，这条路径必须被真的
+    # 跑到 —— 它是 fail-closed 的一部分，skip 掉等于没测。
+    if not sys.platform.startswith("linux") or _sandbox_runner.abi_version() < 1:
+        pytest.skip("这台机器上没有 Landlock（内核 5.13+ 才有）")
+
+    fake_bin = tmp_path / "fakebin"
+    fake_bin.mkdir()
+    fake_unshare = fake_bin / "unshare"
+    fake_unshare.write_text(
+        "#!/bin/sh\necho 'unshare: unshare failed: Operation not permitted' >&2\nexit 1\n",
+        encoding="utf-8",
+    )
+    fake_unshare.chmod(0o755)
+
+    # 先抓住原函数，再在替身里调它 —— 直接调 `sandbox._clean_env` 会命中被 patch 的
+    # 那个替身，无限递归。
+    original_env = sandbox._clean_env
+    patched_path = f"{fake_bin}:/usr/local/bin:/usr/bin:/bin"
+
+    def fake_env(workspace: Path) -> dict[str, str]:
+        return original_env(workspace) | {"PATH": patched_path}
+
+    monkeypatch.setattr(sandbox, "_clean_env", fake_env)
+
+    with pytest.raises(sandbox.SandboxUnavailable, match="unshare"):
+        sandbox.run(workspace=tmp_path, language="python", code="print(1)", tier="landlock")
+
+
+def test_unshare_text_on_a_successful_run_is_not_a_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """脚本正常退出、只是恰好打了一行 `unshare: …`，不能当成沙箱故障。
+
+    判据里必须有「非零退出」这一条：否则一个打印日志（内容里带 `unshare: `）的脚本
+    会随机变成 `SandboxUnavailable`，模型会看到「沙箱不可用」这种完全不相干的报错。
+    """
+    if not sys.platform.startswith("linux") or _sandbox_runner.abi_version() < 1:
+        pytest.skip("这台机器上没有 Landlock（内核 5.13+ 才有）")
+
+    run = sandbox.run(
+        workspace=tmp_path,
+        language="python",
+        code='import sys\nprint("unshare: just a log line", file=sys.stderr)\nprint(7 * 6)\n',
+        tier="landlock",
+    )
+    assert run.ok is True
+    assert run.exit_code == 0
+    assert "42" in run.stdout
 
 
 def test_clean_env_drops_host_variables(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

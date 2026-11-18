@@ -1129,7 +1129,7 @@ def build_default_registry(
         # 这是本仓库里唯一一个「模型的输出直接变成宿主机的执行指令」的地方。
         # `dangerous` 这个等级从 W7 就留在 `ToolKind` 里，一直没人用，就是给它留的。
         #
-        # 隔离交给 `lab.agent.sandbox`（bwrap 优先、Landlock 兜底），三层都不可用时
+        # 隔离交给 `lab.agent.sandbox`（bwrap 优先、Landlock 兜底），两层都不可用时
         # 它抛 `SandboxUnavailable` —— 这里转成 `ToolResult(ok=False)`，模型会看到
         # 「这台机器没法执行代码」，从而改用 write_file 继续干活而不是反复重试。
         #

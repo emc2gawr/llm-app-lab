@@ -1,6 +1,6 @@
 """`run_code` 的隔离执行层：探测可用的隔离档位，把命令包进沙箱再跑。
 
-## 三档，按「能拿到多少隔离」降序探测
+## 两档，按「能拿到多少隔离」降序探测
 
 | 档位 | 手段 | 启动开销 | 挡什么 |
 | --- | --- | --- | --- |
@@ -9,9 +9,13 @@
 | — | 都没有 | — | **拒绝执行** |
 
 实测（WSL2、内核 6.18）bwrap 冷启动 **2.0 ms**、`landlock_create_ruleset` 探测是纯
-系统调用。相比之下 docker 是 500~1000 ms —— 一次「写 → 跑 → 改 → 跑」的闭环里，
-前者几乎无感，后者每一轮都卡一下。docker 因此**不做默认档**，只在用户自己装了
-且把 `LAB_SANDBOX=docker` 配出来时才走（见 `available_tier` 的 docstring）。
+系统调用 —— 比容器那套 500~1000 ms 的冷启动低三个数量级，所以一次「写 → 跑 → 改
+→ 跑」的闭环里几乎感觉不到沙箱存在。
+
+**只有这两档，没有 docker 档。** 早期设计留过「用户自己装了 docker 且配
+`LAB_SANDBOX=docker` 才走」的设想，但它从未实现（`available_tier()` 只会返回
+`bwrap` / `landlock` / `None`）。与其留一条读起来像能用的死路，不如删掉：真需要
+「只读根 + 独立文件系统」的那天，再把它作为一个真实的第三档加进来。
 
 ## fail-closed：没有隔离就拒绝，绝不裸跑
 
@@ -523,6 +527,18 @@ def run(
             f"隔离机制临时不可用：{detail}。为避免无隔离执行，本次调用被拒绝。"
         )
 
+    # Landlock 档请求了断网，但 unshare 自己失败 —— 同上，属于「这一层用不了」。
+    # 必须判「非零退出」：脚本正常跑完（exit 0）却恰好往 stderr 打了一行以 `unshare: `
+    # 开头的文本是完全可能的，那不该被当成沙箱故障。
+    if effective_tier == "landlock" and not net and not timed_out and exit_code != 0:
+        unshare_error = _unshare_failure(stderr)
+        if unshare_error is not None:
+            raise SandboxUnavailable(
+                f"Landlock 档要断网就必须用 unshare，而它在这台机器上失败了（{unshare_error}）。"
+                "请求了断网却没断成，等同于没有隔离，所以本次没有执行。"
+                "要么放开网络（run_code 传 net=true，界面里会有提示），要么改用 bwrap 那一档。"
+            )
+
     return SandboxRun(
         tier=tier_name,
         exit_code=exit_code,
@@ -540,6 +556,26 @@ def _as_text(value: bytes | str | None) -> str:
     if isinstance(value, bytes):
         return value.decode("utf-8", errors="replace")
     return value
+
+
+def _unshare_failure(stderr: str) -> str | None:
+    """Landlock 档断网失败时，从 stderr 里认出「是 unshare 挂了」。
+
+    Landlock 这一档的断网靠 `unshare -Urn` 重新 exec 自己（见 `_sandbox_runner`）。
+    `unshare` 在两种情况下会先于真正的命令失败：这台机器没有 util-linux（那种情况
+    启动器会自己打 `landlock-run:` 标记），或者**内核禁止非特权 user namespace**
+    （容器里常见，`/proc/sys/user/max_user_namespaces` 为 0 或 seccomp 挡了
+    `unshare(CLONE_NEWUSER)`）。后一种里 `unshare` 是**以 1 退出并自己往 stderr 写
+    `unshare: …`**，不经过我们的标记协议 —— 父进程如果照直返回，模型会看到「退出码
+    1 + 一段它没写过的报错」，然后去改自己的代码，改多少轮都改不对。
+
+    所以这里把它认出来并升级成 `SandboxUnavailable`：请求了断网却没断成，属于
+    「这一层用不了」，不是「脚本失败」。
+    """
+    for line in stderr.splitlines():
+        if line.startswith("unshare: "):
+            return line
+    return None
 
 
 def _extract_marker(stderr: str) -> str:
