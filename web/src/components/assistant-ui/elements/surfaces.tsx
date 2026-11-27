@@ -39,8 +39,18 @@ export const labelSwapIn = "opacity-100 blur-none";
 export const labelSwapOut =
   "pointer-events-none select-none opacity-0 blur-[2px]";
 
+/* 折叠区。
+ *
+ * 为什么收起是 display:none 而不是 height:0 —— Radix 会把自己量到的
+ * getBoundingClientRect().height 写回内联变量 --radix-collapsible-content-height，
+ * 如果 content 的 height 又绑在这个变量上就是闭环：量到多少取决于上次量到多少。
+ * 收起时量到的是 0.57px（只剩 border-t 一条边框），再展开就被钉死在 0.57px 打不开。
+ * display:none 的元素没有可测量的高度，闭环断掉，变量在收起时按源码不写。
+ *
+ * 代价：收起是瞬时的。height:auto 不可过渡，而用动画补高度又会回到闭环里去。
+ */
 export const collapsePanel =
-  "h-(--radix-collapsible-content-height) overflow-hidden transition-[height] duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] data-[state=closed]:h-0 motion-reduce:transition-none";
+  "overflow-hidden data-[state=closed]:hidden data-[state=open]:animate-collapsible-down motion-reduce:animate-none";
 
 export const live = "text-blue-500 dark:text-blue-400";
 
