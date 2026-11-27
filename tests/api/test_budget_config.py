@@ -19,7 +19,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
-from lab.agent.compaction import DEFAULT_COMPACT_TRIGGER_TOKENS
+from lab.agent.compaction import DEFAULT_COMPACT_TRIGGER_TOKENS, DEFAULT_MAX_COMPACTIONS
 from lab.agent.loop import (
     DEFAULT_MAX_REPEATS,
     DEFAULT_MAX_STEPS,
@@ -166,6 +166,21 @@ def test_compaction_is_always_on() -> None:
     assert budget.token_budget == DEFAULT_TOKEN_BUDGET
     assert budget.max_repeats == DEFAULT_MAX_REPEATS
     assert budget.compact_trigger_tokens == DEFAULT_COMPACT_TRIGGER_TOKENS
+    assert budget.max_compactions == DEFAULT_MAX_COMPACTIONS
+
+
+def test_compaction_cap_scales_with_the_token_budget() -> None:
+    """压缩次数上限要比「预算 ÷ 触发阈值」宽 —— 否则长任务死在最后一公里。
+
+    默认配方是「不限步数 + 100 万 token 预算 + 4.8 万触发」，而每压一次
+    `last_prompt_tokens` 会归零，所以一次合法任务最多触发
+    `1_000_000 / 48_000 ≈ 21` 次。上限必须大于这个数，否则第 9 次压缩时
+    `run_agent` 会在超窗兜底那支直接 raise，症状是「跑得好好的长任务突然 400」。
+    也不能大得离谱 —— 它同时是病态循环（压完还是超）的刹车。
+    """
+    legal = DEFAULT_TOKEN_BUDGET // DEFAULT_COMPACT_TRIGGER_TOKENS
+    assert DEFAULT_MAX_COMPACTIONS > legal, "上限比合法任务的压缩次数还小"
+    assert DEFAULT_MAX_COMPACTIONS <= legal * 2, "上限宽出两倍以上，就不像刹车了"
 
 
 def test_explicit_fields_override_the_defaults() -> None:
@@ -179,10 +194,12 @@ def test_explicit_fields_override_the_defaults() -> None:
     messages = [ChatMessage(role="user", content="你好")]
 
     shrunk = _resolve_budget(
-        ChatCompletionRequest(messages=messages, max_steps=2, token_budget=5_000)
+        ChatCompletionRequest(messages=messages, max_steps=2, token_budget=5_000, max_compactions=2)
     )
     assert shrunk.max_steps == 2
     assert shrunk.token_budget == 5_000
+    # 压 2 次就停 —— 评测复现压缩逻辑时要能钉住这个上限。
+    assert shrunk.max_compactions == 2
     # 没给的项仍取默认 —— 覆盖是逐项叠加，不是整体替换。
     assert shrunk.max_repeats == DEFAULT_MAX_REPEATS
 
@@ -199,6 +216,8 @@ def test_explicit_fields_override_the_defaults() -> None:
         ("token_budget", 2_000_001),
         ("max_repeats", 0),
         ("max_repeats", 11),
+        ("max_compactions", 0),
+        ("max_compactions", 65),
     ],
 )
 def test_out_of_range_budget_is_rejected(field: str, value: int) -> None:

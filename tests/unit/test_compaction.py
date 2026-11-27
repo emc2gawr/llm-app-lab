@@ -21,7 +21,9 @@ import pytest
 
 from lab.agent.compaction import (
     DEFAULT_CHAT_CONTEXT_TOKENS,
+    DEFAULT_COMPACT_TRIGGER_TOKENS,
     DEFAULT_KEEP_RECENT_STEPS,
+    DEFAULT_MAX_COMPACTIONS,
     Compacted,
     build_summary_prompt,
     compact_history,
@@ -437,3 +439,24 @@ def test_estimate_sums_the_whole_array() -> None:
 def test_chat_context_budget_is_256k() -> None:
     """对话档的上下文政策上限是 256k —— 用户明确要求的那个数。"""
     assert DEFAULT_CHAT_CONTEXT_TOKENS == 256_000
+
+
+def test_max_compactions_covers_a_full_legal_run() -> None:
+    """压缩上限必须容得下「一整个合法任务」，同时仍是一道刹车。
+
+    默认配方是不限步数 + 100 万 token 预算 + 4.8 万触发。每压一次
+    `last_prompt_tokens` 会归零，所以要再攒够 4.8 万才可能压第二次 ——
+    一次合法任务的压缩次数上界大约是 `1_000_000 / 48_000 ≈ 21`。
+
+    这个上限原来写的是 8。它的问题不是「防烧钱」这个理由不对，而是 8 比
+    合法任务需要的次数还小：跑到第 9 次压缩时 `run_agent` 会在超窗兜底那支
+    直接 raise，症状是「跑得好好的长任务突然 400」，而中间那些摘要请求
+    已经花掉的钱一分也拿不回来。
+    """
+    # 在里面 import：`lab.agent.loop` 反过来 import `compaction`，
+    # 模块顶层互相引用在某些导入顺序下会打转。
+    from lab.agent.loop import DEFAULT_TOKEN_BUDGET
+
+    legal = DEFAULT_TOKEN_BUDGET // DEFAULT_COMPACT_TRIGGER_TOKENS
+    assert DEFAULT_MAX_COMPACTIONS > legal
+    assert DEFAULT_MAX_COMPACTIONS <= legal * 2

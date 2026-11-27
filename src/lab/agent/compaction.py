@@ -42,7 +42,11 @@ from typing import Any, Final
 
 from lab.core.client import LLMClient
 from lab.core.cost import Usage
-from lab.core.tokens import estimate_tokens
+from lab.core.tokens import (
+    CONTEXT_DIGIT_CHARS_PER_TOKEN,
+    CONTEXT_PUNCT_TOKENS_EACH,
+    estimate_tokens,
+)
 from lab.providers.base import LLMResponse
 
 #: 上一次调用的 `prompt_tokens` 超过它就压缩。
@@ -56,7 +60,24 @@ DEFAULT_COMPACT_TRIGGER_TOKENS: Final[int] = 48_000
 DEFAULT_KEEP_RECENT_STEPS: Final[int] = 3
 
 #: 一轮对话最多压缩几次。防止「压完还是超 → 再压 → 还是超」把预算烧光。
-DEFAULT_MAX_COMPACTIONS: Final[int] = 8
+#:
+#: ## 为什么是 24 而不是 8
+#:
+#: 这个上限存在的意义是**挡住病态循环**（压完仍然超 → 再压 → 仍然超），
+#: 不是「限制正常任务能压几次」。8 的问题是它会在正常任务上先撞到：
+#: 默认配方是「不限步数 + 100 万 token 预算 + 4.8 万触发」，压完一次之后
+#: `last_prompt_tokens` 归零，要再攒够 4.8 万才会压第二次 —— 也就是说
+#: 这条配方**合法地**需要 ≈ `1_000_000 / 48_000 ≈ 21` 次压缩才会用完预算。
+#: 8 会在第 9 次时把任务判死，而且死在超窗兜底那条路上（`ContextWindowExceeded`
+#: 直接抛出）：表现为「跑得好好的长任务，突然 400 了」。
+#:
+#: 24 = 上面那个商向上取整再留一格余量。keep = 3 步原文意味着每次压缩都有
+#: 一部分历史压不掉，实际需要的次数只会比 21 少，所以 24 是够的；
+#: 而哪怕真的陷进病理循环，24 次摘要调用也是「几十块钱」量级，不是无底洞。
+#:
+#: 它同时是**可配**的（`ChatCompletionRequest.max_compactions`）：评测要
+#: 「强制 2 次就停」时不必改常量。
+DEFAULT_MAX_COMPACTIONS: Final[int] = 24
 #: 对话模式（`/v1/chat/completions`）压缩时保留最近几条消息。
 #:
 #: 和任务模式不是一回事：对话模式没有「步」，每个单元就是一条消息，
@@ -157,22 +178,62 @@ def estimate_message_tokens(message: dict[str, Any]) -> int:
 
     工具调用也要算：`arguments` 里可能是整份文件内容（`write_file`）或者一段
     代码（`run_code`），漏掉它会让估算在任务型对话上偏得很离谱。
+
+    ## 为什么这里不用 `lab.core.tokens` 的默认口径
+
+    默认口径是给**切片器**定的（`chunk_size=400`），它的取舍是「英文散文按
+    4 字符 1 token、标点并进相邻词」。对散文确实八九不离十，但上下文里装得
+    更多的是工具返回的 JSON 和代码，那两种文本的标点密度高得多 —— 拿 DeepSeek
+    实测同一批样本（估算/实测）：
+
+    | 样本 | 默认口径 | 本函数用的口径 |
+    |---|---|---|
+    | 中文叙述 | 1.43x | 1.43x |
+    | 英文叙述 | 1.32x | 1.38x |
+    | 代码 | **0.70x** | 0.96x |
+    | JSON | **0.58x** | 1.03x |
+    | 数字密集 | 0.72x | 0.95x |
+
+    `>1` 是偏保守（多压一轮，安全），`<1` 是**偏乐观**（漏压，下一步直接
+    撞 `ContextWindowExceeded`）。默认口径在 JSON 上少算四成，而 JSON 正是
+    `search_content` / `run_code` / MCP 工具最常返回的形态。
+
+    所以这里显式传两个费率：标点每 2 个算 1 token、数字每 2 字算 1 token。
+    实测把最差的那一项从 0.58x 抬到 0.95x，而代价只是散文那侧从 1.32x
+    挪到 1.38x —— 依然是「宁可多压一次」的安全方向。
+
+    **不动 `lab.core.tokens` 的默认值**：切片边界与已入库的向量、评测基线
+    绑在一起，改那一边会把整批基线数字一起挪走。
     """
     total = _MESSAGE_OVERHEAD_TOKENS
-    total += estimate_tokens(_as_text(message.get("content")))
+    total += estimate_tokens(
+        _as_text(message.get("content")),
+        punct_tokens_each=CONTEXT_PUNCT_TOKENS_EACH,
+        digit_chars_per_token=CONTEXT_DIGIT_CHARS_PER_TOKEN,
+    )
     for call in message.get("tool_calls") or ():
         function = (call or {}).get("function") or {}
-        total += estimate_tokens(_as_text(function.get("name")))
-        total += estimate_tokens(_as_text(function.get("arguments")))
+        total += estimate_tokens(
+            _as_text(function.get("name")),
+            punct_tokens_each=CONTEXT_PUNCT_TOKENS_EACH,
+            digit_chars_per_token=CONTEXT_DIGIT_CHARS_PER_TOKEN,
+        )
+        total += estimate_tokens(
+            _as_text(function.get("arguments")),
+            punct_tokens_each=CONTEXT_PUNCT_TOKENS_EACH,
+            digit_chars_per_token=CONTEXT_DIGIT_CHARS_PER_TOKEN,
+        )
     return total
 
 
 def estimate_messages_tokens(messages: Iterable[dict[str, Any]]) -> int:
     """估算一整个 `messages` 数组的 token 数。
 
-    误差约 ±15%（见 `lab.core.tokens`）。所以拿它跟 `DEFAULT_CHAT_CONTEXT_TOKENS`
-    比时要记得：这是个**政策**判断，不是硬保证 —— 真的估低了，上游那条
-    `ContextWindowExceeded` 仍然兜得住。
+    这不是「差 ±15%」那么窄的一条带子 —— 实测随文本形态摆得很开（见
+    `estimate_message_tokens` 那张表：散文偏保守一两成，默认口径下的 JSON
+    偏乐观四成）。所以拿它跟 `DEFAULT_CHAT_CONTEXT_TOKENS` 比时要记得：
+    这是个**政策**判断，不是硬保证 —— 真的估低了，上游那条
+    `ContextWindowExceeded` 仍然兜得住，只是要多付一个失败的往返。
     """
     return sum(estimate_message_tokens(message) for message in messages)
 

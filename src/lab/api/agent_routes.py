@@ -62,6 +62,7 @@ from lab.agent import compaction
 from lab.agent.approval import ApprovalBroker, pid_of
 from lab.agent.loop import (
     DEFAULT_COMPACT_TRIGGER_TOKENS,
+    DEFAULT_MAX_COMPACTIONS,
     DEFAULT_MAX_REPEATS,
     DEFAULT_MAX_STEPS,
     DEFAULT_TOKEN_BUDGET,
@@ -827,6 +828,9 @@ class Budget:
     max_repeats: int
     #: 非空 = 每步前按上次实测的 `prompt_tokens` 主动压缩。
     compact_trigger_tokens: int | None
+    #: 一轮对话最多压缩几次。它是「防病态循环」的闸，不是正常任务的配额，
+    #: 所以默认值跟预算与触发阈值是绑着取的（见 `compaction.DEFAULT_MAX_COMPACTIONS`）。
+    max_compactions: int
 
 
 def _resolve_budget(payload: ChatCompletionRequest) -> Budget:
@@ -850,6 +854,7 @@ def _resolve_budget(payload: ChatCompletionRequest) -> Budget:
     max_steps: int | None = DEFAULT_MAX_STEPS
     token_budget = DEFAULT_TOKEN_BUDGET
     max_repeats = DEFAULT_MAX_REPEATS
+    max_compactions = DEFAULT_MAX_COMPACTIONS
 
     if payload.max_steps is not None:
         max_steps = payload.max_steps
@@ -857,12 +862,15 @@ def _resolve_budget(payload: ChatCompletionRequest) -> Budget:
         token_budget = payload.token_budget
     if payload.max_repeats is not None:
         max_repeats = payload.max_repeats
+    if payload.max_compactions is not None:
+        max_compactions = payload.max_compactions
 
     return Budget(
         max_steps=max_steps,
         token_budget=token_budget,
         max_repeats=max_repeats,
         compact_trigger_tokens=DEFAULT_COMPACT_TRIGGER_TOKENS,
+        max_compactions=max_compactions,
     )
 
 
@@ -949,6 +957,7 @@ async def _build_response(
         token_budget=budget.token_budget,
         max_repeats=budget.max_repeats,
         compact_trigger_tokens=budget.compact_trigger_tokens,
+        max_compactions=budget.max_compactions,
         approvals=approvals,
     )
     return StreamingResponse(

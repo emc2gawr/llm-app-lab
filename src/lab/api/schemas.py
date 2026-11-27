@@ -72,6 +72,15 @@ class ChatCompletionRequest(BaseModel):
         le=10,
         description="同一工具+同一参数连续执行次数上限；留空按默认（4 次）",
     )
+    # 为什么这一项也要能配：压缩上限和「不限步数」是一组取值（见
+    # `lab.agent.compaction.DEFAULT_MAX_COMPACTIONS`）。评测要「压 2 次就停，
+    # 看兜底那条路对不对」时，改常量就得重装一次包。
+    max_compactions: int | None = Field(
+        default=None,
+        ge=1,
+        le=64,
+        description="一轮对话最多压缩几次；留空按默认（24 次）",
+    )
 
 
 #: 用户能提交的审批结论。**故意不含 `cancelled` / `unavailable`** ——
