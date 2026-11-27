@@ -1,12 +1,8 @@
 # llm-app-lab
 
-一个本地跑得起来的 LLM 应用：模型对话、文档知识库、混合检索、带引用的问答、能动手改文件的 Agent，外加一层可观测网关和一个 React 控制台。
-
-整个东西只有一个进程（单 worker）+ 一个 Postgres，`pip install` 一个 wheel 或者 `docker compose up` 就能用。
-
 ## 快速开始
 
-### 从源码跑
+### 从源码
 
 需要 Python 3.11+、[uv](https://docs.astral.sh/uv/)、Docker（知识库和检索要用 Postgres，只聊天可以不要）。
 
