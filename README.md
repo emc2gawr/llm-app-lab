@@ -218,8 +218,46 @@ web/                     # React 控制台，构建产物挂到 /app/
 | POST | `/admin/settings/working-directory/pick` | 弹系统原生选择框 |
 | GET/POST/PATCH/DELETE | `/admin/mcp-servers[/{id}]` | MCP 服务器 |
 | POST | `/admin/mcp-servers/{id}/probe` | 真连一次，报回发现的工具名 |
+| GET | `/admin/audit` | 审计记录，按 `action` / `outcome` / `target` / `before_id` 筛 |
+| GET | `/admin/audit/stats` | 按动作计数，外加动作与结局的闭集 |
 
 错误响应统一带 `request_id`，`error.code` 区分得比较细（配置错 500、上游出错 502、上游超时 504、限流 429、并发满 503、资源不存在 404、冲突 409、请求体问题 422），`/docs` 里有完整的 openapi。
+
+## 审计
+
+工具调用、审批、配置变更、知识库增删都会往 `数据目录/audit.sqlite3` 写一条记录。
+六种动作：`tool.call`、`approval.request`、`approval.decide`、`config.change`、
+`document.change`、`sandbox.run`；三种结局：`ok`、`denied`（规则说不）、`failed`
+（试了但坏了）—— 最后两个必须分开，运维对它们的反应完全不同。
+
+```bash
+lab audit                          # 最新的在前
+lab audit --action sandbox.run     # 这台机器上真跑过什么代码
+lab audit --outcome denied --limit 100
+lab audit --target notes.md        # 动过哪些带这个名字的东西
+lab audit-stats                    # 按动作计数
+```
+
+**为什么不是数据库表。** 三条：①`lab.agent` 现在完全不碰 DB，审计点却全在 agent
+层（工具与审批都在那儿），塞进 Postgres 要么让 agent 反向依赖 `lab.db`，要么让
+`/v1/agent/chat` 多注入一个 `AsyncSession` 只为了记一行；②`lab serve --no-db` 是
+文档写明的纯聊天模式，依赖 Postgres 会让这个模式的审计**完全**丢失 —— 而那个模式
+恰恰是威胁模型最需要审计的场合（它能动的只有你的磁盘文件）；③审计写入绝不能失败
+到影响主流程，SQLite 单文件失败面比"连不上数据库群"小得多。
+
+**为什么单独一个文件，不塞 `data/settings.json`。** 那个文件是"当前值"语义的配置：
+整份读写、用户可手改。审计是追加流、只增不改、几十万行。塞进去的后果是每记一条就
+重写整份配置，而且手改配置会把审计历史覆盖掉。
+
+**审计里没有文件正文。** 每条记录的 `target` 只取**定位用**的参数
+（`path` / `pattern` / `expression` / `url` / `server_id` 这类白名单），`detail`
+成功时为空、失败时是错误信息。刻意不存 `write_file` 的 `content`、`run_code` 的
+`code`、`edit_file` 的 `new_string` —— 一个能重建你文件内容的审计库，本身就是一份
+不该存在的副本。同理 `approval.request` 记的是「第 1 步要执行 write_file，等用户
+答复」而不是当时的完整参数。
+
+**写入用的是 `instr` 不是 `LIKE`。** 搜 `_` 或 `%` 时 `LIKE` 会当通配符，用户搜带
+下划线的文件名会静默多命中；`query(target_contains=...)` 用 `instr` 才是真的子串。
 
 ## 配置
 
@@ -309,6 +347,13 @@ badcase 逐条定性、八条已知局限、每组实验的原始数字都在 `e
 | [`eval/README.md`](eval/README.md) | 评测怎么做、指标怎么算、每份报告对应哪组实验 |
 
 ## 已知限制
+
+- **审计只记到"动作 + 定位"，记不到"内容"**。查得到"谁在第 3 步改了 notes.md"，
+  查不到"改成了什么"。这是刻意的取舍（见上面审计一节），但也意味着审计不能当
+  版本控制用；真要回滚内容得靠 git 或备份。
+- **审计库没有轮转和清理**。`audit.sqlite3` 会一直长，目前没有 `lab audit --vacuum`
+  或按时间裁剪。用量大的部署需要自己加定期任务（`DELETE FROM audit_events WHERE at < ?`
+  + `VACUUM`）。
 
 - **单 worker**。多 worker 下审批链路会断，见上文。真要并发靠 asyncio。
 - **工具结果不落盘**。进模型上下文的那一份是全文（`build_tool_message` 不截断），只有 SSE 帧截到 2000 字、落库的观测截到 500 字 —— 所以超长结果会把预算吃满，而不是让模型看到半截。

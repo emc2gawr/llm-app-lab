@@ -22,6 +22,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 import time
@@ -34,6 +35,7 @@ from fastapi import Path as PathParam
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from lab import audit
 from lab.api.auth import require_token
 from lab.api.rag_deps import (
     EmbedderDep,
@@ -128,6 +130,26 @@ def register_rag_routes(app: FastAPI) -> None:
         # 这样"解析成功但向量化失败"不会在库里留下半份文档（D15）。
         stats = await indexer(session, path, embedder=embedder)
         await session.commit()
+
+        # 记在 commit 之后：提交失败会抛到上面去，走不到这里，于是审计里
+        # 不会出现"入库成功"而库里其实没有的那条假记录。
+        await asyncio.to_thread(
+            audit.record,
+            "document.change",
+            outcome="ok",
+            target=path.name,
+            detail=(
+                "内容与已有文档一致，未重复入库"
+                if stats.skipped
+                else f"入库完成：{stats.page_count} 页 / {stats.chunk_count} 切片"
+            ),
+            data={
+                "document_id": str(stats.document_id) if stats.document_id else None,
+                "skipped": stats.skipped,
+                "pages": stats.page_count,
+                "chunks": stats.chunk_count,
+            },
+        )
 
         document_id = stats.document_id
         if document_id is None:
@@ -264,6 +286,19 @@ def register_rag_routes(app: FastAPI) -> None:
         await session.flush()
         await session.commit()
 
+        # 放在 commit 之后，理由同入库那条：只记真正生效的变更。
+        await asyncio.to_thread(
+            audit.record,
+            "document.change",
+            outcome="ok",
+            target=filename,
+            detail=f"从知识库移除：删掉 {chunk_count} 个切片（磁盘原文件不动）",
+            data={
+                "document_id": str(document_id),
+                "chunks": chunk_count,
+                "removed": True,
+            },
+        )
         logger.info(
             "document_deleted document_id=%s filename=%s chunks=%d",
             document_id,

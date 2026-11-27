@@ -50,6 +50,7 @@ from lab.agent.compaction import (
 )
 from lab.api.agent_routes import register_agent_routes
 from lab.api.ask_routes import register_ask_routes
+from lab.api.audit_routes import register_audit_routes
 from lab.api.auth import require_token
 from lab.api.chat_routes import register_chat_routes
 from lab.api.deps import ClientDep, UsageLedgerDep
@@ -685,6 +686,8 @@ def create_app(
     register_chat_routes(app)
     # W7-D4：带工具调用的 Agent 端点（SSE，多下发工具轨迹帧）。
     register_agent_routes(app)
+    # D：审计日志的只读查询（数据由各业务端点写入，这里不给写接口）。
+    register_audit_routes(app)
 
     @app.get("/", response_class=HTMLResponse, include_in_schema=False)
     def index() -> str:

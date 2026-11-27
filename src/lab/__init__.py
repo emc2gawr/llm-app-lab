@@ -36,6 +36,8 @@ _COMMAND_MODULES = {
     "serve": ("lab.app.serve", "run_serve"),
     "init": ("lab.app.init", "run_init"),
     "doctor": ("lab.app.doctor", "run_doctor"),
+    "audit": ("lab.app.audit", "run_audit"),
+    "audit-stats": ("lab.app.audit", "run_audit_stats"),
 }
 
 
@@ -129,6 +131,54 @@ def _build_parser() -> argparse.ArgumentParser:
         type=int,
         default=8000,
         help="要检查可用性的端口（默认 8000）",
+    )
+
+    # ---------------------------------------------------------------- audit
+    audit_parser = sub.add_parser(
+        "audit",
+        help="查审计日志（谁在什么时候动了什么）",
+        description=(
+            "按动作/结局/目标筛选审计记录。审计库在数据目录下的 audit.sqlite3，不需要服务在跑。"
+        ),
+    )
+    audit_parser.add_argument(
+        "--action",
+        default=None,
+        choices=[
+            "tool.call",
+            "approval.request",
+            "approval.decide",
+            "config.change",
+            "document.change",
+            "sandbox.run",
+        ],
+        help="只看某个动作",
+    )
+    audit_parser.add_argument(
+        "--outcome",
+        default=None,
+        choices=["ok", "denied", "failed"],
+        help="只看某个结局",
+    )
+    audit_parser.add_argument(
+        "--target",
+        default=None,
+        metavar="TEXT",
+        help="只看目标里含这段文字的记录（文件路径、工具名等）",
+    )
+    audit_parser.add_argument(
+        "--limit",
+        type=int,
+        default=50,
+        metavar="N",
+        help="最多显示多少条（默认 50，上限 500）",
+    )
+
+    # ---------------------------------------------------------- audit-stats
+    sub.add_parser(
+        "audit-stats",
+        help="审计的按动作计数",
+        description="各动作分别有多少条记录。",
     )
 
     return parser

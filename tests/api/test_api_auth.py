@@ -62,6 +62,10 @@ _PROTECTED = [
     ("PUT", f"/v1/chat/conversations/{_ANY_UUID}"),
     ("PATCH", f"/v1/chat/conversations/{_ANY_UUID}"),
     ("DELETE", f"/v1/chat/conversations/{_ANY_UUID}"),
+    # W9-D：审计。记录里是"谁在什么时候动了哪个文件"，比用量数字敏感得多；
+    # 而且它是只读接口，漏挂令牌等于把整份操作史公开。
+    ("GET", "/admin/audit"),
+    ("GET", "/admin/audit/stats"),
 ]
 
 #: 明确**不**保护的入口。理由写在 `src/lab/api/auth.py` 的 docstring 里。

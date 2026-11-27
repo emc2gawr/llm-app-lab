@@ -25,7 +25,11 @@ gitignore 的。开发机上它存在，`LLM_API_KEY` 有值，测试全绿；CI
 
 from __future__ import annotations
 
+import atexit
 import os
+import shutil
+import tempfile
+from pathlib import Path
 
 # 只兜底必填项。其余字段（LLM_BASE_URL / LLM_MODEL / 超时 / 并发）都有默认值，
 # 在这里重复声明只会让「配置默认值改了但测试没跟上」更难发现。
@@ -37,3 +41,39 @@ os.environ.setdefault("LLM_API_KEY", "sk-test-hermetic")
 os.environ.setdefault("EMBEDDING_API_KEY", "")
 os.environ.setdefault("OCR_API_KEY", "")
 os.environ.setdefault("RERANK_API_KEY", "")
+
+
+# ---------------------------------------------------------------- 审计库隔离
+#
+# 问题：`audit.record()` 的默认落盘位置是 `app_data_dir() / "audit.sqlite3"`，
+# 而在检出里 `app_data_dir()` 就是仓库的 `data/`。于是任何跑过 `/v1/agent/chat`
+# 或 `/admin/settings/working-directory` 的测试都会往**开发机真实的审计库**里写字。
+# 实测跑完一轮全套后，生产库里多出 19 条 config.change 和 8 条 approval.decide ——
+# 而这个库本该只记录真实发生过的操作。
+#
+# 这违反上面已经立下的规矩：测试必须 hermetic，不能悄悄污染开发机的真实数据。
+#
+# 为什么在 import 期而不是 fixture：`record()` 是模块级函数、没有依赖注入，
+# `create_app()` 也可能在 import 期建表。fixture 要到第一个测试开始才执行，太晚。
+# 这与本文件顶部处理 `LLM_API_KEY` 的理由完全一致。
+#
+# 为什么用 `mkdtemp()` 而不是 `tmp_path`：import 期拿不到 `tmp_path`。
+# 单个用例需要自己那份库时仍然可以 monkeypatch（`test_audit.py` 就自己管一份）。
+
+_AUDIT_TMP = tempfile.mkdtemp(prefix="lab-audit-test-")
+atexit.register(shutil.rmtree, _AUDIT_TMP, ignore_errors=True)
+
+
+def _isolated_audit_path() -> Path:
+    """测试期所有审计写入都落进这个进程专属的临时目录。"""
+    return Path(_AUDIT_TMP) / "audit.sqlite3"
+
+
+try:
+    from lab import audit as _audit_module
+
+    _audit_module.database_path = _isolated_audit_path
+except Exception:  # pragma: no cover - 只有 lab 装不上时才会走到
+    # 装不上 `lab` 的环境本来就跑不了任何用例；不要因为这个 import 让收集阶段
+    # 崩掉 —— 那会把"依赖没装"报成"conftest 出错"，排查方向完全错。
+    pass

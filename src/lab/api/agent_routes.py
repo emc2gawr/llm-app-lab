@@ -47,17 +47,18 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import functools
+import json
 import os
 import time
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Final, Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from sqlalchemy import select
 
-from lab import workspace
+from lab import audit, workspace
 from lab.agent import compaction
 from lab.agent.approval import ApprovalBroker, pid_of
 from lab.agent.loop import (
@@ -114,6 +115,57 @@ SNIPPET_CHARS = 400
 def _request_id(request: Request) -> str:
     """取中间件生成的 request_id；单测直接构造 Request 时兜底新生成一个。"""
     return getattr(request.state, "request_id", None) or new_request_id()
+
+
+# --------------------------------------------------------------- 审计（D 段）
+
+#: 审计里拿哪个参数当"目标"。**只认这些白名单名字，不做通用 JSON 遍历**：
+#: `write_file` 的 `content`、`run_code` 的 `code`、`edit_file` 的 `new_string`
+#: 都是正文。审计的目的是"谁动了哪个文件"，不是"文件里写了什么" ——
+#: 把正文抄进审计库等于在你没要求的地方多留一份数据副本。
+_AUDIT_TARGET_ARGS: Final[tuple[str, ...]] = (
+    "path",
+    "pattern",
+    "expression",
+    "glob",
+    "url",
+    "server_id",
+    "provider_id",
+    "document_id",
+    "conversation_id",
+)
+
+
+def _audit_target(name: str, arguments: str) -> str:
+    """从工具入参里挑一个**标识性**的目标，挑不到就用工具名。
+
+    解析失败直接回工具名：模型给过畸形 JSON 是正常输入（`registry` 会用
+    `json_repair` 兜底），审计不该因为看不懂参数就少记一条。
+    """
+    try:
+        parsed = json.loads(arguments) if arguments.strip() else {}
+    except (json.JSONDecodeError, TypeError):
+        return name
+    if not isinstance(parsed, dict):
+        return name
+    for key in _AUDIT_TARGET_ARGS:
+        value = parsed.get(key)
+        if isinstance(value, str) and value.strip():
+            return f"{name}: {value.strip()}"
+    return name
+
+
+def _audit_outcome(
+    ok: bool, blocked: bool, approval: str | None
+) -> Literal["ok", "denied", "failed"]:
+    """把三个布尔位收敛成三态。
+
+    `denied`（规则说不）与 `failed`（试了但坏了）必须分开：运维看到这两个词
+    的反应完全不同 —— 前者去查策略/审批，后者去查 bug。
+    """
+    if blocked or (approval is not None and approval != "allowed-once"):
+        return "denied"
+    return "ok" if ok else "failed"
 
 
 # --------------------------------------------------------------- RAG 工具实现
@@ -531,6 +583,12 @@ async def _agent_sse(
     #: 本请求发出过的审批 id。收尾时要逐个撤回 —— **不能用 `cancel_all()`**，
     #: 那会把另一个并发请求正在等的审批一起拒掉，用户点「允许」也白点。
     emitted_approvals: list[str] = []
+    #: `call_id -> 原始 arguments`。`ToolExecuted` 事件里**没有参数**
+    #: （见 `lab.agent.loop.ToolExecuted` 的字段），而审计要知道"动了哪个文件"。
+    #: 所以从更早的 `ToolCallRequested` 里存，执行完再拼回去。
+    #: 只在本请求的生命周期里有效，用 dict 不设上限：一次 agent 循环的工具调用
+    #: 数量本来就受 `token_budget` 约束，不会无限长。
+    call_arguments: dict[str, str] = {}
 
     try:
         async for item in _with_heartbeat(events, interval=interval):
@@ -549,6 +607,23 @@ async def _agent_sse(
 
             if isinstance(item, ApprovalRequested):
                 emitted_approvals.append(item.request_id)
+                # 这里记的是"问出口了"，还没答复。答复那一下另记一条
+                # （见 `agent_approval` 端点），两条靠 approval_id 关联：
+                # 只记一条的话，"弹了卡但没人点"和"弹了卡你点了拒绝"
+                # 在审计里长得一样，而这两件事的责任人不同。
+                await asyncio.to_thread(
+                    audit.record,
+                    "approval.request",
+                    outcome="denied",
+                    # 这里**不能**用 `item.preview`：它就是 arguments 截断，
+                    # 会把 write_file 的 content / edit_file 的 new_string 带进来。
+                    # 审计要能定位"动了什么"，不要能重建"动的具体内容" ——
+                    # 能重建内容的审计库本身就是一个不该存在的副本。
+                    target=_audit_target(item.name, item.preview),
+                    detail=f"第 {item.step} 步要执行 {item.name}，等用户答复",
+                    request_id=request_id,
+                    data={"tool": item.name, "approval_id": item.request_id, "step": item.step},
+                )
                 yield sse_data(
                     _approval_frame(
                         request_id=request_id,
@@ -572,6 +647,7 @@ async def _agent_sse(
                     )
                 )
             elif isinstance(item, ToolCallRequested):
+                call_arguments[item.call_id] = item.arguments
                 yield sse_data(
                     _tool_call_frame(
                         request_id=request_id,
@@ -584,6 +660,46 @@ async def _agent_sse(
                     )
                 )
             elif isinstance(item, ToolExecuted):
+                # 审计与 SSE 帧用**同一个** item：两个来源写迟早会分叉成
+                # 「界面显示成功、审计记成失败」，那种不一致比没有审计更糟。
+                args = call_arguments.get(item.call_id, "")
+                await asyncio.to_thread(
+                    audit.record,
+                    "tool.call",
+                    outcome=_audit_outcome(item.ok, item.blocked, item.approval),
+                    target=_audit_target(item.name, args),
+                    # 成功时不记 content：工具返回的 content 是正文（read_file 是整个
+                    # 文件、search_content 是命中行），抄进审计库等于把用户文件备份一份。
+                    # 失败时的 error 要留 —— 它是"为什么失败"的唯一线索，且不含正文。
+                    detail=(item.error or "")[:600],
+                    request_id=request_id,
+                    data={
+                        "tool": item.name,
+                        "step": item.step,
+                        "blocked": item.blocked,
+                        "approval": item.approval,
+                        "duration_ms": round(item.duration_ms, 2),
+                    },
+                )
+                # 沙箱执行单独一条：`tool.call` 说的是"模型调了个工具"，
+                # 这一条说的是"这台机器上真的跑了一段代码"。查
+                # "这台机器上到底执行过什么"时，后者是一条干净得多的查询
+                # —— 不用在工具调用里按名字筛，也不会被"工具调了但失败"污染。
+                if item.name == "run_code":
+                    await asyncio.to_thread(
+                        audit.record,
+                        "sandbox.run",
+                        outcome="denied" if item.blocked else ("ok" if item.ok else "failed"),
+                        target=_audit_target(item.name, args),
+                        detail=(item.error or "")[:600],
+                        request_id=request_id,
+                        data={
+                            "step": item.step,
+                            "blocked": item.blocked,
+                            "approval": item.approval,
+                            "duration_ms": round(item.duration_ms, 2),
+                        },
+                    )
                 yield sse_data(
                     _tool_result_frame(
                         request_id=request_id,
@@ -754,6 +870,26 @@ def register_agent_routes(app: FastAPI) -> None:
                 detail="审批登记处没有初始化（应用没有走正常的启动流程）。",
             )
         applied = broker.resolve(approval_id, payload.decision)
+        # 无论 applied 真假都记：审计要回答的是"用户按了什么"，而不是
+        # "那一次按有没有恰好落在还在等的那张单上"。重复点击会得到两条同样的
+        # 记录 —— 那正是事实（他确实点了两次）。
+        await asyncio.to_thread(
+            audit.record,
+            "approval.decide",
+            outcome="ok" if payload.decision == "allowed-once" else "denied",
+            target=approval_id,
+            detail=(
+                f"用户答复 {payload.decision}"
+                if applied
+                else f"用户答复 {payload.decision}，但这张单已经不在等待中"
+            ),
+            request_id=_request_id(request),
+            data={
+                "approval_id": approval_id,
+                "decision": payload.decision,
+                "applied": applied,
+            },
+        )
         if not applied:
             owner_pid = pid_of(approval_id)
             #: `None` = id 不是本模块的格式（双击/重放/手打），照旧静默 200。

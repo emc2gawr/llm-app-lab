@@ -30,7 +30,7 @@ from typing import Annotated
 from fastapi import Depends, FastAPI, status
 from pydantic import BaseModel, Field
 
-from lab import native_dialog, workspace
+from lab import audit, native_dialog, workspace
 from lab.api.auth import require_token
 
 
@@ -101,7 +101,15 @@ def register_settings_routes(app: FastAPI) -> None:
         否则两处的规则迟早会分叉（一个允许、一个拒绝），而症状是"界面上说保存
         成功了，工具却说路径非法"。
         """
-        return _to_response(workspace.set_working_directory(body.path))
+        value = workspace.set_working_directory(body.path)
+        audit.record(
+            "config.change",
+            outcome="ok",
+            target="working-directory",
+            detail=f"工作目录设为 {value.path}",
+            data={"path": str(value.path)},
+        )
+        return _to_response(value)
 
     @app.post(
         "/admin/settings/workspaces",
@@ -117,7 +125,15 @@ def register_settings_routes(app: FastAPI) -> None:
         为什么不让用户选位置：这个入口存在的意义就是"不用打路径"。要选位置的话
         用户点「打开本地文件夹」就好了 —— 那条路走原生对话框，选哪都行。
         """
-        return _to_response(workspace.create_workspace(body.name))
+        value = workspace.create_workspace(body.name)
+        audit.record(
+            "config.change",
+            outcome="ok",
+            target="workspace",
+            detail=f"新建工作区 {value.path}",
+            data={"path": str(value.path)},
+        )
+        return _to_response(value)
 
     @app.post(
         "/admin/settings/working-directory/pick",
@@ -140,8 +156,23 @@ def register_settings_routes(app: FastAPI) -> None:
         """
         chosen = native_dialog.pick_directory()
         if chosen is None:
+            # 用户取消不是"什么都没发生"：审计要能区分"没试过"与"试了但放弃了"。
+            audit.record(
+                "config.change",
+                outcome="denied",
+                target="working-directory",
+                detail="用户在原生对话框里取消了选择",
+            )
             return None
-        return _to_response(workspace.set_working_directory(chosen))
+        value = workspace.set_working_directory(chosen)
+        audit.record(
+            "config.change",
+            outcome="ok",
+            target="working-directory",
+            detail=f"通过原生对话框设置工作目录 {value.path}",
+            data={"path": str(value.path), "source": "native-dialog"},
+        )
+        return _to_response(value)
 
     @app.delete(
         "/admin/settings/working-directory",
@@ -153,7 +184,14 @@ def register_settings_routes(app: FastAPI) -> None:
     )
     def clear_working_directory() -> dict[str, object]:
         """清空工作目录。用 DELETE 而不是 `PUT {"path": null}`，避免误清。"""
-        return _to_response(workspace.clear_working_directory())
+        value = workspace.clear_working_directory()
+        audit.record(
+            "config.change",
+            outcome="ok",
+            target="working-directory",
+            detail="清空工作目录（文件工具不再注册）",
+        )
+        return _to_response(value)
 
 
 __all__ = [
