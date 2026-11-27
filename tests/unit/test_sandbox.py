@@ -396,19 +396,59 @@ def test_unshare_text_on_a_successful_run_is_not_a_failure(
 
     判据里必须有「非零退出」这一条：否则一个打印日志（内容里带 `unshare: `）的脚本
     会随机变成 `SandboxUnavailable`，模型会看到「沙箱不可用」这种完全不相干的报错。
+
+    **这里是假 unshare，不是真 unshare。** 这条要的形状是「stderr 有一行以
+    `unshare: ` 开头 + 退出码 0」，不需要真的建出 netns。而真 `unshare -Urn` 依赖
+    **非特权 user namespace**，和「内核支持 Landlock」是两件事 —— GitHub Actions 的
+    runner 有 Landlock 却禁非特权 userns（`unshare: write failed /proc/self/uid_map:
+    Operation not permitted`），真跑会把产品代码**正确**的 fail-closed 行为错报成 bug
+    （本机 WSL2 允许 userns，所以本地一直是绿的，CI 从 11-18 起连挂 9 次）。
+
+    假脚本把 `--` 之后的命令行原样 exec 出去，等于告诉内层启动器「netns 已经建好了」：
+    它照常进 `--inside-netns` 分支、照常 landlock、照常跑用户脚本。和旁边那条
+    `test_landlock_net_request_fails_closed_when_unshare_breaks`（假 unshare 以 1
+    退出，验抛异常那半边）正好凑成一对。
     """
     if not sys.platform.startswith("linux") or _sandbox_runner.abi_version() < 1:
         pytest.skip("这台机器上没有 Landlock（内核 5.13+ 才有）")
 
+    fake_bin = tmp_path / "fakebin"
+    fake_bin.mkdir()
+    fake_unshare = fake_bin / "unshare"
+    # 吃掉真正的 unshare 收到的 "-Urn --"，剩下的原样 exec（= 假装 netns 建好了）。
+    # 用循环找 `--` 而不是数位置：将来启动器在 `--` 前面多塞一个 flag 也不会失灵。
+    fake_unshare.write_text(
+        "#!/bin/sh\n"
+        "echo 'unshare: just a log line' >&2\n"
+        # 有界循环：万一 `--` 不在参数里，也让子进程报错退出而不是永远 shift 下去。
+        'while [ $# -gt 0 ] && [ "$1" != "--" ]; do shift; done\n'
+        "if [ $# -gt 0 ]; then shift; fi\n"
+        'exec "$@"\n',
+        encoding="utf-8",
+    )
+    fake_unshare.chmod(0o755)
+
+    original_env = sandbox._clean_env
+
+    def fake_env(workspace: Path) -> dict[str, str]:
+        env = original_env(workspace)
+        return env | {"PATH": f"{fake_bin}:{env['PATH']}"}
+
+    # `_clean_env` 不继承 `os.environ`（沙箱里不能有宿主代理与密钥），所以要改的
+    # 是它造出来的那份 PATH。
+    monkeypatch.setattr(sandbox, "_clean_env", fake_env)
+
     run = sandbox.run(
         workspace=tmp_path,
         language="python",
-        code='import sys\nprint("unshare: just a log line", file=sys.stderr)\nprint(7 * 6)\n',
+        code='print("from the script")\nprint(7 * 6)\n',
         tier="landlock",
     )
     assert run.ok is True
     assert run.exit_code == 0
     assert "42" in run.stdout
+    # 前提校验：那一行真的出现过。否则这条测试会因为「根本没打出来」而在错误的理由上通过。
+    assert "unshare: just a log line" in run.stderr
 
 
 def test_clean_env_drops_host_variables(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
