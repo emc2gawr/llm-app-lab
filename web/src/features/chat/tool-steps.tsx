@@ -528,8 +528,9 @@ export function ToolSteps({
   return (
     // 卡面照 demo 的工具步骤卡：`max-w-[34rem]` + `rounded-2xl border
     // border-border/60 bg-background dark:bg-popover`。
-    // `max-w-[34rem]`（544px）比正文列（36rem = 576px）窄一档：它是**过程**，
-    // 不该和"答案正文"一样宽 —— 同宽会让人把它读成正文的一部分。
+    // `max-w-[34rem]`（544px）比正文列的**默认宽度**（576px）窄一档：它是
+    // **过程**，不该和"答案正文"一样宽 —— 同宽会让人把它读成正文的一部分。
+    // 正文列可以被拖到 1440px，这张卡不跟着拉宽：过程信息越宽越难扫。
     <Collapsible className="group/steps flex w-full max-w-[34rem] flex-col overflow-hidden rounded-2xl border border-border/60 bg-background dark:bg-popover">
       <CollapsibleTrigger className="hover:bg-foreground/[0.03] flex items-center gap-2 px-3.5 py-2.5 text-start transition-colors motion-reduce:transition-none">
         <ChevronRightIcon className="text-muted-foreground size-3.5 shrink-0 transition-transform duration-200 group-data-[state=open]/steps:rotate-90 motion-reduce:transition-none" />

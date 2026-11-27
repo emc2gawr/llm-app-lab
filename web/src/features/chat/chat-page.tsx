@@ -2,7 +2,8 @@
  * ① 对话页 —— 开放布局的聊天界面。
  *
  * 布局按「对话产品」的样子来（参考 LobeChat），不是运维控制台：
- * - 整页没有边框大盒子，对话区就是页面本身，内容居中一列（max-w-36rem）；
+ * - 整页没有边框大盒子，对话区就是页面本身，内容居中一列（默认 576px，
+ *   两侧可拖，见 `use-chat-column-width.ts`）；
  * - 只有用户消息是淡底气泡，助手回答是正文（可选中、可换行、无边框）；
  * - 输入框常驻底部、浮起一层，不随消息滚走；
  * - 元信息压成一行小灰字，不占版面；
@@ -35,7 +36,7 @@
  * ## 外观（2026-11 布局落版）
  *
  * 视觉真源是 demo 的 `chat-empty` / `chat-thread` 两屏，这一版把「药丸输入框 +
- * 通栏底部」换成了**圆角矩形输入框 + 窄列居中 + 有内容时悬浮贴底**：
+ * 通栏底部」换成了**圆角矩形输入框 + 居中一列 + 有内容时悬浮贴底**：
  *
  * 1. 输入框从药丸（`rounded-[26px]`）改成圆角矩形（`rounded-2xl`），并且
  *    **两行结构**：占位行独占一行（`px-4 pt-3.5`），工具行在下面
@@ -44,8 +45,9 @@
  * 2. 发送键不再是墨色实心：`bg-foreground/[0.10]` + hover `/[0.16]`。
  *    这一页唯一的强调色留给"正在流式"的蓝色，一颗黑色发送键会跟它抢。
  *    箭头与方块两个图标都常驻，靠 `iconSwap` 交叉淡入，不条件渲染（切换时会闪）。
- * 3. 内容窄列居中：`mx-auto w-full max-w-[36rem] px-6`。对话是"读句子"的场景，
- *    行宽超过 ~60 字眼睛就要来回找行首。
+ * 3. 内容居中一列，宽度**可拖**：默认 576px（约 60 个汉字，超过这个数眼睛
+ *    就要来回找行首），两侧各有一条 16px 的透明拖拽带，可在 480–1440px 之间
+ *    拖，选择记在 localStorage 里。见 `use-chat-column-width.ts`。
  * 4. **输入框有两种位置**，不是一种：空态时它贴着问候语（`mt-7`，和问候语一起
  *    垂直居中），**有内容时才**改成 `absolute` 贴底 + 一层渐变遮罩。空态就把
  *    输入框钉在底边，会让页面中上部空出半屏，看起来像加载失败。
@@ -100,6 +102,15 @@ import { MarkdownText } from "@/features/chat/markdown-text"
 import { ModelPicker } from "@/features/chat/model-picker"
 import { ToolSteps } from "@/features/chat/tool-steps"
 import { WorkspacePicker } from "@/features/chat/workspace-picker"
+import type {
+  ChatColumn,
+  ChatColumnSide,
+} from "@/features/chat/use-chat-column-width"
+import {
+  CHAT_COLUMN_MAX,
+  CHAT_COLUMN_MIN,
+  useChatColumnWidth,
+} from "@/features/chat/use-chat-column-width"
 import type { ChatTurn, TurnMeta } from "@/features/chat/use-chat"
 import { useAppState } from "@/lib/app-state"
 import { formatInt, formatMs, formatUsd } from "@/lib/format"
@@ -123,7 +134,6 @@ export function ChatPage() {
     retryStream,
     stop,
     rewindTo,
-    activeTitle,
     agentEnabled,
     setAgentEnabled,
     pendingApprovals,
@@ -136,6 +146,24 @@ export function ChatPage() {
   function setMode(next: "chat" | "task") {
     setAgentEnabled(next === "task")
   }
+
+  // 列宽：默认 576px，两侧可拖。rootRef 挂到最外层那块上，用它的宽度
+  // 决定「这一刻最多能显示多宽」——窗口窄就跟着窄，但存下来的意图不变。
+  const {
+    measure: measureColumn,
+    width: columnWidth,
+    canResize: canResizeColumn,
+    draggingSide: draggingColumnSide,
+    onPointerDown: onColumnPointerDown,
+    onPointerMove: onColumnPointerMove,
+    onPointerUp: onColumnPointerUp,
+    onPointerCancel: onColumnPointerCancel,
+    grow: growColumn,
+    reset: resetColumn,
+  } = useChatColumnWidth()
+  // 两侧拖拽带的位置：贴着列的左右边界往外让。容器比列窄时（首帧还没
+  // 量到）退化成贴边，不会跑到负坐标去。
+  const columnInset = `max(0px, calc((100% - ${columnWidth}px) / 2 - 12px))`
 
   const listRef = useRef<HTMLDivElement | null>(null)
   /** 用户是否贴着底部。往上翻看旧消息时，新字进来不该把他拽回底部。 */
@@ -347,33 +375,27 @@ export function ChatPage() {
 
   return (
     // relative：有内容时输入框和渐变遮罩都是 absolute，锚在这一层上。
-    <div className="relative flex min-h-0 flex-1 flex-col">
-      {/* 页面标题：顶栏已经写着「对话」，所以这里放的是**当前话题名**，
-          否则用户看不出自己在哪一通里。没有话题时不占位置。
-          字号跟块级标题同档（13px medium）：它是这一页的话题名，不是
-          页面 h1 —— 页面级的身份已经由顶栏给过了。 */}
-      {activeTitle ? (
-        <div className="flex shrink-0 items-center gap-2 px-1 pb-2.5">
-          <h1
-            className="min-w-0 flex-1 truncate text-[13px] font-medium tracking-tight"
-            title={activeTitle}
-          >
-            {activeTitle}
-          </h1>
-        </div>
-      ) : (
-        <h1 className="sr-only">对话</h1>
-      )}
+    <div
+      ref={measureColumn}
+      className="relative flex min-h-0 flex-1 flex-col"
+    >
+      {/* 顶栏已经写着「对话」，话题名在侧栏那一条上高亮着，这里不再重复
+          一遍 —— 一条永远跟侧栏重复的标题只是把内容往下推 30px。
+          页面级的可访问名还得有，所以留一个 sr-only 的 h1。 */}
+      <h1 className="sr-only">对话</h1>
 
       {hasTurns ? (
         <>
-          {/* 对话区：唯一会滚动的地方。窄列居中 + 底部留出悬浮输入框的高度。 */}
+          {/* 对话区：唯一会滚动的地方。居中一列 + 底部留出悬浮输入框的高度。 */}
           <div
             ref={listRef}
             className="min-h-0 flex-1 overflow-y-auto"
             onScroll={handleScroll}
           >
-            <div className="mx-auto flex w-full max-w-[36rem] flex-col gap-6 px-6 pt-6 pb-40">
+            <div
+              className="mx-auto flex max-w-full flex-col gap-6 px-6 pt-6 pb-40"
+              style={{ width: columnWidth }}
+            >
               {turns.map((turn, index) => (
                 <TurnRow
                   key={turn.id}
@@ -410,7 +432,12 @@ export function ChatPage() {
 
           {/* 贴底悬浮层：只有"有内容"时才这样。空态输入框跟着问候语走。 */}
           <div className="composer-dock absolute inset-x-0 bottom-0">
-            <div className="mx-auto w-full max-w-[36rem] px-6 pb-4">{composer}</div>
+            <div
+              className="mx-auto max-w-full px-6 pb-4"
+              style={{ width: columnWidth }}
+            >
+              {composer}
+            </div>
           </div>
         </>
       ) : (
@@ -420,7 +447,7 @@ export function ChatPage() {
         // 内容超高时是正常从顶部滚，不像 Flex 的 `justify-content:center`
         // 会把上端裁掉。
         <div className="grid min-h-0 flex-1 place-items-center overflow-y-auto px-6 pb-16">
-          <div className="w-full max-w-[36rem]">
+          <div className="max-w-full" style={{ width: columnWidth }}>
             <h2 className="text-center text-[28px] leading-tight font-medium tracking-tight">
               你好，我是 LLM App Lab
             </h2>
@@ -435,6 +462,104 @@ export function ChatPage() {
           </div>
         </div>
       )}
+
+      {canResizeColumn ? (
+        <>
+          <ColumnHandle
+            side="left"
+            inset={columnInset}
+            width={columnWidth}
+            dragging={draggingColumnSide === "left"}
+            onPointerDown={onColumnPointerDown}
+            onPointerMove={onColumnPointerMove}
+            onPointerUp={onColumnPointerUp}
+            onPointerCancel={onColumnPointerCancel}
+            onGrow={growColumn}
+            onReset={resetColumn}
+          />
+          <ColumnHandle
+            side="right"
+            inset={columnInset}
+            width={columnWidth}
+            dragging={draggingColumnSide === "right"}
+            onPointerDown={onColumnPointerDown}
+            onPointerMove={onColumnPointerMove}
+            onPointerUp={onColumnPointerUp}
+            onPointerCancel={onColumnPointerCancel}
+            onGrow={growColumn}
+            onReset={resetColumn}
+          />
+        </>
+      ) : null}
+    </div>
+  )
+}
+
+/**
+ * 列的一侧拖拽带。
+ *
+ * 不用按住的边框，而是一条**悬停才出现**的细条：常态下它必须看起来像没有
+ * 边界，否则每一页左右各多一根竖线，把「一层纸」的观感切碎。命中区比那条
+ * 细条宽得多（16px），否则抓不住。
+ *
+ * 键盘也能调：拿到焦点后左右方向键一档 32px；双击回到默认宽度。
+ */
+function ColumnHandle({
+  side,
+  inset,
+  width,
+  dragging,
+  onPointerDown,
+  onPointerMove,
+  onPointerUp,
+  onPointerCancel,
+  onGrow,
+  onReset,
+}: {
+  side: ChatColumnSide
+  inset: string
+  width: number
+  dragging: boolean
+  onPointerDown: ChatColumn["onPointerDown"]
+  onPointerMove: ChatColumn["onPointerMove"]
+  onPointerUp: ChatColumn["onPointerUp"]
+  onPointerCancel: ChatColumn["onPointerCancel"]
+  onGrow: ChatColumn["grow"]
+  onReset: ChatColumn["reset"]
+}) {
+  return (
+    <div
+      role="separator"
+      aria-orientation="vertical"
+      aria-label="调整对话栏宽度"
+      aria-valuemin={CHAT_COLUMN_MIN}
+      aria-valuemax={CHAT_COLUMN_MAX}
+      aria-valuenow={width}
+      tabIndex={0}
+      style={side === "left" ? { left: inset } : { right: inset }}
+      className="group absolute top-0 bottom-0 z-10 flex w-4 cursor-col-resize touch-none items-stretch justify-center outline-hidden focus-visible:ring-1 focus-visible:ring-foreground/20"
+      onPointerDown={(event) => onPointerDown(side, event)}
+      onPointerMove={onPointerMove}
+      onPointerUp={onPointerUp}
+      onPointerCancel={onPointerCancel}
+      onDoubleClick={onReset}
+      onKeyDown={(event) => {
+        if (event.key === "ArrowRight") {
+          event.preventDefault()
+          onGrow(1)
+        } else if (event.key === "ArrowLeft") {
+          event.preventDefault()
+          onGrow(-1)
+        }
+      }}
+    >
+      <span
+        aria-hidden
+        className={cn(
+          "my-6 w-[3px] rounded-full bg-foreground/25 transition-opacity duration-200 group-hover:opacity-100 motion-reduce:transition-none",
+          dragging ? "opacity-100" : "opacity-0"
+        )}
+      />
     </div>
   )
 }

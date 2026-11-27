@@ -52,7 +52,8 @@ SidebarProvider
 
 | 页面 | 内容宽度 |
 | --- | --- |
-| 对话 / 问答 | `max-w-[36rem]` |
+| 对话 | 默认 576px，两侧可拖 480–1440px（`use-chat-column-width.ts`） |
+| 问答 | `max-w-[36rem]` |
 | 知识库 / 检索 | `max-w-[52rem]` |
 | 运行状态 | `max-w-[76rem]` |
 
