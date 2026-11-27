@@ -63,7 +63,7 @@ from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass, field
 from typing import Any, Final, Literal
 
-from lab.agent import compaction
+from lab.agent import compaction, deadline
 from lab.agent.approval import (
     DEFAULT_APPROVAL_TIMEOUT_S,
     ApprovalBroker,
@@ -548,32 +548,62 @@ def _approval_rejected_result(name: str, outcome: str, timeout_s: float) -> Tool
     return ToolResult(ok=False, error=error, data={"tool": name, "approval": outcome})
 
 
+def _grace_for(budget: float) -> float:
+    """协作式期限要比硬超时**早一点**到，给收尾留出余量。
+
+    看完这个函数的调用点再回来看这一句：工具里有 `to_thread`，硬超时
+    （`wait_for`）只能让我们不再等它，停不掉那个线程。所以这里在硬超时之前先
+    把「截止时刻」塞进上下文，工具自己查到点就收尾，返回一份**不完整但说明
+    了为什么不完整**的结果。差这一段余量，两种结局是：
+
+    - 有期限：模型收到「搜了 12 个文件，到时间上限就停了，后面的没搜」；
+    - 没有期限：模型收到「工具超时」，什么都拿不到，只能换个参数重来一遍。
+
+    前者能继续干活，后者只能重试。余量取 `min(1 秒, budget 的 20%)`：1 秒够一次
+    `splitlines()` 的收尾，而给小 budget（测试里会传 0.05）时按比例缩，不会把
+    期限压到 0 以下。
+    """
+    return min(1.0, max(budget, 0.0) * 0.2)
+
+
 async def _invoke_with_timeout(
     registry: ToolRegistry,
     name: str,
     arguments: str,
     timeout_s: float,
 ) -> ToolResult:
-    """执行工具，超过 `timeout_s` 就放弃并返回可读错误。
+    """执行工具，超过 `timeout_s` 就收尾并返回可读错误。
 
     `timeout_s` 是**调用方给的默认值**；工具自己在 `ToolSpec.timeout_s` 上声明了
     上限的话，用它自己的。取法走 `registry.timeout_for()`，它对未知工具名不抛异常
     （原因见那个函数的 docstring）：模型瞎编工具名是**正常输入**，那条路径要
     走到 `invoke()` 里「没有名为 X 的工具。可用工具：…」的分支，不能在这里就炸。
 
-    这里的 `wait_for` 是能真正取消上游的 —— `registry.invoke` 是纯
-    `async def`，handler 内部没有 `to_thread`。这和 `agent_routes` 里
-    「心跳不能对 `to_thread` 用 `wait_for`」是两回事，别照抄那处的结论。
+    ## 这里的超时分两层，别再写混
 
-    `wait_for` 会等取消落地再返回，所以如果某个 handler 捕获了
-    `BaseException`（`except Exception` 抓不住 `CancelledError`，但
-    `BaseException` 能），超时会静默失效。工具实现里不要那么写。
+    原来这段 docstring 写的是「`wait_for` 是能真正取消上游的，handler 内部没有
+    `to_thread`」——**对 7 个文件工具和 `run_code` 全部不成立**，它们是
+    `await asyncio.to_thread(...)`。`wait_for` 对它们只做得到一件事：我们不再等
+    那个 await。线程还在跑，而且跑在**共享**默认线程池（`min(32, cpu+4)`）里 ——
+    几次超时的目录遍历就能把它占满，之后整个进程的 `to_thread` 都要排队。
+
+    现在的结构是：
+
+    1. `deadline.arm` 在进入工具前设一个比硬超时早一点的截止时刻（走
+       `ContextVar`，`asyncio.to_thread` 会复制上下文，工作线程里读得到）；
+    2. 遍历型工具在自己的循环里查 `deadline.passed`，到点就带着「结果不完整」
+       的说明正常返回；
+    3. `wait_for` 仍然留着 —— 它兜的是**不查期限**的工具（不会自己停的那种）。
+       对这类工具它的语义没有变：放弃等待，拿一个可读的错误。
+
+    换句话说：`wait_for` 不再是唯一手段，但也不能删 —— 删了就没有最后一道闸。
     """
     budget = registry.timeout_for(name, timeout_s)
-    try:
-        return await asyncio.wait_for(registry.invoke(name, arguments), timeout=budget)
-    except TimeoutError:
-        return _tool_timeout_result(name, budget)
+    with deadline.arm(max(budget - _grace_for(budget), 0.0)):
+        try:
+            return await asyncio.wait_for(registry.invoke(name, arguments), timeout=budget)
+        except TimeoutError:
+            return _tool_timeout_result(name, budget)
 
 
 # ------------------------------------------------------------------ 上下文压缩

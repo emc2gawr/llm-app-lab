@@ -153,10 +153,21 @@ def _resolved_annotations(handler: ToolHandler) -> dict[str, Any]:
 def _schema_for_annotation(annotation: Any) -> dict[str, Any]:
     """把 Python 类型注解翻成一个 JSON Schema 片段。
 
-    只覆盖这几个工具真正用到的形状（基础类型 / `X | None` / `Literal` /
-    `list[X]`）。故意不引入 pydantic 的 `model_json_schema()`：那要求每个工具
-    都定义 BaseModel，为了几个工具引入同样多的模型类不划算，也没换来额外保障 ——
-    真正的参数校验在 `invoke()` 里用 `inspect.bind` + 显式类型检查做。
+    覆盖这几个工具真正用到的形状：基础类型 / `X | None` / `Literal` /
+    `list[X]` / `dict[str, X]`。故意不引入 pydantic 的 `model_json_schema()`：
+    那要求每个工具都定义 BaseModel，为了几个工具引入同样多的模型类不划算，也没
+    换来额外保障 —— 真正的参数校验在 `invoke()` 里用 `inspect.bind` + 显式类型
+    检查做。
+
+    **`dict` 以前会静默退化成 `{"type": "string"}`**，那是个真缺口：模型看到
+    `"string"` 就把一个 JSON 对象当成字符串塞进来（或者反过来把字符串当对象），
+    然后在 `_bind_arguments` 那里撞一个和 schema 无关的错。现在按
+    `dict[str, X]` 推断 `additionalProperties`；`dict` 裸注解给
+    `{"type": "object"}`（不编造它约束不了的形状）。
+
+    嵌套结构仍然只能靠 `registry.tool(parameters=...)` 手写 —— 像 `todos` 那种
+    由对象数组构成的参数，从注解推断只能猜，手写一份 JSON Schema 更准确，也
+    更省事（DSH 的 `defineTool` 就是全手写的）。
     """
     if annotation in _JSON_TYPES:
         return {"type": _JSON_TYPES[annotation]}
@@ -192,6 +203,17 @@ def _schema_for_annotation(annotation: Any) -> dict[str, Any]:
             "type": "array",
             "items": _schema_for_annotation(args[0]) if args else {"type": "string"},
         }
+
+    # dict[str, X] → {"type": "object", "additionalProperties": {...}}
+    if origin is dict:
+        args = get_args(annotation)
+        if len(args) == 2:
+            return {"type": "object", "additionalProperties": _schema_for_annotation(args[1])}
+        return {"type": "object"}
+
+    # 裸 dict / Dict（未标注键值类型）：仍然只说"是个对象"，不编造内部形状。
+    if annotation is dict:
+        return {"type": "object"}
 
     return {"type": "string"}
 
@@ -253,15 +275,29 @@ class ToolRegistry:
         kind: ToolKind = "read",
         timeout_s: float | None = None,
         needs_approval: bool = False,
+        parameters: dict[str, Any] | None = None,
     ) -> Callable[[ToolHandler], ToolHandler]:
-        """装饰器形式注册：从函数签名自动生成 schema。"""
+        """装饰器形式注册。默认从函数签名自动生成 schema，`parameters=` 可整个覆盖。
+
+        **为什么留一个覆盖入口**：注解能表达的是 Python 的类型，而 JSON Schema
+        能表达的还有「这个对象的哪个字段必填」「这个字符串只能是这三个值之一」
+        「不许有别的字段」。像 `todo_write` 的 `todos: [{content, status}]`，
+        从 `list[dict[str, str]]` 推出来只能是一个没有约束的对象数组 —— 模型看到
+        就会自由发挥字段名。手写一份 schema 比写递归推断更准确，也更短。
+
+        覆盖时**不做合并**：给一份就是这一份。半合并的语义（比如"用我的 items，
+        你的 required"）没法让调用方预测结果，而 schema 是给模型看的契约，
+        它必须完全等于作者写下的东西。
+        """
 
         def decorator(handler: ToolHandler) -> ToolHandler:
             self.register(
                 ToolSpec(
                     name=name or handler.__name__,
                     description=description,
-                    parameters=build_parameters_schema(handler),
+                    parameters=parameters
+                    if parameters is not None
+                    else build_parameters_schema(handler),
                     kind=kind,
                     handler=handler,
                     timeout_s=timeout_s,
@@ -1019,7 +1055,8 @@ def build_default_registry(
                 "返回匹配文件的相对路径列表。"
                 f"只能搜索这个工作目录内的文件；目录之外的路径会返回错误，不要尝试。"
                 "pattern 支持通配符，例如 **/*.md 找所有 Markdown、report*.pdf 找报告。"
-                "它只匹配**文件名**，不搜索文件内容；想知道文件里写了什么要再用 read_file。"
+                "它只匹配**文件名**，不搜索文件内容 —— 想知道某个词出现在哪个文件哪一行，"
+                "用 search_content。"
             ),
         )
         async def search_files_tool(
@@ -1030,6 +1067,36 @@ def build_default_registry(
             try:
                 outcome = await asyncio.to_thread(
                     file_tools.search_files, _file_root, pattern, path, max_results
+                )
+            except file_tools.FileAccessError as exc:
+                return ToolResult(ok=False, error=str(exc), data={"pattern": pattern})
+            return ToolResult(content=outcome.content, data=outcome.data)
+
+        @registry.tool(
+            name="search_content",
+            kind="read",
+            timeout_s=file_tools.GREP_TIMEOUT_S,
+            description=(
+                f"在用户工作目录 {_file_root} 里按内容搜文本文件，返回"
+                "「文件路径 + 行号 + 那一行」的分组结果。"
+                "**要查某个函数/类/配置项在哪儿出现、某个报错是从哪冒出来的，用这个** ——"
+                "不要用 search_files（它只匹配文件名），也不要为了找一行去 read_file 翻整个文件。"
+                f"只能搜这个工作目录内的文件；目录之外的路径会返回错误，不要尝试。"
+                "pattern 是**正则**：找字面文本时记得转义 . * + ? ( ) [ ] 这些字符。"
+                "path 缩小搜索范围（先在子目录里找，比整个工作目录快得多），"
+                "glob 按文件名再筛一层，例如 *.py。"
+                "命中之后如果要看上下文，再用 read_file 读那个文件的附近几行。"
+            ),
+        )
+        async def search_content_tool(
+            pattern: str,
+            path: str = ".",
+            glob: str = "",
+            max_results: int = file_tools.DEFAULT_GREP_RESULTS,
+        ) -> ToolResult:
+            try:
+                outcome = await asyncio.to_thread(
+                    file_tools.search_content, _file_root, pattern, path, glob, max_results
                 )
             except file_tools.FileAccessError as exc:
                 return ToolResult(ok=False, error=str(exc), data={"pattern": pattern})

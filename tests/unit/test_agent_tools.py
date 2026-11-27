@@ -319,3 +319,83 @@ async def test_get_gateway_stats_reads_ledger_and_breaker() -> None:
     assert "1500 token" in result.content
     assert "$0.001234" in result.content
     assert "deepseek/deepseek-flash=closed" in result.content
+
+
+def test_dict_annotation_maps_to_an_object() -> None:
+    """`dict` 以前会**静默**退化成 `{"type": "string"}` —— 模型照 schema 传字符串。
+
+    症状很隐蔽：schema 说 string，模型就传 `"{'a': 1}"` 或者干脆 `"a=1"`，
+    然后 handler 拿到一个 str 当成 dict 用。所以这个分支必须单独钉住。
+    """
+
+    async def demo(mapping: dict[str, int], loose: dict) -> ToolResult:
+        return ToolResult()
+
+    schema = build_parameters_schema(demo)
+    assert schema["properties"]["mapping"] == {
+        "type": "object",
+        "additionalProperties": {"type": "integer"},
+    }
+    assert schema["properties"]["loose"] == {"type": "object"}
+
+
+def test_nested_dict_value_type_is_preserved() -> None:
+    """值类型要递归进去：`dict[str, list[str]]` 的 additionalProperties 是数组。"""
+
+    async def demo(tags: dict[str, list[str]]) -> ToolResult:
+        return ToolResult()
+
+    schema = build_parameters_schema(demo)
+    assert schema["properties"]["tags"]["additionalProperties"] == {
+        "type": "array",
+        "items": {"type": "string"},
+    }
+
+
+def test_parameters_override_wins_over_the_signature() -> None:
+    """嵌套太深的东西靠注解推不出来，得能手写整份 schema。
+
+    `todos` 就是这种形状：`list[dict[str, str]]` 只能推出「字符串数组的对象」，
+    推不出「每项必须有 content 和 status、status 只许三种值」。
+    """
+    registry = ToolRegistry()
+    manual = {
+        "type": "object",
+        "properties": {
+            "todos": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "content": {"type": "string"},
+                        "status": {"type": "string", "enum": ["pending", "in_progress"]},
+                    },
+                    "required": ["content", "status"],
+                },
+            }
+        },
+        "required": ["todos"],
+    }
+
+    @registry.tool(name="hand_written", description="手写 schema", parameters=manual)
+    async def hand_written(todos: list[dict[str, str]]) -> ToolResult:
+        return ToolResult(content=str(len(todos)))
+
+    spec = registry.get("hand_written")
+    assert spec.parameters == manual
+    # 覆盖是**整份替换**，不与推导结果合并 —— 半合并的语义没法让调用方预测。
+    assert "todos" in spec.parameters["properties"]
+    assert spec.to_openai_tool()["function"]["parameters"] == manual
+
+
+def test_without_an_override_the_signature_still_wins() -> None:
+    """没传 `parameters` 时行为不变，别把默认路径改坏。"""
+
+    async def demo(query: str, top_k: int = 5) -> ToolResult:
+        return ToolResult()
+
+    registry = ToolRegistry()
+    registry.tool(name="derived", description="")(demo)
+    spec = registry.get("derived")
+    assert spec.parameters["required"] == ["query"]
+    assert spec.parameters["properties"]["top_k"] == {"type": "integer", "default": 5}

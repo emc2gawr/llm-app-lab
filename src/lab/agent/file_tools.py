@@ -21,14 +21,31 @@ MCP 是**用户可选**接的能力，不是所有人都有 node、有网、愿�
 `/root/../../etc/passwd` 的字面前缀是 `/root/`，但它解析之后在 `/etc` 下。
 `Path.resolve()` 会把 `..` 与符号链接一起抹平，接着 `is_relative_to(root)` 就可靠了。
 
-## 为什么没有 `grep_files`
+## 为什么 `search_content` 是纯 Python 实现的
 
-`read_file` + `search_files` 已经够模型组合出「找到文件再读它」。而 grep 要额外处理
-正则编译失败、超时、二进制文件、上下文行、大小写、编码 —— 每一条都是能写一整天
-的需求，却几乎不影响「模型能不能回答用户的问题」。这是一个有意识的取舍，
-不是漏做。真要 grep 有两条路：接一个提供 grep 的 MCP 服务器，或者让模型用
-`run_code` 跑 `grep -rn`（能跑，但每一次都要过审批，而且沙箱最小根里只有
-`grep` 本身，没有 `rg`）。
+原来这里写的是「为什么没有 `grep_files`」。改掉它的直接原因是真实用法：模型要查
+「这个函数在哪儿被调用」，只能 `read_file` 一个个翻，翻到第三个文件上下文就满了；
+而用 `run_code` 跑 `grep -rn` 每条命令都要过一次审批，一个五步任务弹五次卡。
+
+但**没有**引入 ripgrep：那意味着发布包里多一个二进制、多三套平台的下载与校验，
+而 `run_code` 的沙箱是内核给的隔离，跟「在宿主进程里读一个文件」是两件事（见上面
+那段威胁模型）。纯 Python 的 `re` + `os.walk` 在几万个文件上确实慢一些，但慢的
+地方有明确的截止时刻兜底，而且**它在任何平台都同样工作** —— 和路径那套防线的理由
+是同一条。
+
+代价要写清楚：它没有上下文行（`grep -C`），不做 `.gitignore` 解析（固定剪
+`IGNORED_DIR_NAMES` 那十三个目录），也不做大小写折叠之外的语言相关处理。真需要
+这些的时候，用 `run_code` 跑一次 `grep` 仍然是一条路。
+
+## 慢操作要能自己停下来
+
+`asyncio.wait_for` 只能放弃**等待**，停不掉已经跑起来的线程：文件工具全走
+`asyncio.to_thread`，过去「超时」只意味着我们不再等它，那个线程还在扫目录。共享
+默认线程池只有 `min(32, cpu+4)` 条，被几个这样的调用占满之后，进程里所有
+`to_thread` 都会排队，症状是「服务整体变慢」，而没有任何一处日志说得出原因。
+
+所以遍历型工具现在认一个 `CALL_DEADLINE`：到点就收尾，并在正文里明说「结果不
+完整」。这是**能做到**的事；「强制杀死」做不到，也就不假装做到。
 
 ## 上限的由来
 
@@ -40,12 +57,17 @@ MCP 是**用户可选**接的能力，不是所有人都有 node、有网、愿�
 from __future__ import annotations
 
 import contextlib
+import fnmatch
 import hashlib
 import os
+import re
 import stat
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Final
+
+from lab.agent.deadline import passed as _deadline_passed
 
 #: 单次读取的文件大小上限。超过就让模型换个方式（翻页/搜索），不截断返回：
 #: 截断后模型会以为「文件就到这儿」，据此给出错误结论 —— 这比读不到更糟。
@@ -65,6 +87,25 @@ MAX_SEARCH_RESULTS: Final[int] = 500
 
 #: 默认返回的匹配数（文档 6.2 定的 100）。
 DEFAULT_SEARCH_RESULTS: Final[int] = 100
+
+#: `search_content` 单次最多返回多少处匹配。
+MAX_GREP_RESULTS: Final[int] = 500
+
+#: `search_content` 默认返回多少处匹配。
+DEFAULT_GREP_RESULTS: Final[int] = 100
+
+#: `search_content` 单个文件的大小上限。**故意和 `MAX_FILE_BYTES` 不同**：
+#: `read_file` 那 1 MB 是**上下文预算**（读进来的正文要塞给模型），而 grep 的
+#: 上限是**单文件解析时间**（读进来只吐几行匹配）。用同一个数会逼着模型为了搜
+#: 一个大日志先切片，反而更慢。
+MAX_GREP_FILE_BYTES: Final[int] = 5_000_000
+
+#: 判定「这是二进制文件」的探测字节数：前 8 KB 里有 NUL 就跳过。
+#: 用 NUL 而不是「解码失败」：GBK 的中文文件解码会失败，但它显然是文本。
+GREP_SNIFF_BYTES: Final[int] = 8192
+
+#: 单行渲染上限。超过就截断并标 `…` —— 压缩过的 JS 一行能有几万字符。
+MAX_GREP_LINE_CHARS: Final[int] = 300
 
 #: 遍历时跳过的目录名。全是「放了几万个文件、但和用户的问题无关」的熟客：
 #: 列一遍 `node_modules` 既慢又没信息量，还会把真正相关的文件挤出名额。
@@ -92,6 +133,7 @@ IGNORED_DIR_NAMES: Final[frozenset[str]] = frozenset(
 LIST_TIMEOUT_S: Final[float] = 10.0
 READ_TIMEOUT_S: Final[float] = 15.0
 SEARCH_TIMEOUT_S: Final[float] = 20.0
+GREP_TIMEOUT_S: Final[float] = 15.0
 
 
 class FileAccessError(Exception):
@@ -239,6 +281,10 @@ def list_directory(root: Path, path: str = ".", depth: int = 1) -> FileOutcome:
 
     stack: list[tuple[Path, int]] = [(target, 1)]
     while stack:
+        # 列一个巨大的目录树是这一层最慢的操作（比读文件慢得多），所以它也要能停。
+        if _deadline_passed():
+            lines.append(f"{chr(0x2026)} 到时间上限就停了，剩下的目录没有列出。")
+            break
         directory, level = stack.pop(0)
         try:
             entries = sorted(directory.iterdir(), key=lambda p: (not p.is_dir(), p.name.lower()))
@@ -436,8 +482,253 @@ def search_files(
     )
 
 
+# --------------------------------------------------------------- 工具 3b：搜内容
+
+
+def _validate_regex(pattern: str) -> re.Pattern[str]:
+    """把模型给的 pattern 编译成正则，失败时给一句能照着改的话。
+
+    这里的报错文案值钱：`re.error` 原文是 `missing ), unterminated subpattern`，
+    模型看到它不一定能联想到「你想搜 `(aaa)` 这种普通文本，得转义」。所以除了原文
+    还附一条最常见的成因 —— 想搜普通文本却带上了元字符。
+    """
+    raw = (pattern or "").strip()
+    if not raw:
+        raise FileAccessError("pattern 不能是空的。想找某个词就直接写那个词，例如 TODO。")
+    if "\x00" in raw:
+        raise FileAccessError("pattern 里有空字节，不是合法正则。")
+    try:
+        return re.compile(raw)
+    except re.error as exc:
+        raise FileAccessError(
+            f"正则写错了：{exc}。如果只是想搜一段普通文本，记得转义这几个字符："
+            f". * + ? ( ) [ ] {{ }} | ^ $ \\"
+        ) from exc
+
+
+def _validate_glob(glob: str) -> str:
+    """`search_content` 的 `glob` 过滤，空串表示「不筛」。
+
+    复用 `_validate_pattern` 的越界检查：`../../*.md` 这种模式同样能绕出工作目录。
+    """
+    raw = (glob or "").strip()
+    if not raw:
+        return ""
+    return _validate_pattern(raw)
+
+
+def _read_text_for_grep(path: Path) -> str | None:
+    """读一个待搜文件并解码；判定是二进制时返回 `None`。
+
+    **只开一次文件**：先读 8 KB 嗅探、判定是文本再读剩下的。反过来做（先整份读
+    进来再看有没有 NUL）会把时间浪费在图片和 `.pyc` 上 —— 工作目录里这类文件
+    不少，而且往往正是最大的那几个。
+
+    判定二进制为什么用 NUL 而不是「UTF-8 解码失败」：GBK 存的中文文件解码会抛，
+    但它是文本，跳过它等于**搜不到还不说**。NUL 更可靠，代价只是漏掉极少数恰好
+    前 8 KB 没有 NUL 的二进制文件 —— 它们随后解码成含 U+FFFD 的文本，匹配照样
+    能发生，只是显示难看。
+
+    超上限的文件返回 `None` 之外的信息由调用方从 `data` 里区分，这里不管：
+    它只负责「能读就读，读不了就明说读不了」。
+    """
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError as exc:
+        raise FileAccessError(f"打不开 {path.name}：{type(exc).__name__}: {exc}") from exc
+    try:
+        with os.fdopen(fd, "rb") as handle:
+            head = handle.read(GREP_SNIFF_BYTES)
+            if b"\x00" in head:
+                return None
+            rest = handle.read(MAX_GREP_FILE_BYTES + 1)
+    except OSError as exc:
+        raise FileAccessError(f"读 {path.name} 时出错：{type(exc).__name__}: {exc}") from exc
+    raw = head + rest
+    if len(raw) > MAX_GREP_FILE_BYTES:
+        raise FileAccessError(f"{path.name} 超过 {_human_size(MAX_GREP_FILE_BYTES)} 了。")
+    body, _replaced = _decode(raw)
+    return body
+
+
+def _clip_line(line: str) -> str:
+    """去掉行尾空白（含 `\r`），超长截断。
+
+    只去掉行尾、不去掉行首：缩进在代码里是有信息的（看得出在哪个块里），
+    而压缩过的 JS 一行几万字符才是真问题。
+    """
+    body = line.rstrip()
+    if len(body) <= MAX_GREP_LINE_CHARS:
+        return body
+    return body[:MAX_GREP_LINE_CHARS] + "…"
+
+
+def _iter_files(base: Path, root: Path) -> Iterator[tuple[Path, Path]]:
+    """遍历 `base` 下的普通文件，产出 `(显示用路径, 实际打开路径)`。
+
+    用 `os.walk` 而不是 `base.rglob("*")`：`rglob` 没法剪枝，工作目录里有一个
+    `node_modules` 就会把里面几万个文件全枚举出来再逐个过滤 —— 慢，而且白白
+    把线程占着。`os.walk` 的 `dirnames` 是**原地修改生效**的，这是它剪枝的方式。
+
+    `followlinks=False` 顺带解决了一件事：符号链接指向的目录不会被展开，
+    所以「`root` 里放一个指向 `/` 的软链」不会让搜索跑遍整个文件系统。
+
+    ## 为什么要把两个路径分开
+
+    `_read_text_for_grep` 用 `O_NOFOLLOW` 打开，防的是「校验完到打开之间被换成
+    链接」这类竞态。代价是拿链接本身去 `open` 会直接 ELOOP —— 而指向工作目录
+    **内部**的链接是正常用法（`alias.md -> notes.md`），不该被当成越界丢掉。
+    所以内部链接拆成「显示 `alias.md`、打开 `notes.md`」两件事：显示的那个是
+    目录里真实存在的名字，模型拿它去 `read_file` 也读得到；打开的那个是真实
+    路径，`O_NOFOLLOW` 依然守得住。指向外面的链接在遍历阶段就丢掉，走不到打开。
+    """
+    root_resolved = root.resolve()
+    for current, dirnames, filenames in os.walk(base, followlinks=False):
+        dirnames[:] = sorted(name for name in dirnames if name not in IGNORED_DIR_NAMES)
+        for filename in sorted(filenames):
+            walked = Path(current) / filename
+            try:
+                if walked.is_symlink():
+                    target = walked.resolve()
+                    if not _is_within(target, root_resolved) or not target.is_file():
+                        continue
+                    yield walked, target
+                    continue
+                if not walked.is_file():
+                    continue
+            except OSError:
+                continue
+            yield walked, walked
+
+
+def search_content(
+    root: Path,
+    pattern: str,
+    path: str = ".",
+    glob: str = "",
+    max_results: int = DEFAULT_GREP_RESULTS,
+) -> FileOutcome:
+    """在文本文件里按正则搜内容，按文件分组返回「行号: 行内容」。
+
+    ## 为什么是「先按文件名分组」而不是 `path:line: text`
+
+    `path:line: text` 是 grep 的默认格式，人熟悉，但它有一个真实的二义性：
+    路径里本来就可以有冒号（Windows 的 `C:\a`、Unix 文件名里带 `:`），模型读到
+    `a:b:3: x` 时没法可靠地切回去。而模型接下来要做的事是「照这个路径去
+    `read_file`」—— 切错了就是一次注定的失败调用。分组写法没有这个问题，顺带
+    也好读：同一个文件里的多行挨在一起。
+
+    ## 结果不完整时必须说出来
+
+    三条路会让结果不完整：到 `max_results` 上限、到截止时刻、跳过了一些文件。
+    每一条都在正文里单独写一句 —— 模型看到「搜了 12 个文件、没有匹配」会得出
+    「这个仓库里没有」的结论，而如果实际只搜了 12 个里的 3 个，那就是一个会被
+    用户当成事实的错误答案。
+    """
+    regex = _validate_regex(pattern)
+    base = resolve_in_root(root, path)
+    if not base.is_dir():
+        raise FileAccessError(f"{path or '.'} 不是目录，没法在它下面搜内容。")
+    glob_pattern = _validate_glob(glob)
+    limit = max(1, min(int(max_results), MAX_GREP_RESULTS))
+
+    # (相对路径, 行号, 行内容) —— 保持遍历顺序，渲染时再按文件分组。
+    hits: list[tuple[str, int, str]] = []
+    files_scanned = 0
+    files_skipped_binary = 0
+    files_skipped_large = 0
+    truncated = False
+    timed_out = False
+
+    for walked, candidate in _iter_files(base, root):
+        if len(hits) >= limit:
+            truncated = True
+            break
+        if _deadline_passed():
+            timed_out = True
+            break
+        if glob_pattern and not fnmatch.fnmatch(walked.name, glob_pattern):
+            continue
+        try:
+            if candidate.stat().st_size > MAX_GREP_FILE_BYTES:
+                # 先看大小再读：5 MB 以上的文件连打开都不必，直接记一笔跳过。
+                files_skipped_large += 1
+                continue
+            body = _read_text_for_grep(candidate)
+        except FileAccessError:
+            continue
+        if body is None:
+            files_skipped_binary += 1
+            continue
+        files_scanned += 1
+        display = _relative_display(walked, root)
+        for lineno, line in enumerate(body.splitlines(), start=1):
+            if not regex.search(line):
+                continue
+            hits.append((display, lineno, _clip_line(line)))
+            if len(hits) >= limit:
+                truncated = True
+                break
+        if truncated:
+            break
+        if _deadline_passed():
+            timed_out = True
+            break
+
+    scope = _relative_display(base, root) or "."
+    data: dict[str, Any] = {
+        "pattern": regex.pattern,
+        "root": scope,
+        "count": len(hits),
+        "files": files_scanned,
+        "truncated": truncated,
+        "timed_out": timed_out,
+        "skipped_binary": files_skipped_binary,
+        "skipped_large": files_skipped_large,
+    }
+
+    notes: list[str] = []
+    if truncated:
+        notes.append(f"只返回了前 {limit} 处，用 glob 或 path 缩小范围")
+    if timed_out:
+        notes.append("到时间上限就停了，后面的文件没搜，结果可能不完整")
+    if files_skipped_binary:
+        notes.append(f"跳过 {files_skipped_binary} 个二进制文件")
+    if files_skipped_large:
+        notes.append(f"跳过 {files_skipped_large} 个超过 {_human_size(MAX_GREP_FILE_BYTES)} 的文件")
+
+    if not hits:
+        headline = (
+            f"在 {scope}/ 下搜了 {files_scanned} 个文本文件，没有匹配 {regex.pattern} 的内容。"
+        )
+        body = headline + ("（" + "；".join(notes) + "）" if notes else "")
+        return FileOutcome(content=body, data=data)
+
+    # 按文件分组，保持首次出现的顺序（同一文件的行天然连续且有序）。
+    grouped: dict[str, list[tuple[int, str]]] = {}
+    for display, lineno, line in hits:
+        grouped.setdefault(display, []).append((lineno, line))
+
+    lines = [
+        f"匹配 {len(hits)} 处，分布在 {len(grouped)} 个文件"
+        f"（搜了 {files_scanned} 个文本文件，pattern={regex.pattern}）："
+    ]
+    for display, entries in grouped.items():
+        lines.append(display)
+        lines.extend(f"  {lineno}: {line}" for lineno, line in entries)
+    if notes:
+        lines.append("（" + "；".join(notes) + "）")
+    return FileOutcome(content="\n".join(lines), data=data)
+
+
 __all__ = [
+    "DEFAULT_GREP_RESULTS",
     "DEFAULT_SEARCH_RESULTS",
+    "GREP_TIMEOUT_S",
+    "MAX_GREP_FILE_BYTES",
+    "MAX_GREP_LINE_CHARS",
+    "MAX_GREP_RESULTS",
     "FileAccessError",
     "FileOutcome",
     "IGNORED_DIR_NAMES",
@@ -452,6 +743,7 @@ __all__ = [
     "list_directory",
     "read_file",
     "resolve_in_root",
+    "search_content",
     "search_files",
 ]
 

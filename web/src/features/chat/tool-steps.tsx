@@ -12,7 +12,7 @@
  *
  * ## 文件操作要单独渲染（W8-F4）
  *
- * 六个内置文件工具的入参不是「几个标量」，而是 `{"path": "notes/a.md",
+ * 七个内置文件工具的入参不是「几个标量」，而是 `{"path": "notes/a.md",
  * "content": "<几百字正文>"}` 这种。原样铺成 JSON 有两个问题：
  *
  * 1. 最关键的那个字段（改的是**哪个文件**）埋在一堆转义字符里，扫不出来。
@@ -53,6 +53,7 @@ import {
   FileTextIcon,
   FolderTreeIcon,
   Loader2Icon,
+  SearchCheckIcon,
   SearchIcon,
   Trash2Icon,
   XIcon,
@@ -86,7 +87,7 @@ const STOP_REASON_TEXT: Record<AgentStopReason, string> = {
 }
 
 /**
- * 六个内置文件工具的展示信息。
+ * 七个内置文件工具的展示信息。
  *
  * 名字必须和 `src/lab/agent/tools.py` 里注册的一致 —— 对不上会静默退化成
  * 原始 JSON 卡片（不影响可用性，但用户就看不到这份整理了）。
@@ -101,6 +102,7 @@ const FILE_TOOLS: Record<
   read_file: { verb: "读取文件", icon: FileTextIcon, target: "file" },
   list_directory: { verb: "列出目录", icon: FolderTreeIcon, target: "directory" },
   search_files: { verb: "搜索文件", icon: SearchIcon, target: "directory" },
+  search_content: { verb: "搜索内容", icon: SearchCheckIcon, target: "file" },
 }
 
 /**
@@ -308,6 +310,20 @@ function FileCall({ step, args }: { step: ToolStep; args: Record<string, unknown
     const max = readCount(args, "max_results")
     if (max !== null) {
       details.push(`最多 ${formatInt(max)} 个`)
+    }
+  } else if (step.toolName === "search_content") {
+    const pattern = readText(args, "pattern")
+    if (pattern) {
+      // 加反引号：正则里的 * . [ ] 混在正文里看不清边界。
+      details.push(`正则 \`${pattern}\``)
+    }
+    const glob = readText(args, "glob")
+    if (glob) {
+      details.push(`只看 ${glob}`)
+    }
+    const max = readCount(args, "max_results")
+    if (max !== null) {
+      details.push(`最多 ${formatInt(max)} 处`)
     }
   } else if (step.toolName === "list_directory") {
     const depth = readCount(args, "depth")

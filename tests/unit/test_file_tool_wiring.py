@@ -174,3 +174,84 @@ def test_every_file_tool_is_documented_for_the_model(tmp_path: Path, name: str) 
     description = spec["function"]["description"]
     assert len(description) > 60
     assert "工作目录" in description
+
+
+# ------------------------------------------------------- B1：search_content
+
+
+def test_search_content_is_not_registered_without_a_root() -> None:
+    """没配工作目录时它也不能在 —— 和另外三个读工具一个规矩。"""
+    assert "search_content" not in _names(build_default_registry())
+
+
+def test_search_content_appears_with_a_root(tmp_path: Path) -> None:
+    names = _names(build_default_registry(file_root=tmp_path))
+    assert "search_content" in names
+
+
+def test_search_content_is_read_kind(tmp_path: Path) -> None:
+    """搜内容是只读：写成 write 会让每一次 grep 都要用户点一次同意。"""
+    registry = build_default_registry(file_root=tmp_path)
+    assert registry.kinds()["search_content"] == "read"
+
+
+def test_search_content_declares_its_timeout(tmp_path: Path) -> None:
+    """遍历会卡住，所以它自带预算，不靠循环的 30 秒默认值。"""
+    registry = build_default_registry(file_root=tmp_path)
+    assert registry.timeout_for("search_content", 30.0) == file_tools.GREP_TIMEOUT_S
+
+
+def test_search_content_schema_is_generated_from_the_signature(tmp_path: Path) -> None:
+    """只有 `pattern` 是必需的；另外三个都带默认值，否则模型每次都得自己猜。"""
+    registry = build_default_registry(file_root=tmp_path)
+    spec = next(item for item in registry.specs() if item["function"]["name"] == "search_content")
+    params = spec["function"]["parameters"]
+    assert params["required"] == ["pattern"]
+    assert set(params["properties"]) == {"pattern", "path", "glob", "max_results"}
+    assert params["properties"]["max_results"]["type"] == "integer"
+    assert params["properties"]["max_results"]["default"] == file_tools.DEFAULT_GREP_RESULTS
+
+
+def test_search_content_description_points_away_from_search_files(tmp_path: Path) -> None:
+    """两个工具名字太像，描述里必须写清「谁搜名字、谁搜内容」。
+
+    这是模型在工具列表里唯一能看到的东西 —— 写不清楚，它就会拿
+    `search_files` 找内容然后反复失败。
+    """
+    registry = build_default_registry(file_root=tmp_path)
+    specs = {item["function"]["name"]: item["function"] for item in registry.specs()}
+    content_description = specs["search_content"]["description"]
+    files_description = specs["search_files"]["description"]
+    assert "search_content" in files_description
+    assert "只匹配**文件名**" in files_description
+    assert "用 search_content" in files_description
+    assert str(tmp_path) in content_description
+    assert "只能搜这个工作目录内的文件" in content_description
+
+
+def test_search_content_tool_end_to_end(tmp_path: Path) -> None:
+    """真调一次：模型看到的就是这一份正文。"""
+    (tmp_path / "app.py").write_text(
+        "import os\n\ndef handler(x):\n    return x\n", encoding="utf-8"
+    )
+    registry = build_default_registry(file_root=tmp_path)
+    result = _call(registry, "search_content", {"pattern": "def \\w+\\("})
+    assert result.ok is True
+    assert "app.py" in result.content
+    assert "3: def handler(x):" in result.content
+
+
+def test_search_content_tool_reports_a_bad_regex_as_a_result(tmp_path: Path) -> None:
+    """坏正则是 `ok=False`，不是异常 —— 模型能读到原因并自己改。"""
+    registry = build_default_registry(file_root=tmp_path)
+    result = _call(registry, "search_content", {"pattern": "(未闭合"})
+    assert result.ok is False
+    assert result.error is not None and "正则写错了" in result.error
+    assert result.to_tool_message().startswith("ToolError:")
+
+
+def test_search_content_tool_refuses_paths_outside_the_root(tmp_path: Path) -> None:
+    registry = build_default_registry(file_root=tmp_path)
+    result = _call(registry, "search_content", {"pattern": "x", "path": "../.."})
+    assert result.ok is False
+    assert result.error is not None and "不在工作目录" in result.error

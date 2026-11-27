@@ -215,7 +215,8 @@ export function WorkspacePicker({ className }: { className?: string }) {
             模型只能读写这个目录里的文件。设置之后会多出三个工具：
             <span className={mono}> list_directory</span>、
             <span className={mono}> read_file</span>、
-            <span className={mono}> search_files</span>。
+            <span className={mono}> search_files</span>、
+            <span className={mono}> search_content</span>。
           </p>
           {path ? (
             <p
