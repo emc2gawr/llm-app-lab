@@ -132,6 +132,8 @@ DEFAULT_SYSTEM_PROMPT: Final[str] = (
     "写清了哪一行、什么错误，照着改；改完再跑，直到跑通或者确定改不动。\n"
     "8. 不要用完全相同的参数重复调用同一个工具：结果不会变。"
     "已经试过两次还是不行，就把现状和卡点讲清楚。"
+    "9. 一件要两步以上才能做完的事，先用 todo_write 列出计划再动手；"
+    "每做完一步就更新状态。只做一件事的小任务不用列。"
 )
 
 #: 被护栏打断时，追加到历史末尾用于强制总结的用户消息。
@@ -217,6 +219,10 @@ class ToolExecuted:
     #: （`unavailable`）、工具自己报错（`None` + ok=False）。三者的补救动作
     #: 完全不同，混成一个「失败」会让用户反复重试一个永远不会成功的操作。
     approval: str | None = None
+    #: 工具自己给的结构化附加信息（`ToolResult.data`）。**不发给模型**，
+    #: 只往前走给 SSE 帧和落库的 `meta`。目前唯一的用户是 `todo_write`
+    #: 的待办清单：模型看的是渲染好的文本，界面要的是那份数组。
+    data: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -1048,6 +1054,7 @@ async def run_agent(
                 duration_ms=result.duration_ms,
                 blocked=blocked,
                 approval=outcome,
+                data=result.data,
             )
             history.append(build_tool_message(call.id, result))
 

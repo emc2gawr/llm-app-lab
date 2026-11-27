@@ -186,7 +186,7 @@ form
 | 需求 | 用什么 |
 | --- | --- |
 | "生成中"文字流光 | `<ShimmerLabel active>文本</ShimmerLabel>` |
-| 折叠/展开 | `collapsePanel`（高度过渡，配 Radix Collapsible） |
+| 折叠/展开 | `collapsePanel`（配 Radix Collapsible）。**收起是瞬时的**：`display:none` 断掉 Radix 的高度自反馈闭环，见该常量上方注释 |
 | 图标切换 | `iconSwap` + `iconSwapIn` / `iconSwapOut` |
 | 标签文案切换 | `<SwapLabel active={0\|1}>[...]</SwapLabel>`（宽度自适应） |
 | 入场 | `fade-in slide-in-from-bottom-1 animate-in fill-mode-both duration-500` |
@@ -208,8 +208,10 @@ form
 | `KpiTile`（24px semibold） | 已删除。运行状态页改成页面级 KPI 横带（22px medium + 标签在上） |
 | `PageHeader`（18px semibold） | 已重写：19px medium |
 | 侧栏 5 项导航 + 顶栏 | 侧栏「导航三项 + 新对话 + 话题」，顶栏只留页名与状态 |
-| 工具调用列表（shadcn Collapsible） | `ToolGroup` / `ToolTimeline`（来自 vendor） |
-| 审批卡（shadcn Alert + amber） | `ApprovalCard`（来自 vendor，state 驱动） |
+| 工具调用列表（shadcn Collapsible） | `features/chat/tool-steps.tsx` 的 `ToolSteps`（本地实现；vendor 的 `tool-group` 数据结构对不上，只用它的观感） |
+| 审批卡（shadcn Alert + amber） | `features/chat/approval-card.tsx` 的 `ApprovalCard`（本地实现，`state` 驱动） |
+| （新增）待办清单 | `features/chat/todo-panel.tsx` 的 `TodoPanel`：挂在输入框上方、`max-w-[26rem]`、零项时不渲染、有 `in_progress` 时默认展开 |
+| （新增）对话列宽 | `features/chat/use-chat-column-width.ts`：480–1440px，两条 16px 命中区，悬停才显 3px 竖条 |
 | 空对话页（BoxIcon 大图标） | `EmptyState` + `EmptyStateGreeting` + `EmptyStateSuggestion` |
 | 消息下方复制/重试（裸 Button） | 抄 vendor `MessageActions` 的词汇（`ghostButton size-7` 圆钮交叉淡入），本地实现，不 import |
 | 模型选择（shadcn Select） | 抄 `ComposerModelTrigger` 风格：`h-7 rounded-full px-2 text-[12px]` + 状态点 |
@@ -221,6 +223,7 @@ form
 - 面板内边距：`px-4`，头 `pt-3.5`，体 `pb-4`
 - 面板间距（页面纵向堆叠）：`gap-4`
 - 列表行：`px-3.5 py-2`（紧凑）/ `px-4 py-2.5`（常规）；侧栏行 `h-8 px-2.5`
+- 待办面板：头部 `px-3.5 py-2`、列表 `gap-1.5 px-3.5 py-2`、列表最大高 `max-h-44`
 - 按钮高度：`h-7`（工具行/紧凑）/ `h-8`（常规）/ `size-7`（纯图标圆钮）
 - 图标尺寸：`size-4`（行内）/ `size-3.5`（小字旁）/ `size-5`（移动端 tab bar）
 - 最小可读字号：`text-[11px]`，**不要再写 `text-[10px]`**

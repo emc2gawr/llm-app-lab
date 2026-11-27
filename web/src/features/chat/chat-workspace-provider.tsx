@@ -57,6 +57,7 @@ export function ChatWorkspaceProvider({
   const {
     state,
     turns,
+    todos,
     busy,
     sendStream,
     sendAgent,
@@ -266,6 +267,7 @@ export function ChatWorkspaceProvider({
     () => ({
       state,
       turns,
+      todos,
       busy,
       sendingOnce: state.phase === "sending" && state.mode === "once",
       draft,
@@ -298,6 +300,7 @@ export function ChatWorkspaceProvider({
     [
       state,
       turns,
+      todos,
       busy,
       draft,
       canSend,

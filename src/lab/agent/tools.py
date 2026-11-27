@@ -34,7 +34,7 @@ from typing import Any, Final, Literal, Union, get_args, get_origin, get_type_hi
 
 from pydantic import BaseModel
 
-from lab.agent import file_tools, sandbox
+from lab.agent import file_tools, sandbox, todo
 
 logger = logging.getLogger(__name__)
 
@@ -989,7 +989,79 @@ def build_default_registry(
                 parts.append("熔断状态：所有部署正常（无记录）")
         return ToolResult(content="；".join(parts), data=payload)
 
-    # ------------------------------------------------- 8. 文件工具（注入工作目录）
+    # ------------------------------------------------------ 8. 待办清单（无状态）
+    # 一个「只回显一条清单」的工具为什么值得注册：多步任务里模型最容易丢的是
+    # 「还剩什么没做」—— 上下文一压，前面几轮列的计划就没了，它于是从头再来一遍。
+    # 把清单写在一条工具结果里同时解决三件事：模型下一轮还看得见（它在历史里）、
+    # SSE 帧能把它带回前端、落库的 `meta` 里也有一份（刷新页面之后面板还在）。
+    #
+    # 为什么不落独立表：清单是**这一轮**推理的中间产物，不是用户资产。整份替换
+    # （last-write-wins）保证「模型以为的清单」和「界面显示的清单」不可能漂移 ——
+    # 一旦允许增量增删，就得给每项编 id，然后要处理「模型编了个不存在的 id」。
+    @registry.tool(
+        name="todo_write",
+        kind="read",
+        description=(
+            "记录并更新当前任务的待办清单，用来规划多步骤的工作。"
+            "开始一件需要两步以上才能做完的事之前，先把要做的每一步列出来；"
+            "每完成一步立刻更新状态。只做一件事的小任务不用调用。"
+            "传的是**整份清单**（不是增量），上一份会被完全替换。"
+            "status 只能是 pending / in_progress / completed，"
+            "同一时间最多一项 in_progress。"
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "todos": {
+                    "type": "array",
+                    "description": "整份待办清单，替换掉之前那一份。",
+                    "maxItems": todo.MAX_TODOS,
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "content": {
+                                "type": "string",
+                                "description": "一句话说清这一项要做什么。",
+                            },
+                            "status": {
+                                "type": "string",
+                                "enum": list(todo.STATUS_LABEL),
+                                "description": "pending 待办 / in_progress 进行中 / completed 已完成。",
+                            },
+                        },
+                        "required": ["content", "status"],
+                        "additionalProperties": False,
+                    },
+                }
+            },
+            "required": ["todos"],
+            "additionalProperties": False,
+        },
+    )
+    async def todo_write(todos: list[dict[str, Any]]) -> ToolResult:
+        """收下整份清单、校验、回一条给人看的摘要。
+
+        校验失败返回 `ok=False` 而不是抛异常：这几条错误（重复项、status 拼错、
+        条目太多）都是模型**下一轮自己就能改对**的，用 ToolError 回给它比让整个
+        请求失败有用得多 —— 它看得见「第 3 项重复了」，就会重写一份。
+
+        `data` 里放的是校验后的数组而不是原始入参：前端要的是一份干净的清单，
+        让它在浏览器里再筛一遍类型只会多一个可能不同步的实现。
+        """
+        try:
+            parsed = todo.parse_todos(todos)
+        except todo.TodoError as exc:
+            return ToolResult(ok=False, error=str(exc), data={"tool": "todo_write"})
+        return ToolResult(
+            content=todo.render(parsed),
+            data={
+                "tool": "todo_write",
+                "todos": todo.as_payload(parsed),
+                "counts": todo.counts(parsed),
+            },
+        )
+
+    # ------------------------------------------------- 9. 文件工具（注入工作目录）
     # 六个工具的实现在 `lab.agent.file_tools`，这里只做「注册 + 把路径解析错误
     # 翻成 ToolResult」。为什么不把校验写在工具函数里：`resolve_in_root` 是所有
     # 文件工具共用的**唯一**一道门 —— 六个工具各写一遍的话，迟早有一处退化成
@@ -1188,7 +1260,7 @@ def build_default_registry(
                 return ToolResult(ok=False, error=str(exc), data={"path": path})
             return ToolResult(content=outcome.content, data=outcome.data)
 
-        # ----------------------------------------------------- 9. 执行代码（要审批）
+        # ---------------------------------------------------- 10. 执行代码（要审批）
         # 这个工具让模型进入「写代码 → 跑 → 读报错 → 改 → 再跑」的闭环。没有它，
         # 模型只能盲写文件：写错了它不知道，用户拿到一个跑不起来的脚本才发现。
         #
@@ -1279,7 +1351,7 @@ def build_default_registry(
                     },
                 )
 
-    # ------------------------------------------------ 10. MCP 服务器带进来的工具
+    # ------------------------------------------------ 11. MCP 服务器带进来的工具
     # 名字在 manager 那边已经拼好 `mcp__{server}__{tool}` 前缀并去重过，这里只登记。
     # 仍然兜住 ValueError：这个参数是公开的，手写的 spec 可能撞名；而"一个工具撞名"
     # 不该让整轮对话 500 —— 模型少一个工具还能用别的，对话直接失败就什么都没有了。

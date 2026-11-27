@@ -52,6 +52,7 @@ import {
   FilePlusIcon,
   FileTextIcon,
   FolderTreeIcon,
+  ListChecksIcon,
   Loader2Icon,
   SearchCheckIcon,
   SearchIcon,
@@ -70,7 +71,12 @@ import {
 } from "@/components/assistant-ui/elements/surfaces"
 import { cn } from "cn"
 import { formatInt, formatMs } from "@/lib/format"
-import type { AgentApprovalOutcome, AgentStopReason } from "@/lib/api"
+import { TodoStatusMark } from "@/features/chat/todo-panel"
+import type {
+  AgentApprovalOutcome,
+  AgentStopReason,
+  AgentTodoItem,
+} from "@/lib/api"
 import type { ToolStep } from "@/features/chat/use-chat"
 
 /**
@@ -400,6 +406,44 @@ function stepTarget(args: Record<string, unknown> | null): string {
   return ""
 }
 
+/**
+ * `todo_write` 的参数卡片。
+ *
+ * 不显示模型给的原始 JSON：那串东西里唯一的语义就是"清单长什么样"，而清单
+ * 恰好有更好的画法（状态点 + 一行一条）。原始 JSON 只会让人去数括号。
+ */
+function TodoCall({ todos }: { todos: AgentTodoItem[] }) {
+  return (
+    <div className="flex flex-col gap-2">
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+        <ListChecksIcon className="text-muted-foreground size-3.5 shrink-0" />
+        <span className="text-[13px] font-medium">更新待办</span>
+        <span className="text-muted-foreground text-[11px]">{todos.length} 项</span>
+      </div>
+      <ul className="flex flex-col gap-1">
+        {todos.map((item) => (
+          <li
+            key={item.content}
+            className="flex min-w-0 items-center gap-2 text-[12px]"
+          >
+            <TodoStatusMark status={item.status} />
+            <span
+              className={cn(
+                "min-w-0 truncate",
+                item.status === "completed"
+                  ? "text-muted-foreground"
+                  : "text-foreground/80"
+              )}
+            >
+              {item.content}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  )
+}
+
 /** 单个工具调用的展开内容：入参（文件工具走卡片）+ 返回值预览。 */
 function StepDetail({ step }: { step: ToolStep }) {
   // 结果可能很长（检索返回的文档片段、工单列表）。折叠区本身就是"按需查看"，
@@ -407,6 +451,8 @@ function StepDetail({ step }: { step: ToolStep }) {
   const preview = step.content.length > 1200 ? `${step.content.slice(0, 1200)}…` : step.content
   const args = parseArguments(step.arguments)
   const isFileTool = step.toolName in FILE_TOOLS
+  // 清单卡片已经把内容画出来了，再贴一遍渲染好的正文是同一件事说两遍。
+  const hasTodoCard = step.todos.length > 0
   const status = statusLabel(step)
   const target = stepTarget(args)
 
@@ -447,6 +493,8 @@ function StepDetail({ step }: { step: ToolStep }) {
       <div className="flex flex-col gap-2 pr-3.5 pb-2.5 pl-[3.25rem]">
         {isFileTool && args ? (
           <FileCall step={step} args={args} />
+        ) : hasTodoCard ? (
+          <TodoCall todos={step.todos} />
         ) : (
           <pre
             className={cn(
@@ -462,7 +510,7 @@ function StepDetail({ step }: { step: ToolStep }) {
           <p className="whitespace-pre-wrap break-words text-red-600 text-xs dark:text-red-400">
             {step.error}
           </p>
-        ) : preview ? (
+        ) : hasTodoCard ? null : preview ? (
           <pre
             className={cn(
               field,

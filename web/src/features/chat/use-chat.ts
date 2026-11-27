@@ -15,7 +15,7 @@
  * `buildHistory()`，那三条各自对着一个真实的坏情况。
  */
 
-import { useCallback, useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 
 import { useAppState } from "@/lib/app-state"
 import {
@@ -27,6 +27,7 @@ import {
   type AgentApprovalOutcome,
   type AgentApprovalRequest,
   type AgentStopReason,
+  type AgentTodoItem,
   type ChatMessage,
   type ContextCompaction,
   type Usage,
@@ -61,6 +62,13 @@ export type ToolStep = {
    * 用户自己做过的决定。混在一起说成"失败"，用户会去找参数错误。
    */
   approval: AgentApprovalOutcome | null
+  /**
+   * 这次调用带回来的待办清单。**只有 `todo_write` 会给**，其余是空数组。
+   *
+   * 存在轨迹里而不是只存在 meta 里：展开这一行时要能看见"它当时写下的
+   * 是这份清单"，那是这次调用的参数，不是整轮的结果。
+   */
+  todos: AgentTodoItem[]
 }
 
 /** 一条助手消息的调用元信息。两条路径都可能有 usage，流式拿不到时为空。 */
@@ -112,6 +120,14 @@ export type TurnMeta = {
    * 也免掉「字符串解析失败」这一类坏情况。
    */
   at?: number
+  /**
+   * 这一轮最后的待办清单（`todo_write` 的结果）。
+   *
+   * 跟着助手消息走而不是单独存一份全局状态：清单是"这一轮打算做什么"，
+   * 换一通对话就该消失，而 `meta` 正好是按消息存的 JSONB。放这里还顺带
+   * 解决了刷新复原 —— 只要 `chat-session.ts` 的白名单认它。
+   */
+  todos?: AgentTodoItem[]
 }
 
 /**
@@ -133,6 +149,8 @@ type TurnDraft = {
   stopReason?: AgentStopReason
   /** 本轮累计压缩次数。压缩是流中途发生的事，只能一路累加。 */
   compactions: number
+  /** 本轮最后一次 `todo_write` 的清单。没调过就是 undefined。 */
+  todos?: AgentTodoItem[]
 }
 
 /**
@@ -233,6 +251,9 @@ function advanceCovered(turns: ChatTurn[], skip: number, dropped: number): numbe
   }
   return index
 }
+
+/** 空清单的稳定引用：`useMemo` 返回新 `[]` 会让下游每个 memo 都失效。 */
+const EMPTY_TODOS: AgentTodoItem[] = []
 
 export function useChat() {
   const { reportHealth } = useAppState()
@@ -537,6 +558,7 @@ export function useChat() {
             usage: draft.usage,
             at: draft.firedAt,
             steps: [...draft.steps],
+            todos: draft.todos,
             stopReason: draft.stopReason,
             compactions: draft.compactions > 0 ? draft.compactions : undefined,
           },
@@ -578,6 +600,7 @@ export function useChat() {
               error: null,
               durationMs: 0,
               approval: null,
+              todos: [],
             })
             flushSteps()
           },
@@ -600,6 +623,13 @@ export function useChat() {
               error: result.error,
               durationMs: result.durationMs,
               approval: result.approval,
+              todos: result.todos,
+            }
+            if (result.todos.length > 0) {
+              // 整份替换的语义（后端也是这么定义的）：新清单来了就顶掉旧的，
+              // 不是合并 —— 合并出来的清单既不是模型以为的那份，也不是用户
+              // 刚才看到的那份。
+              draft.todos = result.todos
             }
             if (index >= 0) {
               draft.steps[index] = entry
@@ -809,9 +839,33 @@ export function useChat() {
     [commit]
   )
 
+  /**
+   * 待办面板要显示的那份清单。
+   *
+   * **从 `turns` 派生，不另存一份 state。** 清单本来就跟着助手消息走
+   * （`meta.todos`，已经落库），派生出来之后三件事同时成立而且是免费的：
+   * 刷新页面能复原、清空会话自动消失、`rewindTo` 截掉的轮次不会留下幽灵
+   * 条目。多存一份 state 就要为这三件事各写一行同步代码，而它们都是
+   * "忘了写也不报错"的那种。
+   *
+   * 取**最后一条带清单的助手消息**，哪怕它已经全部做完：面板自己会在全做
+   * 完时收起，点开仍能看到这一轮做过什么。直到下一次 `todo_write` 整份
+   * 替换它。
+   */
+  const todos = useMemo(() => {
+    for (let index = turns.length - 1; index >= 0; index -= 1) {
+      const items = turns[index]?.meta?.todos
+      if (items && items.length > 0) {
+        return items
+      }
+    }
+    return EMPTY_TODOS
+  }, [turns])
+
   return {
     state,
     turns,
+    todos,
     /** 这通对话的早期历史摘要（被压缩掉那部分的替身）。界面目前不直接显示它， */
     /** 只有 `meta.compactions` 那个角标。留给排查与将来的"查看摘要"入口。 */
     summary,

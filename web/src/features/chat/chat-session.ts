@@ -10,10 +10,11 @@
  * 做一遍防御式读取 —— 库里的 JSON 可能来自旧版本前端，字段少几个不该让整页崩。
  */
 
-import type {
-  AgentApprovalOutcome,
-  AgentStopReason,
-  ConversationDetail,
+import {
+  readTodos,
+  type AgentApprovalOutcome,
+  type AgentStopReason,
+  type ConversationDetail,
 } from "@/lib/api"
 import type { ChatTurn, ToolStep, TurnMeta } from "@/features/chat/use-chat"
 
@@ -108,6 +109,7 @@ function readStep(raw: unknown): ToolStep | undefined {
     durationMs: asNumber(record.durationMs) ?? 0,
     // 旧版本存下的轨迹没有这个字段，`?? null` 就是"这次调用不需要审批"。
     approval: asApprovalOutcome(record.approval),
+    todos: readTodos(record.todos),
   }
 }
 
@@ -200,6 +202,10 @@ function readMeta(raw: Record<string, unknown> | null): TurnMeta | undefined {
   const compactions = asNumber(raw.compactions)
   if (compactions !== undefined && compactions > 0) {
     meta.compactions = compactions
+  }
+  const todos = readTodos(raw.todos)
+  if (todos.length > 0) {
+    meta.todos = todos
   }
   const usage = raw.usage
   if (usage && typeof usage === "object") {

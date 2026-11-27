@@ -100,6 +100,7 @@ import { ApprovalCard } from "@/features/chat/approval-card"
 import { useChatWorkspace } from "@/features/chat/chat-workspace-context"
 import { MarkdownText } from "@/features/chat/markdown-text"
 import { ModelPicker } from "@/features/chat/model-picker"
+import { TodoPanel } from "@/features/chat/todo-panel"
 import { ToolSteps } from "@/features/chat/tool-steps"
 import { WorkspacePicker } from "@/features/chat/workspace-picker"
 import type {
@@ -121,6 +122,7 @@ export function ChatPage() {
   const {
     state,
     turns,
+    todos,
     busy,
     sendingOnce,
     draft,
@@ -231,6 +233,11 @@ export function ChatPage() {
           onAnswer={(decision) => answerApproval(item.approvalId, decision)}
         />
       ))}
+
+      {/* 待办面板和审批卡挤在同一个位置：两者都是"模型需要你知道的事"，
+          而且都只在真有事的时候才出现。待办在审批卡下面 —— 审批是**阻塞**
+          的（模型停在那里等人），待办只是进度，前者优先级更高。 */}
+      <TodoPanel todos={todos} />
 
       {/* 模式开关放在输入框正上方、居中。
           这个位置是刻意的：空对话时它正好落在 hero 标题下方（和参考图的

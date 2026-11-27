@@ -24,6 +24,47 @@ from lab.agent.tools import (
     format_number,
 )
 
+# ------------------------------------------------------------------ 待办清单装配
+
+
+def test_todo_write_schema_is_not_generated_from_annotations() -> None:
+    """`todo_write` 的 schema 是手写的。
+
+    注解只能推出 `list[dict[str, Any]]` 的"数组"这一层 —— `items` 与 `enum`
+    全都会丢，模型于是不知道每项该写什么。这条断言同时钉住两件事：
+    `parameters=` 覆盖入口生效了、**没有**退化成 `build_parameters_schema`。
+    """
+    registry = build_default_registry()
+    spec = next(item for item in registry.specs() if item["function"]["name"] == "todo_write")
+    params = spec["function"]["parameters"]
+    assert "items" in params["properties"]["todos"]
+    assert params["properties"]["todos"]["items"]["properties"]["status"]["enum"] == [
+        "pending",
+        "in_progress",
+        "completed",
+    ]
+
+
+def test_dict_annotation_falls_back_to_a_plain_object() -> None:
+    """裸 `dict` 注解 → `{"type": "object"}`，**不是** `{"type": "string"}`。
+
+    `_schema_for_annotation` 以前把所有认不出的注解都退化成 string，`dict`
+    也在里面。那是个真缺口：模型会收到"这个参数是字符串"，然后传
+    `"{\"a\": 1}"` 而不是对象，校验时才炸。
+    """
+    registry = ToolRegistry()
+
+    @registry.tool(name="demo", description="demo")
+    async def demo(mapping: dict[str, int]) -> ToolResult:
+        return ToolResult(content=str(mapping))
+
+    spec = registry.specs()[0]
+    assert spec["function"]["parameters"]["properties"]["mapping"] == {
+        "type": "object",
+        "additionalProperties": {"type": "integer"},
+    }
+
+
 # ------------------------------------------------------------------ 安全计算器
 
 

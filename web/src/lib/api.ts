@@ -1750,6 +1750,27 @@ export type AgentToolResult = {
    * 显示成"失败"，用户会以为是自己没填对参数。
    */
   approval: AgentApprovalOutcome | null
+  /**
+   * 这次调用带回来的待办清单（`data.todos`）。只有 `todo_write` 会有。
+   *
+   * 空数组 = 这次没给清单，和"给了但内容是空"是一回事（`todo_write` 传空
+   * 数组就是清空），两者在界面上都不该有别。
+   */
+  todos: AgentTodoItem[]
+}
+
+/**
+ * 待办清单里的一项。
+ *
+ * 形状由后端 `src/lab/agent/todo.py` 定：**没有 id**，因为整份清单是替换式
+ * 更新（last-write-wins），条目不需要稳定身份；`content` 在同一份清单里
+ * 唯一，前端就靠它当 React key。
+ */
+export type AgentTodoStatus = "pending" | "in_progress" | "completed"
+
+export type AgentTodoItem = {
+  content: string
+  status: AgentTodoStatus
 }
 
 /** 护栏为什么停下。`final` 之外的两个都意味着答案是被截断的。 */
@@ -1823,6 +1844,53 @@ function readToolCall(record: Record<string, unknown>): AgentToolCall {
   }
 }
 
+/**
+ * 帧里的 `data` 对象。不是对象一律当没有。
+ *
+ * `data` 是**不发给模型**的结构化附带信息（见 `ToolResult.data`），前端不
+ * 解析同一件事的中文正文，读的是这里。少一份不该让整条结果读不出来。
+ */
+function readToolData(raw: unknown): Record<string, unknown> | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return null
+  }
+  return raw as Record<string, unknown>
+}
+
+const TODO_STATUSES: readonly AgentTodoStatus[] = [
+  "pending",
+  "in_progress",
+  "completed",
+]
+
+/**
+ * 待办清单的白名单读取。
+ *
+ * 导出给 `chat-session.ts` 复用：同一个形状有**两条**进入路径（SSE 帧、
+ * 库里读出来的 `meta`），各写一份校验迟早会漂 —— 一边认 `in_progress`
+ * 另一边认 `in-progress`，症状是刷新前后同一个条目的状态点颜色不一样。
+ */
+export function readTodos(raw: unknown): AgentTodoItem[] {
+  if (!Array.isArray(raw)) {
+    return []
+  }
+  const items: AgentTodoItem[] = []
+  for (const entry of raw) {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+      continue
+    }
+    const record = entry as Record<string, unknown>
+    const content = readString(record, "content").trim()
+    const status = TODO_STATUSES.find((item) => item === record.status)
+    // 认不出的条目直接丢，不是整份清单丢：丢一条只是少显示一行，
+    // 整份丢会让面板在刷新后凭空消失，而用户却记得自己列过清单。
+    if (content.length > 0 && status !== undefined) {
+      items.push({ content, status })
+    }
+  }
+  return items
+}
+
 function readToolResult(record: Record<string, unknown>): AgentToolResult {
   const error = record.error
   return {
@@ -1835,6 +1903,9 @@ function readToolResult(record: Record<string, unknown>): AgentToolResult {
     error: typeof error === "string" ? error : null,
     durationMs: readNumber(record, "duration_ms"),
     approval: readApprovalOutcome(record.approval),
+    // `data.todos`：只有 `todo_write` 会给。不给空数组，界面就能用
+    // 「长度是否为零」判断这次调用有没有清单，不用再额外看工具名。
+    todos: readTodos(readToolData(record.data)?.todos),
   }
 }
 

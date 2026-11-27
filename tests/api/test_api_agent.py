@@ -133,6 +133,7 @@ async def test_agent_sse_emits_tool_frames_and_records_usage_per_call() -> None:
             content="1+1 = 2",
             error=None,
             duration_ms=1.5,
+            data={"tool": "calculate", "expression": "1+1"},
         )
         yield TextDelta(text="答案是 2")
         yield AgentFinished(
@@ -171,6 +172,8 @@ async def test_agent_sse_emits_tool_frames_and_records_usage_per_call() -> None:
     ]
     assert payloads[2]["tool_call_id"] == "call-1"
     assert payloads[2]["arguments"] == '{"expression": "1+1"}'
+    # `data` 必须原样走到帧上：前端的待办面板只认这个字段（它不解析中文正文）。
+    assert payloads[3]["data"] == {"tool": "calculate", "expression": "1+1"}
     assert payloads[4]["choices"][0]["delta"]["content"] == "答案是 2"
     # 收尾用量帧在 [DONE] 之前，且是累计值
     assert payloads[6]["choices"] == []

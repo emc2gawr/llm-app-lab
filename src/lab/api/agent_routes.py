@@ -367,6 +367,7 @@ def _tool_result_frame(
     duration_ms: float,
     blocked: bool,
     approval: str | None = None,
+    data: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """`tool_result`：这一次工具执行的结局。
 
@@ -378,6 +379,12 @@ def _tool_result_frame(
     问题。不带这个字段的话前端只能靠 `error` 文本猜，换个措辞就失效。
 
     取值 `None` 表示这个工具不需要审批；否则是四种结局之一。
+
+    `data` 是工具自己的结构化附加信息，**不是给模型看的**（模型看的是
+    `content`）。它单独一帧走这里，是因为界面需要的是数据而不是那句话：
+    `todo_write` 的 `content` 是给人读的清单，而面板要拿那份数组去渲染
+    状态点。没有这个字段的话前端只能去正则解析那句中文 —— 改一次措辞
+    就散架。
     """
     return {
         "type": "tool_result",
@@ -393,6 +400,7 @@ def _tool_result_frame(
         "error": error,
         "duration_ms": round(duration_ms, 2),
         "approval": approval,
+        "data": data,
     }
 
 
@@ -589,6 +597,7 @@ async def _agent_sse(
                         duration_ms=item.duration_ms,
                         blocked=item.blocked,
                         approval=item.approval,
+                        data=item.data,
                     )
                 )
             elif isinstance(item, UsageReported):

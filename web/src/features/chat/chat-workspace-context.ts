@@ -29,7 +29,7 @@ import type {
   PendingApproval,
 } from "@/features/chat/use-chat"
 import type { SessionListState } from "@/features/chat/use-chat-sessions"
-import type { ConversationSummary } from "@/lib/api"
+import type { AgentTodoItem, ConversationSummary } from "@/lib/api"
 
 export type ChatWorkspaceValue = {
   /** 这一轮请求的状态机（idle / sending / streaming / error）。 */
@@ -94,6 +94,13 @@ export type ChatWorkspaceValue = {
   ) => void
   /** 撤回最后若干条消息，用于「重试」。 */
   rewindTo: (count: number) => void
+  /**
+   * 当前该显示在输入框上方的待办清单。空数组表示没有清单（面板整个不渲染）。
+   *
+   * 从最后一条带清单的助手消息里取（见 `use-chat.ts` 的派生逻辑），所以
+   * 它反映的是**这一轮**的进度，不是"历史上所有待办"。
+   */
+  todos: AgentTodoItem[]
 
   /** 会话列表三态。 */
   sessions: SessionListState
