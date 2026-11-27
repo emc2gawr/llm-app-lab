@@ -261,3 +261,18 @@ jobs:
           set -euo pipefail
           cd /tmp
           /tmp/wheel-venv/bin/python ${{ github.workspace }}/scripts/verify_packaged_assets.py             --expect-installed
+
+      # release zip 是**另一个**产物：wheel 对不等于 zip 对。W9 就栽在
+      # 「构建脚本当天是对的，但没有人再验一次」—— 那个装着旧 wheel 的
+      # zip 在 release 上挂了三天，下载下来 run_code 一律 execvp 失败。
+      #
+      # 校验本身在 scripts/verify_release_zip.py 里，和 build_release.sh
+      # 的第 4 步是同一份实现。这里只负责「造出来 + 跑一遍」。
+      #
+      # --skip-web 是对的：本 job 上面已经用 pnpm 真构建过 web/dist 了，
+      # 再构建一次只会多花 30 秒，验的还是同一份产物。
+      - name: release zip 打得出来、且装得上
+        run: |
+          set -euo pipefail
+          bash scripts/build_release.sh --skip-web
+          uv run --quiet python scripts/verify_release_zip.py

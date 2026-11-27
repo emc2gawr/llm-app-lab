@@ -90,7 +90,7 @@ from lab.providers.base import LLMResponse, StreamUsage
 logger = logging.getLogger(__name__)
 
 APP_NAME = "llm-app-lab"
-APP_VERSION = "0.3.0"
+APP_VERSION = "0.4.0"
 
 # 抽取任务的系统提示词：明确“只输出 JSON”，配合 response_format 双重约束。
 EXTRACT_SYSTEM_PROMPT = (

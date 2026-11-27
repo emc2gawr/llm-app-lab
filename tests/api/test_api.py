@@ -77,7 +77,7 @@ def test_healthz() -> None:
     body = resp.json()
     assert body["status"] == "ok"
     assert body["service"] == "llm-app-lab"
-    assert body["version"] == "0.3.0"
+    assert body["version"] == "0.4.0"
 
 
 def test_healthz_reports_whether_token_is_required(

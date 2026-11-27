@@ -3,8 +3,8 @@
 #
 # 产出：`dist/llm-app-lab-<version>.zip`，解压后目录长这样：
 #
-#     llm-app-lab-0.3.0/
-#     ├── lab-0.3.0-py3-none-any.whl   # 带前端产物与部署资产的 wheel
+#     llm-app-lab-0.4.0/
+#     ├── lab-0.4.0-py3-none-any.whl   # 带前端产物与部署资产的 wheel
 #     ├── start.sh                     # Linux / macOS：一条命令装好并起服务
 #     ├── start.ps1                    # Windows（PowerShell）：同上
 #     └── README.md                    # 只读的说明（指向仓库）
@@ -167,70 +167,14 @@ PY
 
 echo
 echo "########## 4/4 校验 zip 内容 ##########"
-$PY - "$ZIP" "$VERSION" <<'PY'
-"""把刚打出来的 zip 重新读一遍，断言四件事。
-
-为什么值得单独验一遍：zip 是最容易「打出来了但装不上」的产物 ——
-少一个文件、目录名多一层、脚本丢了执行位，全都不会让打包过程报错。
-"""
-
-import sys
-import zipfile
-
-zip_path, version = sys.argv[1], sys.argv[2]
-root = f"llm-app-lab-{version}/"
-
-ok = True
-with zipfile.ZipFile(zip_path) as zf:
-    names = [n for n in zf.namelist() if not n.endswith("/")]
-    infos = {i.filename: i for i in zf.infolist()}
-
-    print(f"条目数：{len(names)}")
-
-    # 1) 只有一个顶层目录
-    top_level = {n.split("/", 1)[0] for n in names}
-    if top_level != {root.rstrip("/")}:
-        print(f"  ERROR 顶层目录不唯一：{sorted(top_level)}")
-        ok = False
-    else:
-        print(f"  ✓ 只有一个顶层目录：{root.rstrip('/')}/")
-
-    # 2) wheel 在里面且只有一个
-    wheels = [n for n in names if n.endswith(".whl")]
-    if len(wheels) != 1:
-        print(f"  ERROR wheel 数量应为 1，实际 {len(wheels)}：{wheels}")
-        ok = False
-    else:
-        print(f"  ✓ wheel：{wheels[0]}")
-
-    # 3) 两个启动脚本都在，且 start.sh 有可执行位
-    for required in ("start.sh", "start.ps1", "README.md"):
-        full = f"{root}{required}"
-        if full in infos:
-            print(f"  ✓ {required}")
-        else:
-            print(f"  ERROR 缺少 {required}")
-            ok = False
-
-    sh_name = f"{root}start.sh"
-    if sh_name in infos:
-        mode = infos[sh_name].external_attr >> 16
-        if mode & 0o111:
-            print(f"  ✓ start.sh 有可执行位（{mode:o}）")
-        else:
-            print(f"  ERROR start.sh 没有可执行位（{mode:o}）——解压后 ./start.sh 会 Permission denied")
-            ok = False
-
-    # 4) zip slip：所有条目都必须以顶层目录名开头
-    for bad in names:
-        if not bad.startswith(root):
-            print(f"  ERROR 条目不在 {root} 下：{bad}")
-            ok = False
-
-if not ok:
-    sys.exit(1)
-print("\n校验通过：解压后只有一层目录，wheel + 两个启动脚本 + README 齐全，start.sh 可执行。")
-PY
+# 四类「打出来了但装不上」的失误（顶层目录 / wheel / 权限位 / zip slip）
+# 全部交给 scripts/verify_release_zip.py。**不在这个脚本里再写一遍**：
+# CI 的 wheel job 也要验同一个 zip，两份实现必然漂移，而这道校验存在的
+# 全部意义就是「它不能跟着构建脚本一起烂掉」。
+#
+# 带 --expect-version：能抓住「改了版本号忘了重建包」——那样目录名还是旧版本，
+# 而 release 页面标题写着新版本，用户下载到的是一个名字不对的包。
+$PY scripts/verify_release_zip.py "$ZIP" --expect-version "$VERSION"
 
 echo
 echo "########## 清理构建期产物 ##########"

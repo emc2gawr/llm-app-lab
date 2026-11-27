@@ -1,6 +1,6 @@
 [project]
 name = "lab"
-version = "0.3.0"
+version = "0.4.0"
 description = "本地一键跑起来的多 provider LLM 应用：对话 / 知识库 / 检索 / 问答 / Agent 工具调用 / MCP，装成 wheel 就能用"
 readme = "README.md"
 authors = [
