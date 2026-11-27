@@ -170,10 +170,7 @@ export function ProvidersSection() {
   const [actionError, setActionError] = useState<string | null>(null)
 
   const header = (
-    <SettingsPageHeader
-      title="模型提供商"
-      description="填入各提供商的 API 密钥即可使用其模型。密钥只写不读，保存后不再回传浏览器。"
-    />
+    <SettingsPageHeader title="模型提供商" />
   )
 
   if (state.phase === "loading") {
@@ -637,7 +634,7 @@ function ProviderForm({
               className="font-mono text-[13px]"
             />
             <FieldDescription>
-              小写字母开头，可含数字与连字符，最长 32 位。创建后不能改。
+               小写字母开头，最长 32 位，创建后不能改。
             </FieldDescription>
             {idMalformed ? (
               <FieldError>
@@ -665,7 +662,6 @@ function ProviderForm({
               autoComplete="off"
               placeholder="DeepSeek"
             />
-            <FieldDescription>界面上显示的名字，留空则用 ID。</FieldDescription>
           </Field>
         </div>
 
@@ -714,9 +710,6 @@ function ProviderForm({
               ))}
             </SelectContent>
           </Select>
-          <FieldDescription>
-            目前只有 OpenAI 兼容的一种，选了就会按它拼请求。
-          </FieldDescription>
         </Field>
 
         <Field className="gap-1.5">
@@ -758,21 +751,13 @@ function ProviderForm({
               {revealKey ? <EyeOffIcon /> : <EyeIcon />}
             </Button>
           </div>
-          <FieldDescription>
-            只写不读：服务端只回传形如{" "}
-            <code className="font-mono">sk-…a1b2</code> 的掩码。本地的 LM
-            Studio 之类如果不校验密钥，这里留空即可。
-          </FieldDescription>
+          <FieldDescription>只写不读，保存后只回显掩码。</FieldDescription>
         </Field>
 
         <div className="flex min-w-0 flex-col gap-2 border-t border-border/60 pt-3">
           <div className="flex flex-wrap items-start justify-between gap-2">
             <div className="min-w-0">
               <p className="text-[13px] leading-snug">模型目录</p>
-              <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
-                从上游的 <code className="font-mono">/v1/models</code>{" "}
-                拉一份候选，勾选后「更新列表」才会写进要提交的清单。
-              </p>
             </div>
             <Button
               type="button"
@@ -897,9 +882,6 @@ function ProviderForm({
           {mergedModels.length === 0 ? (
             <div className="flex flex-col gap-1 rounded-xl border border-dashed border-border/60 px-3 py-3">
               <p className="text-[13px] leading-snug">还没有任何模型</p>
-              <p className="text-xs leading-relaxed text-muted-foreground">
-                模型选择器中将不显示任何模型；目录外 ID 仍可直接发送。
-              </p>
             </div>
           ) : (
             <div className="flex flex-wrap items-center gap-1">
@@ -972,10 +954,7 @@ function ProviderForm({
                   className="min-h-20 font-mono text-[11px]"
                 />
                 <p className="text-[11px] leading-relaxed text-muted-foreground">
-                  目录外的 ID 也能直接用：LM Studio 的{" "}
-                  <code className="font-mono">/v1/models</code>{" "}
-                  不区分 embedding / rerank / chat，漏掉的模型在这里补。
-                  保存时合并进列表（已解析 {manualIds.length} 个）。
+                  目录外的 ID 也能用（已解析 {manualIds.length} 个）。
                 </p>
               </div>
             </CollapsibleContent>

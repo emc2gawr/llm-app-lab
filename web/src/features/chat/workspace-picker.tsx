@@ -212,11 +212,7 @@ export function WorkspacePicker({ className }: { className?: string }) {
 
         <div className="px-2 pb-1.5">
           <p className="text-[11px] text-muted-foreground leading-relaxed">
-            模型只能读写这个目录里的文件。设置之后会多出三个工具：
-            <span className={mono}> list_directory</span>、
-            <span className={mono}> read_file</span>、
-            <span className={mono}> search_files</span>、
-            <span className={mono}> search_content</span>。
+            模型只能读写这个目录里的文件。
           </p>
           {path ? (
             <p
@@ -255,7 +251,7 @@ export function WorkspacePicker({ className }: { className?: string }) {
               }}
             />
             <p className="text-[11px] text-muted-foreground leading-relaxed">
-              会建在应用数据目录的 workspaces/ 下，不需要填路径。
+              建在 workspaces/ 下。
             </p>
             {error ? (
               <p className="text-[11px] text-red-600 leading-relaxed dark:text-red-400">

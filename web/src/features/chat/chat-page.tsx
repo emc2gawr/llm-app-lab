@@ -373,7 +373,7 @@ export function ChatPage() {
             className="min-h-0 flex-1 overflow-y-auto"
             onScroll={handleScroll}
           >
-            <div className="mx-auto w-full max-w-[36rem] px-6 pt-6 pb-40">
+            <div className="mx-auto flex w-full max-w-[36rem] flex-col gap-6 px-6 pt-6 pb-40">
               {turns.map((turn, index) => (
                 <TurnRow
                   key={turn.id}
@@ -424,11 +424,11 @@ export function ChatPage() {
             <h2 className="text-center text-[28px] leading-tight font-medium tracking-tight">
               你好，我是 LLM App Lab
             </h2>
-            <p className="text-muted-foreground mt-2.5 text-center text-[13px] leading-relaxed">
-              {mode === "task"
-                ? "现在是任务模式：模型会自己决定要不要查知识库、算数、读写文件，也能在沙箱里真跑一段代码、读回报错再改。"
-                : "现在是对话模式：纯聊天，模型不会调用任何工具。"}
-            </p>
+            {mode === "task" ? (
+              <p className="text-muted-foreground mt-2.5 text-center text-[13px] leading-relaxed">
+                能查知识库、读写文件、跑代码
+              </p>
+            ) : null}
             {/* mt-7：输入框贴着问候语，不是钉在底边。 */}
             <div className="mt-7">{composer}</div>
             <EmptyHeroSuggestions mode={mode} onPick={setDraft} />

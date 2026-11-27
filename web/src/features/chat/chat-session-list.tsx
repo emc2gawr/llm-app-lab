@@ -191,9 +191,6 @@ export function ChatSessionNav() {
             <p className="text-[11px] text-muted-foreground leading-relaxed">
               话题列表没读出来（{sessions.error.displayMessage}）
             </p>
-            <p className="text-[11px] text-muted-foreground/70 leading-relaxed">
-              不影响聊天，只是这些对话暂时看不到。
-            </p>
             <Button
               variant="outline"
               size="xs"
@@ -207,7 +204,7 @@ export function ChatSessionNav() {
 
         {sessions.phase === "ready" && total === 0 ? (
           <p className="px-2.5 py-2 text-[11px] text-muted-foreground leading-relaxed">
-            还没有存下来的对话。发出第一条消息就会自动保存。
+            还没有保存的对话。
           </p>
         ) : null}
 

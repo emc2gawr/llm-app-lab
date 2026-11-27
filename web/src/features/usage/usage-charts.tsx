@@ -96,7 +96,6 @@ export function UsageCharts({ usage }: { usage: UsageSnapshot }) {
     return (
       <StateEmpty
         title="还没有调用记录"
-        description="随便发一次对话或检索就会出现在这里。"
       />
     )
   }
@@ -107,7 +106,6 @@ export function UsageCharts({ usage }: { usage: UsageSnapshot }) {
     return (
       <StateEmpty
         title="调用还不够画走势"
-        description="再有几次调用，这里就会出现累积成本与单次延迟的曲线。"
       />
     )
   }

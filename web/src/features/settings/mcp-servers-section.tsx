@@ -150,16 +150,6 @@ export function McpServersSection() {
 
   return (
     <div className="flex flex-col gap-4">
-      <p className="text-muted-foreground text-xs leading-relaxed">
-        MCP 服务器是{" "}
-        <span className="text-foreground">别人做好的一套工具</span>
-        ，接进来之后模型会自动发现并调用它们。工具名带{" "}
-        <code className={cn(mono, "rounded bg-foreground/[0.06] px-1 py-0.5")}>
-          mcp__&lt;服务器&gt;__
-        </code>{" "}
-        前缀，所以两台服务器有同名工具也不会打架。
-      </p>
-
       {problems.length > 0 ? (
         <div className="flex flex-col gap-1 rounded-xl bg-red-500/[0.06] px-3 py-2.5">
           <span className="flex items-center gap-1.5 text-xs font-medium text-red-600 dark:text-red-400">
@@ -241,17 +231,11 @@ export function McpServersSection() {
 
       <Separator className="bg-border/60" />
 
-      <div className="flex flex-col gap-1">
-        <span className="text-[11px] text-muted-foreground/70">
-          配置文件（想手改的话）：{" "}
-          <code className={cn(mono, "break-all text-muted-foreground")}>
-            {config_path}
-          </code>
-        </span>
-        <span className="text-[11px] text-muted-foreground/70">
-          上限 {max_servers} 台。改动立刻生效，不需要重启应用。
-        </span>
-      </div>
+      <span className="text-[11px] text-muted-foreground/70">
+        <code className={cn(mono, "break-all text-muted-foreground")}>
+          {config_path}
+        </code>
+      </span>
     </div>
   )
 }
@@ -622,9 +606,9 @@ function McpServerForm({
               spellCheck={false}
               className="font-mono text-[13px]"
             />
-            <FieldDescription className="text-xs leading-relaxed">
+            <FieldDescription>
               {editing !== null
-                ? "标识建好之后不能改（工具名带着它）。"
+                ? "建好后不能改。"
                 : "小写字母开头，只能用字母、数字、连字符。"}
             </FieldDescription>
           </Field>
@@ -642,9 +626,7 @@ function McpServerForm({
               placeholder="本地文件"
               autoComplete="off"
             />
-            <FieldDescription className="text-xs leading-relaxed">
-              留空就用标识。
-            </FieldDescription>
+            <FieldDescription>留空就用标识。</FieldDescription>
           </Field>
         </div>
 
@@ -671,11 +653,9 @@ function McpServerForm({
                 ))}
               </SelectContent>
             </Select>
-            <FieldDescription className="text-xs leading-relaxed">
-              {editing !== null
-                ? "连接方式不能改，想换就删了重建。"
-                : "本地进程适合 `npx` 那类命令行服务器。"}
-            </FieldDescription>
+            {editing !== null ? (
+              <FieldDescription>建好后不能改，要换就删了重建。</FieldDescription>
+            ) : null}
           </Field>
 
           <Field>
@@ -701,9 +681,6 @@ function McpServerForm({
                 ))}
               </SelectContent>
             </Select>
-            <FieldDescription className="text-xs leading-relaxed">
-              只标用途，不改变执行方式（写类工具仍要单独审批）。
-            </FieldDescription>
           </Field>
         </div>
 
@@ -724,9 +701,7 @@ function McpServerForm({
                 spellCheck={false}
                 className="font-mono text-[13px]"
               />
-              <FieldDescription className="text-xs leading-relaxed">
-                会直接在这个机器上执行。不要填来路不明的命令。
-              </FieldDescription>
+              <FieldDescription>会直接在本机执行。</FieldDescription>
             </Field>
 
             <Field>
@@ -744,9 +719,7 @@ function McpServerForm({
                 spellCheck={false}
                 className="min-h-16 resize-y font-mono text-[11px]"
               />
-              <FieldDescription className="text-xs leading-relaxed">
-                每个参数单独一行，不会被按空格再切一次（路径里有空格也不会散）。
-              </FieldDescription>
+              <FieldDescription>每行一个，不按空格再拆。</FieldDescription>
             </Field>
 
             <Field>
@@ -765,9 +738,7 @@ function McpServerForm({
                 spellCheck={false}
                 className="min-h-14 resize-y font-mono text-[11px]"
               />
-              <FieldDescription className="text-xs leading-relaxed">
-                密钥只写不读，保存后只回显末四位。
-              </FieldDescription>
+              <FieldDescription>只写不读，保存后只回显末四位。</FieldDescription>
               {hasSavedEnv ? (
                 <div className="flex items-center gap-2">
                   <span className="text-[11px] text-muted-foreground">
@@ -811,9 +782,7 @@ function McpServerForm({
               spellCheck={false}
               className="font-mono text-[13px]"
             />
-            <FieldDescription className="text-xs leading-relaxed">
-              远程 HTTP 端点。地址里的密钥参数会打码显示。
-            </FieldDescription>
+            <FieldDescription>地址里的密钥会打码显示。</FieldDescription>
           </Field>
         )}
 
@@ -828,9 +797,6 @@ function McpServerForm({
           >
             {enabled ? "已启用" : "已停用"}
           </Button>
-          <FieldDescription className="text-xs leading-relaxed">
-            停用后不连接、不注册工具，配置仍然保留。
-          </FieldDescription>
         </Field>
 
         {error !== null ? <FieldError>{error}</FieldError> : null}

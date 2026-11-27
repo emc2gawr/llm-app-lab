@@ -153,7 +153,6 @@ export function SearchSection({
           <StateEmpty
             icon={<SearchXIcon />}
             title="没有命中"
-            description="换个说法试试。"
           />
         ) : (
           <div className="flex flex-col gap-2 duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] motion-safe:animate-in motion-safe:fade-in motion-reduce:animate-none">
@@ -173,8 +172,7 @@ export function SearchSection({
         <StateEmpty
           icon={<SearchIcon />}
           title="输入检索词开始搜索"
-          description="支持混合、纯向量、纯关键词三种模式。"
-        />
+          />
       ) : null}
     </div>
   )

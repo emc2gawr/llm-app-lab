@@ -43,7 +43,6 @@ export function AskPage() {
           看起来像谁都不属于。 */}
       <PageHeader
         title="问答"
-        description="答案强制带引用；索引模型固定，生成模型可换。"
         className="[&_h1]:text-[19px]"
       />
       <div className="mt-2">

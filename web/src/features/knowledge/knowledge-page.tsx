@@ -56,9 +56,7 @@ export function KnowledgePage() {
   // 份数只在 ready 时是真话：loading 时还没有数据，error 时上一份数据也可能
   // 已经过期。`undefined` 让 description 消失，而不是显示一个会骗人的数字。
   const description =
-    state.phase === "ready"
-      ? `${formatInt(state.total)} 份文档，入库后可被检索与问答命中`
-      : "上传语料，管理已入库的文档"
+    state.phase === "ready" ? `${formatInt(state.total)} 份文档` : undefined
 
   return (
     <div className="mx-auto flex w-full max-w-[52rem] flex-col px-6 pb-16 pt-4">

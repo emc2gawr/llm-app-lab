@@ -76,7 +76,6 @@ function ModelRows({ byModel }: { byModel: Record<string, ModelUsage> }) {
     return (
       <StateEmpty
         title="还没有模型调用"
-        description="每调用一次模型，这里就会多一行用量。"
       />
     )
   }
@@ -129,7 +128,6 @@ function RecentRows({ recent }: { recent: RecentUsage[] }) {
     return (
       <StateEmpty
         title="还没有调用记录"
-        description="随便发一次对话或检索就会出现在这里。"
       />
     )
   }
@@ -189,18 +187,12 @@ export function UsageTables({ usage }: { usage: UsageSnapshot }) {
         <h3 className="mb-1 text-[13.5px] font-medium tracking-tight">
           按模型
         </h3>
-        <p className="mb-2 text-xs text-muted-foreground">
-          按成本排序；没有价格表可查的模型成本记 0，排在最后。
-        </p>
         <ModelRows byModel={usage.by_model} />
       </section>
       <section className="min-w-0">
         <h3 className="mb-1 text-[13.5px] font-medium tracking-tight">
           最近调用
         </h3>
-        <p className="mb-2 text-xs text-muted-foreground">
-          最新 20 条，最新的在最上面。
-        </p>
         <RecentRows recent={usage.recent} />
       </section>
     </div>

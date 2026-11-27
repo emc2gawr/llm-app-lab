@@ -154,10 +154,7 @@ export function UsageSection() {
   return (
     <div className="flex min-w-0 flex-col gap-6">
       <div className="flex items-start justify-between gap-3">
-        <SettingsPageHeader
-          title="使用量与账单"
-          description="本进程启动以来的累计。重启归零——这里没有持久化账本。"
-        />
+        <SettingsPageHeader title="使用量与账单" />
         <div className="flex shrink-0 flex-col items-end gap-1">
           <Button
             type="button"

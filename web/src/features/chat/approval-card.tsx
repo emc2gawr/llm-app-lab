@@ -151,7 +151,7 @@ export function ApprovalCard({
             <code className={cn(mono, "text-foreground/70")}>
               {request.toolName}
             </code>
-            。批准只对这一次生效；拒绝之后它不会重试，也不会换个写法重来。
+            。批准只对这一次生效。
           </p>
         </div>
       </div>

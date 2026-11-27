@@ -32,7 +32,7 @@ import { cn } from "cn"
 
 import { costText, type UsageState } from "@/features/usage/use-usage-data"
 
-/** 一格：微标签 + 大数字 + 一行说明。 */
+/** 一格：微标签 + 大数字 + 一行可选的数据注解。 */
 function KpiCell({
   label,
   value,
@@ -42,7 +42,7 @@ function KpiCell({
 }: {
   label: string
   value: string
-  note: string
+  note?: string
   danger?: boolean
   loading?: boolean
 }) {
@@ -68,12 +68,16 @@ function KpiCell({
             {value}
           </span>
           {/* 固定行高：六格说明有长有短，缺一行会让下面的内容跟着错位。 */}
-          <p
-            className="mt-1 h-3 truncate text-[11px] leading-none text-muted-foreground/60"
-            title={note}
-          >
-            {note}
-          </p>
+          {note ? (
+            <p
+              className="mt-1 h-3 truncate text-[11px] leading-none text-muted-foreground/60"
+              title={note}
+            >
+              {note}
+            </p>
+          ) : (
+            <span className="mt-1 block h-3" aria-hidden />
+          )}
         </>
       )}
     </div>
@@ -118,7 +122,6 @@ export function UsageKpiStrip({ state }: { state: UsageState }) {
         label="请求数"
         loading={loading}
         value={usage ? formatInt(usage.requests) : "—"}
-        note="本进程累计"
       />
       <KpiCell
         label="累计成本"
@@ -128,10 +131,10 @@ export function UsageKpiStrip({ state }: { state: UsageState }) {
         }
         note={
           !hasData
-            ? " "
+            ? undefined
             : usage && usage.cost_usd === 0 && usage.total_tokens > 0
               ? "价格表未收录这些模型"
-              : "按 pricing.json 计价"
+              : undefined
         }
       />
       <KpiCell
@@ -141,7 +144,7 @@ export function UsageKpiStrip({ state }: { state: UsageState }) {
         note={
           usage
             ? `入 ${formatInt(usage.prompt_tokens)} · 出 ${formatInt(usage.completion_tokens)}`
-            : " "
+            : undefined
         }
       />
       <KpiCell
@@ -150,10 +153,10 @@ export function UsageKpiStrip({ state }: { state: UsageState }) {
         value={cacheRate === null ? "—" : formatPct(cacheRate)}
         note={
           !hasData
-            ? " "
+            ? undefined
             : cachedTokens > 0
               ? `${formatInt(cachedTokens)} 个 token 走缓存`
-              : "没有走缓存的调用"
+              : undefined
         }
       />
       <KpiCell
@@ -162,10 +165,10 @@ export function UsageKpiStrip({ state }: { state: UsageState }) {
         value={averageLatency === null ? "—" : formatMs(averageLatency)}
         note={
           !hasData
-            ? " "
+            ? undefined
             : latencies.length > 0
               ? `最近 ${formatInt(latencies.length)} 次`
-              : "还没有调用"
+              : undefined
         }
       />
       <KpiCell
@@ -178,9 +181,9 @@ export function UsageKpiStrip({ state }: { state: UsageState }) {
         }
         note={
           !hasData
-            ? " "
+            ? undefined
             : breakers.length === 0
-              ? "没有注册熔断器"
+              ? undefined
               : `正常 ${formatInt(closedBreakers)} · 试探 ${formatInt(halfOpenBreakers)}`
         }
         // 颜色只标状态：有熔断才是红，全关着就用默认前景色。

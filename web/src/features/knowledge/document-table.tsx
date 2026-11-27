@@ -172,7 +172,7 @@ export function DocumentTable({
     return (
       <StateEmpty
         title="知识库还是空的"
-        description="先上传一份文档：PDF / DOCX / PPTX / 图片都可以，最大 20 MB。"
+        description="PDF / DOCX / PPTX / 图片，最大 20 MB"
       />
     )
   }
@@ -292,13 +292,11 @@ export function DocumentTable({
                         </AlertDialogTitle>
                         <AlertDialogDescription>
                           「{item.display_name}」连同 {formatInt(item.chunk_count)}{" "}
-                          个切片会一起删掉，之后检索不会再命中它。
-                          <br />
-                          磁盘上的原文件
+                          个切片会一起删掉。磁盘上的原文件
                           <span className="font-medium text-foreground">
                             不会
                           </span>
-                          被删除 —— 删除的语义是「从知识库里摘掉」，不是「销毁原件」。
+                          被删除。
                         </AlertDialogDescription>
                       </AlertDialogHeader>
                       <AlertDialogFooter>

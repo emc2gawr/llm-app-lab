@@ -138,9 +138,6 @@ export function AskSection({
               <span className="ml-1.5 text-border">·</span>
             </span>
           ) : null}
-          <span className="min-w-0 truncate">
-            答案由库内原文支撑，引用可回溯到页
-          </span>
         </div>
         <button
           type="button"
@@ -248,7 +245,6 @@ export function AskSection({
         <StateEmpty
           icon={<MessageCircleIcon />}
           title="输入问题开始提问"
-          description="回答会附上原文引用。"
         />
       ) : null}
     </div>
@@ -326,7 +322,7 @@ function AnswerSignals({ data }: { data: AskResponse }) {
           <CircleSlashIcon />
           <AlertTitle>知识库里没有足够依据</AlertTitle>
           <AlertDescription title={data.reason ?? undefined}>
-            没有检索到相关内容，换一个问法可能更好。
+            换一个问法试试。
           </AlertDescription>
         </Alert>
       ) : null}
@@ -335,7 +331,6 @@ function AnswerSignals({ data }: { data: AskResponse }) {
         <Alert>
           <TriangleAlertIcon />
           <AlertTitle>依据不足</AlertTitle>
-          <AlertDescription>回答中没有引用到足够的内容。</AlertDescription>
         </Alert>
       ) : null}
 
@@ -343,7 +338,6 @@ function AnswerSignals({ data }: { data: AskResponse }) {
         <Alert>
           <TriangleAlertIcon />
           <AlertTitle>没有引用来源</AlertTitle>
-          <AlertDescription>这条回答没有引用任何原文。</AlertDescription>
         </Alert>
       ) : null}
 

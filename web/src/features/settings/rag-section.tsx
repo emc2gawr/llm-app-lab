@@ -76,42 +76,20 @@ const CHIPS_BEFORE_FOLD = 6
 type EmbeddingOption = {
   value: RagEmbeddingProvider
   label: string
-  hint: string
 }
 
 const EMBEDDING_OPTIONS: EmbeddingOption[] = [
-  {
-    value: "api",
-    label: "云端 API",
-    hint: "走远程 OpenAI 兼容的 embeddings 接口：质量最好，按量计费，依赖网络。",
-  },
-  {
-    value: "local",
-    label: "本地服务",
-    hint: "本机跑的推理服务（LM Studio / Ollama）：不出网，首次加载模型较慢。",
-  },
-  {
-    value: "hash",
-    label: "离线确定性",
-    hint: "不调模型，纯哈希向量。只够冒烟测试跑通链路，检索质量很低。",
-  },
+  { value: "api", label: "云端 API" },
+  { value: "local", label: "本地服务" },
+  { value: "hash", label: "离线确定性" },
 ]
 
 const RERANK_OPTIONS: Array<{
   value: RagRerankProvider
   label: string
-  hint: string
 }> = [
-  {
-    value: "api",
-    label: "云端 API",
-    hint: "远程 rerank 接口，精度高、按量计费。",
-  },
-  {
-    value: "local",
-    label: "本地服务",
-    hint: "本机推理服务，不出网；小模型在本地跑通常够用。",
-  },
+  { value: "api", label: "云端 API" },
+  { value: "local", label: "本地服务" },
 ]
 
 /**
@@ -230,10 +208,7 @@ export function RagSection() {
   if (state.phase === "loading") {
     return (
       <div className="flex min-w-0 flex-col gap-6">
-        <SettingsPageHeader
-          title="向量与精排"
-          description="决定入库和检索用哪个模型。改了 embedding 之后，库里的旧向量会与新查询不在同一空间，需要重灌。"
-        />
+        <SettingsPageHeader title="向量与精排" />
         <StateLoading rows={4} />
       </div>
     )
@@ -242,10 +217,7 @@ export function RagSection() {
   if (state.phase === "error") {
     return (
       <div className="flex min-w-0 flex-col gap-6">
-        <SettingsPageHeader
-          title="向量与精排"
-          description="决定入库和检索用哪个模型。改了 embedding 之后，库里的旧向量会与新查询不在同一空间，需要重灌。"
-        />
+        <SettingsPageHeader title="向量与精排" />
         <StateError
           error={state.error}
           onRetry={refresh}
@@ -389,21 +361,11 @@ function RagEditor({
     setRerankDiscovery({ phase: "idle" })
   }
 
-  const embeddingHint =
-    EMBEDDING_OPTIONS.find((item) => item.value === draft.embedding_provider)
-      ?.hint ?? ""
-  const rerankHint =
-    RERANK_OPTIONS.find((item) => item.value === draft.rerank_provider)?.hint ??
-    ""
-
   return (
     <div className="flex min-w-0 flex-col">
       <SettingsStack>
         <div className="flex items-start justify-between gap-3">
-          <SettingsPageHeader
-            title="向量与精排"
-            description="决定入库和检索用哪个模型。改了 embedding 之后，库里的旧向量会与新查询不在同一空间，需要重灌。"
-          />
+          <SettingsPageHeader title="向量与精排" />
           {data.overridden.length > 0 ? (
             <span
               className="mt-0.5 inline-flex shrink-0 items-center rounded-full bg-foreground/[0.06] px-2 py-0.5 text-[11px] leading-none text-muted-foreground"
@@ -416,15 +378,8 @@ function RagEditor({
 
         <IndexStatusBlock data={data} />
 
-        <SettingsGroup
-          title="向量模型"
-          description="入库与查询都用它。换了之后需要重灌，否则新旧向量不在同一空间。"
-        >
-          <SettingsRow
-            label="后端"
-            description="embedding 从哪儿来。"
-            align="start"
-          >
+        <SettingsGroup title="向量模型">
+          <SettingsRow label="后端" align="start">
             {data.overridden.includes("embedding_provider") ? (
               <span className="inline-flex h-5 shrink-0 items-center rounded-full bg-foreground/[0.06] px-2 text-[11px] leading-none text-muted-foreground">
                 已覆盖
@@ -450,17 +405,10 @@ function RagEditor({
                   ))}
                 </SelectContent>
               </Select>
-              <p className="text-[11px] leading-relaxed text-muted-foreground">
-                {embeddingHint}
-              </p>
             </div>
           </SettingsRow>
 
-          <SettingsRow
-            label="模型名"
-            description="真正会调用的那个模型。清空并保存 = 回落到 .env 的默认值。"
-            align="start"
-          >
+          <SettingsRow label="模型名" align="start">
             {data.overridden.includes("embedding_model") ? (
               <StaleOverride
                 busy={saving}
@@ -504,30 +452,15 @@ function RagEditor({
             </div>
           </SettingsRow>
 
-          <SettingsRow
-            label="维度"
-            description={
-              <>
-                表结构写死{" "}
-                <code className="font-mono">vector({data.dim})</code>
-                ，换维度要新增迁移并重灌全部向量 —— 这里不给改。
-              </>
-            }
-          >
+          <SettingsRow label="维度" description="表结构固定，换维度要迁移并重灌。">
             <span className="font-mono text-[13px] tabular-nums">
               {data.dim} 维
             </span>
           </SettingsRow>
         </SettingsGroup>
 
-        <SettingsGroup
-          title="精排模型"
-          description="可选增强：精排失败时自动降级到粗排结果，不会让检索报错。"
-        >
-          <SettingsRow
-            label="启用精排"
-            description="关掉后检索只用粗排；下面的后端与模型会保留但不生效。"
-          >
+        <SettingsGroup title="精排模型">
+          <SettingsRow label="启用精排">
             <Switch
               checked={draft.rerank_enabled}
               onCheckedChange={(checked) => {
@@ -539,7 +472,6 @@ function RagEditor({
 
           <SettingsRow
             label="后端"
-            description="精排服务在哪儿。"
             align="start"
             className={cn(!draft.rerank_enabled && "opacity-50")}
           >
@@ -568,15 +500,11 @@ function RagEditor({
                   ))}
                 </SelectContent>
               </Select>
-              <p className="text-[11px] leading-relaxed text-muted-foreground">
-                {rerankHint}
-              </p>
             </div>
           </SettingsRow>
 
           <SettingsRow
             label="模型名"
-            description="清空并保存 = 回落到 .env 的默认值。"
             align="start"
             className={cn(!draft.rerank_enabled && "opacity-50")}
           >
@@ -630,7 +558,6 @@ function RagEditor({
 
           <SettingsRow
             label="候选条数"
-            description="粗排取前 N 条送精排。20 是成本/覆盖率的平衡点；调大覆盖更全，但每次检索更慢也更贵。"
             className={cn(!draft.rerank_enabled && "opacity-50")}
           >
             <Input
@@ -707,9 +634,7 @@ function IndexStatusBlock({ data }: { data: RagSettingsResponse }) {
           <StatusDot state="ok" label="索引与配置一致" />
         </span>
         <SettingsNote tone="success">
-          库里 {index.documents} 份文档都是用{" "}
-          <code className="font-mono text-[11px]">{data.embedding_model}</code>{" "}
-          算的，与当前配置一致。
+          索引与配置一致（{index.documents} 份文档）
         </SettingsNote>
       </div>
     )
@@ -722,10 +647,10 @@ function IndexStatusBlock({ data }: { data: RagSettingsResponse }) {
           <StatusDot state="missing" label="索引与配置不一致" />
         </span>
         <SettingsNote tone="warning">
-          库里 {index.documents} 份文档里有旧模型算的向量（
-          {index.models.join("、")}），与当前的{" "}
+          库里 {index.documents} 份文档用的是{" "}
+          {index.models.join("、")}，与当前的{" "}
           <code className="font-mono text-[11px]">{data.embedding_model}</code>{" "}
-          不一致。检索排序会变成噪声，需要重灌全部向量才能恢复。重建：
+          不一致，排序会变成噪声。重灌：
           <code className="font-mono text-[11px]">
             python scripts/index_corpus.py --reset-index
           </code>
@@ -739,10 +664,7 @@ function IndexStatusBlock({ data }: { data: RagSettingsResponse }) {
       <span className="mt-1.5 shrink-0">
         <StatusDot state="unknown" />
       </span>
-      <SettingsNote>
-        数据库未连接，无法核对库里向量的来源 —— 这一页的配置照样可以改，但
-        「改了之后排序会不会变噪声」在这里判断不了。
-      </SettingsNote>
+      <SettingsNote>数据库未连接，无法核对向量来源。</SettingsNote>
     </div>
   )
 }
@@ -820,8 +742,7 @@ function CandidateList({
   return (
     <div className="flex min-w-0 flex-col gap-1.5">
       <p className="text-[11px] leading-relaxed text-muted-foreground">
-        上游返回 {models.length} 个模型（不区分 embedding / rerank / chat），
-        点一个填进去：
+        上游返回 {models.length} 个，点一个填入：
       </p>
       <div className="flex flex-wrap gap-1">
         {visible.map((model) => (

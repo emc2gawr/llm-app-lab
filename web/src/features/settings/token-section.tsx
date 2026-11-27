@@ -22,7 +22,6 @@ import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
 import {
   Field,
-  FieldDescription,
   FieldGroup,
   FieldLabel,
 } from "@/components/ui/field"
@@ -54,10 +53,7 @@ export function TokenSection() {
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <SettingsStack>
-        <SettingsPageHeader
-          title="访问令牌"
-          description="后端启用了鉴权时，受保护接口需要这个令牌。它只存在这台浏览器里。"
-        />
+        <SettingsPageHeader title="访问令牌" />
 
         <FieldGroup className="gap-4">
           <Field className="gap-1.5">
@@ -93,9 +89,6 @@ export function TokenSection() {
                 {revealed ? <EyeOffIcon /> : <EyeIcon />}
               </Button>
             </div>
-            <FieldDescription className="text-xs leading-relaxed">
-              仅保存在当前浏览器，用于访问受保护接口。
-            </FieldDescription>
           </Field>
 
           <Field orientation="horizontal" className="gap-2">

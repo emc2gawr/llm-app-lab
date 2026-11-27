@@ -186,7 +186,7 @@ function describeError(error: ApiError): {
       return {
         icon: <CircleAlertIcon />,
         title: "所选模型不可用",
-        hint: "这个模型所属的提供商可能已被删除，请在输入框下方换一个模型。",
+        hint: "提供商可能已被删除，换一个模型。",
         canRetry: false,
         needsToken: false,
       }

@@ -48,7 +48,6 @@ export function RagPage() {
       {/* 标题与索引说明绑成一组：说明行是标题的注解，不是独立的一块。 */}
       <PageHeader
         title="检索"
-        description="只跑召回与精排，不生成回答。用来调参和核对命中。"
         className="[&_h1]:text-[19px]"
         actions={
           // 页头右侧的次级入口：用 `ghostButton` 的 hover/按压手感，
