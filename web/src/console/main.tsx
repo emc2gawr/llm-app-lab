@@ -4,16 +4,17 @@ import { createRoot } from "react-dom/client"
 import "../index.css"
 import { ThemedToaster } from "@/components/themed-toaster"
 import { ThemeProvider } from "@/components/theme-provider"
+import { ConsoleApp } from "./app"
 
 // 控制台（网关管理台）的第二个入口。样式与主题和聊天页共用 `index.css` 与
 // `ThemeProvider`，所以两边的视觉变量天然一致 —— 首屏防闪靠 `console.html` 里的
 // 同步脚本（React 渲染出来的 script 不会被执行）。
-//
-// P0 任务 2 的临时骨架：任务 3 换成 `<ConsoleApp />`（hash 路由 + 七页）。
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
+    {/* 与 `main.tsx` 同序：ThemeProvider 在最外层（运行期切换主题），Toaster 挂在
+        页面之外（任何页面都能弹 toast，且不参与布局）。 */}
     <ThemeProvider>
-      <div className="p-6 text-sm">控制台骨架</div>
+      <ConsoleApp />
       <ThemedToaster />
     </ThemeProvider>
   </StrictMode>
