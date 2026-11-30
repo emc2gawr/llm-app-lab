@@ -24,4 +24,22 @@ uv run mypy src tests
 echo "==> pytest + coverage gate"
 uv run pytest --cov
 
+# 控制台是第二个前端入口：构建失败/产物 base 不对，`/console/` 就是白屏 404，
+# 而后端测试全绿 —— 这类问题只能靠这一步拦。放在 pytest 之后：后端测试不需要它，
+# 先跑快的、再看慢的。
+echo "==> console build"
+if ! command -v pnpm > /dev/null 2>&1; then
+  if [ -x "$HOME/.local/node/bin/pnpm" ]; then
+    export PATH="$HOME/.local/node/bin:$PATH"
+  else
+    echo "ERROR: 找不到 pnpm。装 node 后重试（CI 里由 setup-node 提供）。" >&2
+    exit 1
+  fi
+fi
+( cd web && pnpm build:console )
+if ! grep -q '="./' web/dist-console/index.html; then
+  echo "ERROR: web/dist-console/index.html 里的资源路径不是相对路径（base 必须是 \"./\"）。" >&2
+  exit 1
+fi
+
 echo "==> ALL CHECKS PASSED"

@@ -63,6 +63,10 @@ ARG VITE_BASE=/app/
 ENV VITE_BASE=${VITE_BASE}
 RUN pnpm build
 
+# 控制台是第二个入口：独立配置、独立产物（`dist-console`，base 相对路径）。
+# runtime 里没有 node，所以必须在同一个 web stage 里构建好、再整目录拷过去。
+RUN pnpm build:console
+
 # ---------------- runtime ----------------
 FROM python:${PYTHON_VERSION}-slim AS runtime
 
@@ -81,10 +85,14 @@ COPY --from=builder --chown=app:app /app/.venv /app/.venv
 # 前端静态产物。必须放在 `USER app` 之前：COPY 以 root 执行，
 # --chown 把属主交给 app，之后 app 用户才能读到（放在 USER app 之后就得靠 root 补权限）。
 COPY --from=web --chown=app:app /web/dist /app/web/dist
+# 控制台静态产物（挂 /console）。同样必须在 USER app 之前拷。
+COPY --from=web --chown=app:app /web/dist-console /app/web/dist-console
 
 # 告诉后端去哪里找产物。不能靠 `Path(__file__).parents[3]`：容器里 .venv 装在
 # site-packages 下，那个路径算出来是 /app/.venv/lib/python3.12，不是仓库根。
 ENV WEB_DIST=/app/web/dist
+# 同一个理由：安装版布局下 paths.console_assets_dir() 算不到末级目录，只能由环境变量指。
+ENV CONSOLE_DIST=/app/web/dist-console
 
 USER app
 EXPOSE 8000

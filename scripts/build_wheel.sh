@@ -14,6 +14,11 @@
 #   1. 拷 `web/dist` -> `src/lab/web_dist/`（本脚本做）
 #   2. `paths.web_assets_dir()` 在安装版下指 `lab/web_dist`（paths.py 做，已实现）
 #
+# 控制台（`/console`）是第二个独立前端入口，契约一模一样，只是目录名和 base 不同：
+#   `web/dist-console` -> `src/lab/web_dist_console/`（`paths.CONSOLE_ASSETS_DIRNAME`）。
+#   聊天页是绝对 base（`/app/`），控制台是相对 base（配置里写死 `base: "./"`）——
+#   所以两者的自检断言不同，不能互相套用。
+#
 # 同一类问题还有第二份资产：`compose.yaml` 和 `alembic/`（迁移脚本）。
 # 装成 wheel 之后仓库根不存在，`lab serve` 找不到 compose.yaml 就没法拉数据库，
 # `lab doctor` 读不到迁移脚本就没法判断 schema 新旧 —— 而且都是**静默缺席**：
@@ -55,12 +60,18 @@ done
 # 目录名不在这里写死：从 `lab.paths` 取，避免脚本和 WEB_ASSETS_DIRNAME 漂移。
 WEB_ASSETS_DIR="$(uv run --quiet python -c 'import lab.paths; print(lab.paths.WEB_ASSETS_DIRNAME)')"
 DEST="src/lab/${WEB_ASSETS_DIR}"
+CONSOLE_ASSETS_DIR="$(uv run --quiet python -c 'import lab.paths; print(lab.paths.CONSOLE_ASSETS_DIRNAME)')"
+CONSOLE_DEST="src/lab/${CONSOLE_ASSETS_DIR}"
 
 echo "########## 1/5 构建前端 ##########"
 if [ "$SKIP_WEB" = "1" ]; then
   echo "已指定 --skip-web，复用现有 web/dist"
   if [ ! -f web/dist/index.html ]; then
     echo "ERROR: web/dist/index.html 不存在，--skip-web 不成立" >&2
+    exit 1
+  fi
+  if [ ! -f web/dist-console/index.html ]; then
+    echo "ERROR: web/dist-console/index.html 不存在，--skip-web 不成立" >&2
     exit 1
   fi
 else
@@ -78,6 +89,9 @@ else
   # 不设的话 index.html 里资源路径是 `/assets/xxx.js`，浏览器会去根路径找 → 整页白屏。
   # 这不是假设：本仓库现有 web/dist 里就是 `/app/assets/...`，改动它必须同步这里。
   ( cd web && VITE_BASE=/app/ pnpm exec vite build )
+  # 控制台是第二个入口：独立配置、独立产物（`vite.console.config.ts`）。
+  # base 写在配置文件里（相对路径），这里不递 VITE_BASE —— 递了也不生效。
+  ( cd web && pnpm build:console )
 fi
 
 # 产物路径自检：base 不对的话，打出来的包能装能起、页面一定白 —— 在构建期拦掉。
@@ -87,8 +101,16 @@ if ! grep -q '="/app/' web/dist/index.html; then
   exit 1
 fi
 
+# 控制台的自检同理，但断言的是相对路径：它的 base 是 "./"，
+# 写成 `/assets/...` 的话挂到 /console/ 下会去根路径找，整页白屏。
+if ! grep -q '="./' web/dist-console/index.html; then
+  echo "ERROR: web/dist-console/index.html 里的资源路径不是相对路径，控制台页面会白屏。" >&2
+  echo "       检查 web/vite.console.config.ts 的 base 是否仍为 \"./\"。" >&2
+  exit 1
+fi
+
 echo
-echo "########## 2/5 拷贝前端产物到 ${DEST}/ ##########"
+echo "########## 2/5 拷贝前端产物到 ${DEST}/ 与 ${CONSOLE_DEST}/ ##########"
 # 先删再拷：只覆盖不删的话，vite 换 hash 文件名后会留下上一版的孤儿文件，
 # 打进包里就是 20 个文件、其中一半永远不会被引用。
 rm -rf "$DEST"
@@ -100,6 +122,19 @@ dst_count="$(find "$DEST" -type f | wc -l)"
 echo "web/dist 文件数 = ${src_count}；${DEST} 文件数 = ${dst_count}"
 if [ "$src_count" != "$dst_count" ]; then
   echo "ERROR: 拷贝前后文件数不一致（${src_count} != ${dst_count}）" >&2
+  exit 1
+fi
+
+# 控制台产物同理：先删再拷（否则留下上一版 hash 的孤儿文件）+ 文件数断言。
+rm -rf "$CONSOLE_DEST"
+mkdir -p "$CONSOLE_DEST"
+cp -R web/dist-console/. "$CONSOLE_DEST/"
+
+console_src_count="$(find web/dist-console -type f | wc -l)"
+console_dst_count="$(find "$CONSOLE_DEST" -type f | wc -l)"
+echo "web/dist-console 文件数 = ${console_src_count}；${CONSOLE_DEST} 文件数 = ${console_dst_count}"
+if [ "$console_src_count" != "$console_dst_count" ]; then
+  echo "ERROR: 控制台拷贝前后文件数不一致（${console_src_count} != ${console_dst_count}）" >&2
   exit 1
 fi
 
@@ -133,7 +168,7 @@ echo "########## 5/5 校验 wheel 内容 ##########"
 # 这里刻意不用 `unzip -l`：WSL 默认不装 unzip，命令会失败，
 # 而 `grep -c` 在空输入上返回 0 —— 于是「检查失败」被读成「包里没有 web_dist」。
 # 用 python 的 zipfile 才没有这个歧义。
-uv run --quiet python - "$WEB_ASSETS_DIR" "$DEPLOY_DIR" <<'PY'
+uv run --quiet python - "$WEB_ASSETS_DIR" "$CONSOLE_ASSETS_DIR" "$DEPLOY_DIR" <<'PY'
 import glob
 import sys
 import tarfile
@@ -141,8 +176,10 @@ import zipfile
 from pathlib import Path
 
 assets_dirname = sys.argv[1]
-deploy_dirname = sys.argv[2]
+console_dirname = sys.argv[2]
+deploy_dirname = sys.argv[3]
 src = Path("web") / "dist"
+console_src = Path("web") / "dist-console"
 expected = {str(p.relative_to(src)) for p in src.rglob("*") if p.is_file()}
 
 wheels = sorted(glob.glob("dist/*.whl"))
@@ -171,6 +208,29 @@ for wheel in wheels:
         ok = False
     if not missing and not extra:
         print("  前端产物集合与 web/dist 完全一致")
+
+    # ---- 控制台产物：第二个前端入口，缺了它的表现是 /console/ 404 ----
+    console_prefix = f"lab/{console_dirname}/"
+    with zipfile.ZipFile(wheel) as zf:
+        got_console = {
+            n[len(console_prefix) :]
+            for n in zf.namelist()
+            if n.startswith(console_prefix) and not n.endswith("/")
+        }
+    expected_console = {
+        str(p.relative_to(console_src)) for p in console_src.rglob("*") if p.is_file()
+    }
+    missing_console = sorted(expected_console - got_console)
+    extra_console = sorted(got_console - expected_console)
+    print(f"  控制台：期望 {len(expected_console)} 个文件，包里 {len(got_console)} 个")
+    if missing_console:
+        print(f"  ERROR 控制台缺失：{missing_console}")
+        ok = False
+    if extra_console:
+        print(f"  ERROR 控制台多余（上一版的孤儿文件）：{extra_console}")
+        ok = False
+    if not missing_console and not extra_console:
+        print("  控制台产物集合与 web/dist-console 完全一致")
 
     # ---- 部署资产：缺了不会让安装失败，只会让 `lab serve` 退化成纯聊天 ----
     # 这类缺失最难发现（服务起得来、页面打得开、只是「知识库/检索/问答不可用」），
@@ -216,6 +276,18 @@ for sdist in sorted(glob.glob("dist/*.tar.gz")):
         ok = False
 
     with tarfile.open(sdist) as tf:
+        inner_console = [
+            m.name
+            for m in tf.getmembers()
+            if m.isfile() and f"src/lab/{console_dirname}/" in m.name
+        ]
+    if len(inner_console) != len(expected_console):
+        print(f"  ERROR sdist 里的控制台文件数与 web/dist-console 不一致（{len(inner_console)} != {len(expected_console)}）")
+        ok = False
+    else:
+        print(f"{sdist}  控制台文件 {len(inner_console)} 个")
+
+    with tarfile.open(sdist) as tf:
         inner_deploy = [
             m.name
             for m in tf.getmembers()
@@ -240,3 +312,4 @@ echo "下一步验收（必须用干净 venv，editable 安装会掩盖路径问
 echo "  python -m venv /tmp/a2venv && /tmp/a2venv/bin/pip install dist/*.whl"
 echo "  cd /tmp && LLM_API_KEY=sk-test /tmp/a2venv/bin/uvicorn lab.api.main:app --port 8000"
 echo "  → http://127.0.0.1:8000/app/  应能看到页面"
+echo "  → http://127.0.0.1:8000/console/  应能看到网关管理台"

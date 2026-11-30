@@ -21,9 +21,11 @@ env:
 
 jobs:
   check:
-    name: ruff + mypy + pytest
+    name: ruff + mypy + pytest + console build
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # 10 分钟本来是只跑 Python 的预算；加了前端构建（pnpm install + vite build）
+    # 之后不够用，留 15 分钟避免偶发超时被当成真失败。
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
 
@@ -40,6 +42,22 @@ jobs:
       - name: 安装依赖
         run: uv sync --frozen
 
+      # 前端构建（scripts/check.sh 最后一步）要 node + pnpm。
+      # 版本与 wheel job 钉的一致 —— 两边不同步的话，会出现「本地绿、CI 红」。
+      - name: 安装 node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: 安装 pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: "12.18.0"
+
+      - name: 安装前端依赖（check job）
+        working-directory: web
+        run: pnpm install --frozen-lockfile
+
       # 范围与 scripts/check.sh 一致（含 alembic/ 与 scripts/）：
       # 只查 src tests 时，scripts/ 里的格式问题在 CI 上不可见，
       # 会出现「本地绿 → pre-commit 又改一遍」的错配。
@@ -55,6 +73,12 @@ jobs:
       # 覆盖率门槛 60% 写在 pyproject.toml 的 fail_under，这里只是打开开关。
       - name: pytest（含覆盖率门槛）
         run: uv run pytest --cov
+
+      # 与 scripts/check.sh 的最后一步对齐：本地质量门里有控制台构建，
+      # CI 的 check job 也必须跑，否则「check.sh 全绿」在 CI 上不成立。
+      - name: 构建控制台（与 scripts/check.sh 一致）
+        working-directory: web
+        run: pnpm build:console
 
   docker:
     name: docker build
@@ -191,7 +215,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          uv run pytest tests/unit/test_paths.py tests/api/test_api_web.py --no-cov -rs \
+          uv run pytest tests/unit/test_paths.py tests/api/test_api_web.py tests/api/test_api_console.py --no-cov -rs \
             | tee /tmp/pytest-dist.log
           if grep -qE "[0-9]+ skipped" /tmp/pytest-dist.log; then
             echo "::error::web_dist 已生成，打包契约用例却仍被 skip"
@@ -220,8 +244,9 @@ jobs:
 
           code_health=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8123/healthz)
           code_app=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8123/app/)
+          code_console=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8123/console/)
           code_root=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8123/)
-          echo "/healthz=$code_health  /app/=$code_app  /=$code_root"
+          echo "/healthz=$code_health  /app/=$code_app  /console/=$code_console  /=$code_root"
 
           [ "$code_health" = "200" ] || { echo "::error::/healthz 不是 200"; exit 1; }
           if [ "$code_app" != "200" ]; then
@@ -231,6 +256,25 @@ jobs:
             exit 1
           fi
           [ "$code_root" = "200" ] || { echo "::error::老页面 / 回归了"; exit 1; }
+          if [ "$code_console" != "200" ]; then
+            echo "::error::/console/ 不是 200 —— wheel 里的控制台产物不见了"
+            echo "---- uvicorn 日志 ----"
+            cat /tmp/uvicorn.log || true
+            exit 1
+          fi
+
+          # 控制台的 base 是相对路径：index.html 里必须是 "./"，
+          # 并且这些相对路径在 /console/ 下真能取到（否则页面白屏）。
+          curl -fsS http://127.0.0.1:8123/console/ -o /tmp/console.html
+          grep -q '="./' /tmp/console.html \
+            || { echo "::error::控制台的 index.html 里资源不是相对路径 —— 装完会白屏"; exit 1; }
+          console_asset=$(grep -oE -m1 '\./assets/[^\"]+\.js' /tmp/console.html || true)
+          [ -n "$console_asset" ] || { echo "::error::控制台 index.html 里找不到 ./assets/*.js"; exit 1; }
+          console_asset=${console_asset#.}
+          code_console_asset=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:8123/console$console_asset")
+          echo "./assets -> $code_console_asset"
+          [ "$code_console_asset" = "200" ] \
+            || { echo "::error::控制台引用的 JS 资源 404 —— 文件没打进去"; exit 1; }
 
           # 光看 index.html 200 不够：里面的资源路径写的是 /app/assets/*.js，
           # 但文件本身可能没被打进 wheel。这里把那个 URL 抠出来真请求一次。
