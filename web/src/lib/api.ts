@@ -342,7 +342,41 @@ export type UsageSnapshot = {
   cost_usd: number
   by_model: Record<string, ModelUsage>
   recent: RecentUsage[]
+  /**
+   * 落盘历史（D1）的当前页明细。`recent` 是**进程内**环形缓冲（重启归零），
+   * `events` 是 SQLite 里的历史（保留 30 天）—— 两者口径不同，别混用。
+   */
+  events?: UsageEvent[]
+  /** 满足筛选条件的历史总条数，用来显示「总计」并判断能不能再往前翻。 */
+  history_total?: number
+  has_more?: boolean
+  /** 下一页的游标（`before_id`）；`has_more` 为 false 时是 null。 */
+  next_before_id?: number | null
 }
+
+/**
+ * 一条落盘的调用记录 = 进程内 `RecentUsage` + 数据库主键。
+ *
+ * `id` 是自增主键，也是游标分页的锚点：按 `id DESC` 取，`before_id` 取比它小的。
+ */
+export type UsageEvent = RecentUsage & { id: number }
+
+export type UsageHistoryQuery = {
+  route?: string
+  model?: string
+  provider?: string
+  /** 起始时间（Unix 纪元秒），含。 */
+  since?: number
+  /** 截止时间（Unix 纪元秒），含。 */
+  until?: number
+  limit?: number
+  before_id?: number
+}
+
+export type UsageHistoryResponse = Pick<
+  UsageSnapshot,
+  "events" | "history_total" | "has_more" | "next_before_id"
+>
 
 export type ResilienceSnapshot = {
   circuit_breakers: Record<string, string>
@@ -691,6 +725,22 @@ export function fetchUsage(
   recent?: number
 ): Promise<UsageSnapshot> {
   return request<UsageSnapshot>("/admin/usage", { query: { recent }, signal })
+}
+
+/**
+ * 调用历史（落盘，D1）：同一份 `/admin/usage`，只是要 `events` 而不是 `recent`。
+ *
+ * 传 `recent: 0` 让后端别把进程内那 20 条也塞进来 —— 日志页不用它们，
+ * 多传一截只是让响应变大。
+ */
+export function fetchUsageHistory(
+  query: UsageHistoryQuery = {},
+  signal?: AbortSignal
+): Promise<UsageHistoryResponse> {
+  return request<UsageHistoryResponse>("/admin/usage", {
+    query: { ...query, recent: 0 },
+    signal,
+  })
 }
 
 export function fetchResilience(

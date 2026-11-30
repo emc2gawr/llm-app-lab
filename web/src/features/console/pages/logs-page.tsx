@@ -1,55 +1,39 @@
 /**
- * 日志页（P1）：最近调用明细。
+ * 日志页：调用历史（落盘，D1）。
  *
- * ## 为什么是「最近」而不是「所有」
+ * 版式照 new-api 的「使用日志」页真机抄（`http://127.0.0.1:3100/usage-logs`）：
+ * 页头 + 筛选条（统计药丸 + 重置/搜索）+ 表格卡片 + 底栏分页。
  *
- * 本期没有持久化调用日志：`/admin/usage` 的 `recent` 是进程内的环形缓冲
- * （最多 1000 条），进程重启就没了。所以这一页的正确定位是**排障看板**，
- * 不是账单对账 —— 后者要等 P3 把用量落进 `data/usage.sqlite3`（决策 D1）。
- * 页头那行「重启归零」是必要的边界说明，不是客套。
+ * 和 P1 那版的区别不只是好看：那版读的是**进程内**账本，最多 1000 条、重启归零，
+ * 所以「只能看到五次调用」不是分页没写，而是历史根本没留下来。现在读
+ * `/admin/usage` 的 `events`（SQLite，30 天保留），游标翻页，能一直翻到最早一条。
  *
- * ## 为什么只显示 200 条
- *
- * 与设置里的用量面板同一个取值：够看出最近的调用顺序与延迟分布，
- * 又不至于让一次响应变成几 MB。要更多得改后端环形缓冲容量，不在前端假装能翻页。
- *
- * ## 版式
- *
- * 「统计药丸 + 密集表」的组合借自 new-api 的 usage-logs 页
- * （`common-logs-stats.tsx` 的 StatBadge + `usage-logs-table.tsx` 的紧凑行），
- * 外框仍按本仓一层纸的规则，不叠卡片。
+ * 分页为什么是游标不是页码：历史表只增不减，页码要 `COUNT(*)` + `OFFSET`，
+ * 越翻越慢；`before_id` 在自增主键上是索引直查。代价是只能往前翻，所以
+ * 「上一页」用游标栈实现（翻回来的时候把用过的游标弹出来即可）。
  */
 
-import { useEffect, useMemo, useState } from "react"
+import { useCallback, useEffect, useState } from "react"
+import { ScrollTextIcon } from "lucide-react"
 
+import { Button } from "@/components/ui/button"
+import { Input } from "@/components/ui/input"
 import { StateError, StateLoading } from "@/components/state"
 import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table"
-import {
-  ConsoleSection,
-  ConsoleToolbar,
-  StatPill,
-  StatPillRow,
-} from "@/features/console/console-blocks"
-import { ConsolePage } from "@/features/console/console-page"
-import { costText } from "@/features/usage/use-usage-data"
-import {
-  ApiError,
-  fetchUsage,
-  type RecentUsage,
-  type UsageSnapshot,
-} from "@/lib/api"
-import { formatInt, formatMs, formatUnixTime } from "@/lib/format"
+  EmptyState,
+  FilterBar,
+  PageHeader,
+  Pager,
+  Panel,
+  TD_CLASS,
+  TH_CLASS,
+  TableShell,
+} from "@/features/console/console-ui"
+import { StatPill, StatPillRow } from "@/features/console/console-blocks"
+import { ApiError, fetchUsageHistory, type UsageEvent } from "@/lib/api"
+import { cn } from "@/lib/utils"
 
-const RECENT_LIMIT = 200
-
-/** 路由 → 中文。没见过的新路由原样显示，不静默吞掉。 */
+/** 路由 → 人话。未知路由原样显示，不假装认识。 */
 const ROUTE_LABELS: Record<string, string> = {
   "/v1/chat/completions": "对话",
   "/v1/ask": "问答",
@@ -58,188 +42,343 @@ const ROUTE_LABELS: Record<string, string> = {
   "/v1/agent/chat": "Agent",
 }
 
-function routeLabel(route: string): string {
-  return ROUTE_LABELS[route] ?? route
+/** 时间范围预设。`since` 传秒级时间戳，后端按 `created_at` 范围过滤。 */
+const RANGES: Array<{ id: string; label: string; hours: number | null }> = [
+  { id: "all", label: "全部时间", hours: null },
+  { id: "1h", label: "最近 1 小时", hours: 1 },
+  { id: "24h", label: "最近 24 小时", hours: 24 },
+  { id: "7d", label: "最近 7 天", hours: 24 * 7 },
+]
+
+type Filters = {
+  route: string
+  model: string
+  provider: string
+  range: string
 }
 
-type LogsState =
-  | { phase: "loading" }
-  | { phase: "ready"; usage: UsageSnapshot; fetchedAt: number }
-  | { phase: "error"; error: ApiError }
+const EMPTY_FILTERS: Filters = { route: "", model: "", provider: "", range: "all" }
 
-function useLogs() {
-  const [state, setState] = useState<LogsState>({ phase: "loading" })
-  const [nonce, setNonce] = useState(0)
-
-  useEffect(() => {
-    const controller = new AbortController()
-    let cancelled = false
-
-    fetchUsage(controller.signal, RECENT_LIMIT)
-      .then((usage) => {
-        if (!cancelled) {
-          setState({ phase: "ready", usage, fetchedAt: Date.now() })
-        }
-      })
-      .catch((error: unknown) => {
-        if (cancelled) {
-          return
-        }
-        if (error instanceof ApiError && error.code === "aborted") {
-          return
-        }
-        setState({
-          phase: "error",
-          error:
-            error instanceof ApiError
-              ? error
-              : new ApiError("network_error", "无法连接到后端服务"),
-        })
-      })
-
-    return () => {
-      cancelled = true
-      controller.abort()
-    }
-  }, [nonce])
-
-  const refresh = () => {
-    setState({ phase: "loading" })
-    setNonce((current) => current + 1)
-  }
-
-  return { state, refresh }
+type Page = {
+  events: UsageEvent[]
+  total: number
+  hasMore: boolean
+  nextBeforeId: number | null
 }
 
-function RecentTable({ recent }: { recent: RecentUsage[] }) {
-  // 后端按调用先后追加，最新在尾部；倒过来让最新一行在最上面。
-  const rows = useMemo(() => [...recent].reverse(), [recent])
-
-  if (rows.length === 0) {
-    return (
-      <p className="text-xs leading-relaxed text-muted-foreground">
-        本进程还没有调用记录。发一条消息、或调用一次{" "}
-        <span className="font-mono">/v1/chat/completions</span> 就会出现。
-      </p>
-    )
+/** 调用时间要带日期：跨天以后只看时分秒会分不清是哪天。 */
+function formatTimestamp(seconds: number): string {
+  if (!Number.isFinite(seconds)) {
+    return "—"
   }
-
-  return (
-    <div className="min-w-0 overflow-x-auto">
-      <Table className="text-[12.5px]">
-        <TableHeader>
-          <TableRow>
-            <TableHead className="h-7">时间</TableHead>
-            <TableHead className="h-7">路由</TableHead>
-            <TableHead className="h-7">模型</TableHead>
-            <TableHead className="hidden h-7 lg:table-cell">渠道</TableHead>
-            <TableHead className="h-7 text-right">token 入 / 出</TableHead>
-            <TableHead className="hidden h-7 text-right md:table-cell">
-              缓存
-            </TableHead>
-            <TableHead className="h-7 text-right">延迟</TableHead>
-            <TableHead className="h-7 text-right">成本</TableHead>
-          </TableRow>
-        </TableHeader>
-        <TableBody className="divide-y divide-border/60">
-          {rows.map((row, index) => (
-            // request_id 不是唯一键：`/v1/extract` 重试会给同一个 id 记两行。
-            <TableRow key={`${row.request_id}-${index}`}>
-              <TableCell className="whitespace-nowrap py-1.5 font-mono text-[11px] tabular-nums text-muted-foreground">
-                {formatUnixTime(row.created_at)}
-              </TableCell>
-              <TableCell className="whitespace-nowrap py-1.5">
-                {routeLabel(row.route)}
-              </TableCell>
-              <TableCell className="py-1.5">
-                <span
-                  title={`${row.provider} / ${row.model}`}
-                  className="block max-w-[12rem] truncate font-mono text-[11px]"
-                >
-                  {row.model}
-                </span>
-              </TableCell>
-              <TableCell className="hidden py-1.5 lg:table-cell">
-                <span className="block max-w-[9rem] truncate font-mono text-[11px] text-muted-foreground">
-                  {row.provider}
-                </span>
-              </TableCell>
-              <TableCell className="py-1.5 text-right tabular-nums text-muted-foreground">
-                {formatInt(row.prompt_tokens)} / {formatInt(row.completion_tokens)}
-              </TableCell>
-              <TableCell className="hidden py-1.5 text-right tabular-nums text-muted-foreground md:table-cell">
-                {row.cached_tokens > 0 ? formatInt(row.cached_tokens) : "—"}
-              </TableCell>
-              <TableCell className="py-1.5 text-right tabular-nums">
-                {formatMs(row.latency_ms)}
-              </TableCell>
-              <TableCell className="py-1.5 text-right tabular-nums">
-                {costText(row.cost_usd, row.total_tokens, row.cost_source)}
-              </TableCell>
-            </TableRow>
-          ))}
-        </TableBody>
-      </Table>
-    </div>
-  )
+  const date = new Date(seconds * 1000)
+  const pad = (value: number) => String(value).padStart(2, "0")
+  return `${String(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
 }
 
 export function LogsPage() {
-  const { state, refresh } = useLogs()
-  const busy = state.phase === "loading"
-  const fetchedAt = state.phase === "ready" ? state.fetchedAt : null
+  // 草稿（输入框里的值）与已应用的筛选分开：改输入不该立刻发请求。
+  const [draft, setDraft] = useState<Filters>(EMPTY_FILTERS)
+  const [applied, setApplied] = useState<Filters>(EMPTY_FILTERS)
+  const [pageSize, setPageSize] = useState(50)
 
-  const usage = state.phase === "ready" ? state.usage : null
-  const recent = usage?.recent ?? []
-  const avgLatencyMs =
-    recent.length === 0
-      ? null
-      : recent.reduce((sum, row) => sum + row.latency_ms, 0) / recent.length
+  const [page, setPage] = useState<Page | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<ApiError | null>(null)
+  // 游标栈：翻回上一页时把上次的 before_id 弹出来。
+  const [cursors, setCursors] = useState<Array<number | undefined>>([undefined])
+  const [cursorIndex, setCursorIndex] = useState(0)
+
+  const load = useCallback(
+    async (cursor: number | undefined, signal: AbortSignal): Promise<Page> => {
+      const preset = RANGES.find((item) => item.id === applied.range)
+      const since =
+        preset === undefined || preset.hours === null
+          ? undefined
+          : Math.floor(Date.now() / 1000) - preset.hours * 3600
+      const result = await fetchUsageHistory(
+        {
+          route: applied.route === "" ? undefined : applied.route,
+          model: applied.model.trim() === "" ? undefined : applied.model.trim(),
+          provider: applied.provider.trim() === "" ? undefined : applied.provider.trim(),
+          since,
+          limit: pageSize,
+          before_id: cursor,
+        },
+        signal
+      )
+      return {
+        events: result.events ?? [],
+        total: result.history_total ?? 0,
+        hasMore: result.has_more ?? false,
+        nextBeforeId: result.next_before_id ?? null,
+      }
+    },
+    [applied, pageSize]
+  )
+
+  useEffect(() => {
+    const controller = new AbortController()
+    void load(cursors[cursorIndex], controller.signal)
+      .then((result) => {
+        if (!controller.signal.aborted) {
+          setPage(result)
+          setError(null)
+          setLoading(false)
+        }
+      })
+      .catch((cause: unknown) => {
+        if (!controller.signal.aborted) {
+          setError(
+            cause instanceof ApiError
+              ? cause
+              : new ApiError("network_error", "无法连接到后端服务", { detail: cause })
+          )
+          setLoading(false)
+        }
+      })
+    return () => {
+      controller.abort()
+    }
+  }, [cursors, cursorIndex, load])
+
+  function reload() {
+    setLoading(true)
+    setCursors((current) => current.slice())
+  }
+
+  function search() {
+    setLoading(true)
+    setApplied(draft)
+    setCursors([undefined])
+    setCursorIndex(0)
+  }
+
+  function reset() {
+    setDraft(EMPTY_FILTERS)
+    setLoading(true)
+    setApplied(EMPTY_FILTERS)
+    setCursors([undefined])
+    setCursorIndex(0)
+  }
+
+  const events = page?.events ?? []
+  const pagedTokens = events.reduce((sum, item) => sum + item.total_tokens, 0)
+  const pagedCost = events.reduce((sum, item) => sum + item.cost_usd, 0)
+  const priced = events.some((item) => item.cost_source === "price_table")
 
   return (
-    <ConsolePage title="日志" hint="进程内 · 重启归零">
-      <div className="flex flex-col gap-6">
-        <ConsoleToolbar
-          description="最近 200 次模型调用的明细。数据来自进程内账本，重启归零 —— 它是排障用的，不是账单；持久化的调用记录在 P3（决策 D1）。"
-          busy={busy}
-          onRefresh={refresh}
-          fetchedAt={fetchedAt}
-        />
+    <div className="flex min-w-0 flex-col gap-4">
+      <PageHeader
+        title="日志"
+        description="每一次成功调用一行，落盘保留 30 天；进程重启不影响历史。"
+        actions={
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="h-7 px-2.5 text-[11px]"
+            onClick={reload}
+            disabled={loading}
+          >
+            刷新
+          </Button>
+        }
+      />
 
-        {state.phase === "loading" ? (
-          <StateLoading rows={6} />
-        ) : state.phase === "error" ? (
-          <StateError error={state.error} onRetry={refresh} />
-        ) : (
-          <>
-            <StatPillRow>
-              <StatPill label="本进程调用" value={formatInt(usage?.requests ?? 0)} />
-              <StatPill label="token 总量" value={formatInt(usage?.total_tokens ?? 0)} />
-              <StatPill
-                label="缓存命中 token"
-                value={formatInt(usage?.cached_tokens ?? 0)}
-              />
-              <StatPill
-                label="平均延迟"
-                value={avgLatencyMs === null ? "—" : formatMs(avgLatencyMs)}
-              />
-              <StatPill
-                label="成本合计"
-                value={costText(usage?.cost_usd ?? 0, usage?.total_tokens ?? 0)}
-              />
-            </StatPillRow>
-
-            <ConsoleSection
-              title="最近调用"
-              hint={`显示最近 ${formatInt(recent.length)} 条`}
+      <FilterBar>
+        <div className="grid grid-cols-[repeat(auto-fit,minmax(10rem,1fr))] gap-2">
+          <select
+            aria-label="时间范围"
+            value={draft.range}
+            onChange={(event) => {
+              setDraft({ ...draft, range: event.target.value })
+            }}
+            className="h-7 rounded-md border border-border/60 bg-transparent px-2 text-[11px]"
+          >
+            {RANGES.map((item) => (
+              <option key={item.id} value={item.id}>
+                {item.label}
+              </option>
+            ))}
+          </select>
+          <select
+            aria-label="路由"
+            value={draft.route}
+            onChange={(event) => {
+              setDraft({ ...draft, route: event.target.value })
+            }}
+            className="h-7 rounded-md border border-border/60 bg-transparent px-2 text-[11px]"
+          >
+            <option value="">全部路由</option>
+            {Object.entries(ROUTE_LABELS).map(([value, label]) => (
+              <option key={value} value={value}>
+                {label}
+              </option>
+            ))}
+          </select>
+          <Input
+            aria-label="按模型筛选"
+            placeholder="按模型筛选…"
+            value={draft.model}
+            onChange={(event) => {
+              setDraft({ ...draft, model: event.target.value })
+            }}
+            className="h-7 text-[11px]"
+          />
+          <Input
+            aria-label="按渠道筛选"
+            placeholder="按渠道 id 筛选…"
+            value={draft.provider}
+            onChange={(event) => {
+              setDraft({ ...draft, provider: event.target.value })
+            }}
+            className="h-7 text-[11px]"
+          />
+        </div>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <StatPillRow>
+            <StatPill label="本页记录" value={String(events.length)} />
+            <StatPill label="本页 token" value={pagedTokens.toLocaleString()} />
+            <StatPill
+              label="本页成本"
+              value={priced ? `$${pagedCost.toFixed(6)}` : "未收录价格"}
+            />
+          </StatPillRow>
+          <div className="flex items-center gap-2">
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="h-7 px-2.5 text-[11px]"
+              onClick={reset}
             >
-              <div className="min-w-0 overflow-hidden rounded-xl border border-border/60">
-                <RecentTable recent={recent} />
-              </div>
-            </ConsoleSection>
-          </>
-        )}
-      </div>
-    </ConsolePage>
+              重置
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              className="h-7 bg-foreground px-2.5 text-[11px] text-background hover:bg-foreground/90"
+              onClick={search}
+            >
+              搜索
+            </Button>
+          </div>
+        </div>
+      </FilterBar>
+
+      {loading ? (
+        <StateLoading rows={6} rowClassName="h-9" />
+      ) : error !== null ? (
+        <StateError error={error} onRetry={reload} />
+      ) : (
+        <TableShell
+          head={
+            <tr>
+              <th className={TH_CLASS}>时间</th>
+              <th className={TH_CLASS}>路由</th>
+              <th className={TH_CLASS}>模型</th>
+              <th className={TH_CLASS}>渠道</th>
+              <th className={cn(TH_CLASS, "text-right")}>Token 入 / 出</th>
+              <th className={cn(TH_CLASS, "text-right")}>缓存</th>
+              <th className={cn(TH_CLASS, "text-right")}>延迟</th>
+              <th className={cn(TH_CLASS, "text-right")}>成本</th>
+            </tr>
+          }
+          empty={
+            events.length === 0 ? (
+              <EmptyState
+                icon={<ScrollTextIcon className="size-4" />}
+                title="没有符合条件的调用"
+                description="换一个时间范围或筛选条件试试；如果这是刚起的新环境，先去聊天页发一条消息，这里就会有记录。"
+              />
+            ) : undefined
+          }
+          footer={
+            page === null ? undefined : (
+              <Pager
+                total={page.total}
+                pageSize={pageSize}
+                onPageSizeChange={(size) => {
+                  setLoading(true)
+                  setPageSize(size)
+                  setCursors([undefined])
+                  setCursorIndex(0)
+                }}
+                hasPrev={cursorIndex > 0}
+                hasNext={page.hasMore}
+                onPrev={() => {
+                  setLoading(true)
+                  setCursorIndex((current) => Math.max(0, current - 1))
+                }}
+                onNext={() => {
+                  if (page.nextBeforeId === null) {
+                    return
+                  }
+                  setLoading(true)
+                  const next = page.nextBeforeId
+                  setCursors((current) => [...current.slice(0, cursorIndex + 1), next])
+                  setCursorIndex(cursorIndex + 1)
+                }}
+                onFirst={() => {
+                  setLoading(true)
+                  setCursors([undefined])
+                  setCursorIndex(0)
+                }}
+              />
+            )
+          }
+        >
+          {events.map((event) => (
+            <tr key={event.id} className="hover:bg-foreground/[0.02]">
+              <td
+                className={cn(
+                  TD_CLASS,
+                  "whitespace-nowrap font-mono text-[12px] tabular-nums text-muted-foreground"
+                )}
+              >
+                {formatTimestamp(event.created_at)}
+              </td>
+              <td className={TD_CLASS}>{ROUTE_LABELS[event.route] ?? event.route}</td>
+              <td className={cn(TD_CLASS, "max-w-[18rem] truncate")} title={event.model}>
+                {event.model}
+              </td>
+              <td className={cn(TD_CLASS, "font-mono text-[12px] text-muted-foreground")}>
+                {event.provider}
+              </td>
+              <td className={cn(TD_CLASS, "text-right font-mono tabular-nums")}>
+                {event.prompt_tokens} / {event.completion_tokens}
+              </td>
+              <td
+                className={cn(
+                  TD_CLASS,
+                  "text-right font-mono tabular-nums text-muted-foreground"
+                )}
+              >
+                {event.cached_tokens}
+              </td>
+              <td className={cn(TD_CLASS, "text-right font-mono tabular-nums")}>
+                {event.latency_ms} ms
+              </td>
+              <td className={cn(TD_CLASS, "text-right font-mono tabular-nums")}>
+                {event.cost_source === "price_table"
+                  ? `$${event.cost_usd.toFixed(6)}`
+                  : "未收录"}
+              </td>
+            </tr>
+          ))}
+        </TableShell>
+      )}
+
+      <Panel title="这些数字从哪来">
+        <p className="text-[11px] leading-relaxed text-muted-foreground">
+          表格读的是后端落盘的历史（<span className="font-mono">data/usage.sqlite3</span>
+          ，保留 30 天，每次成功调用一行）；仪表盘与账单页的「进程内」累计则是内存账本，
+          进程重启归零 —— 两套数字口径不同，所以分开显示。成本按价格表计算，价格表里没有
+          的模型显示「未收录」而不是 <span className="font-mono">$0.000000</span>
+          （决策 B1：价格只读）。
+        </p>
+      </Panel>
+    </div>
   )
 }

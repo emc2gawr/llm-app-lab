@@ -1,5 +1,5 @@
 /**
- * 审计页（P1，只读）。
+ * 审计页（只读）。
  *
  * ## 这一页存在的理由
  *
@@ -7,41 +7,35 @@
  * 能由 HTTP 直接写入的「审计日志」等于一份谁都能伪造的日志，
  * 而它存在的全部意义就是「记录是真的」。所以这一页没有写操作，也永远不该有。
  *
- * ## 筛选为什么用 chip 而不是下拉
+ * ## 版式
  *
- * 动作与结局都是后端给的闭集（`AuditStats.actions` / `outcomes`），
- * 各 6 个和 3 个 —— 全部铺成一排比两次点击的下拉更快，也不用为一个
- * 单页选择器引入 popover 组件。闭集从接口拿而不是在 TS 里硬编码：
+ * 照 new-api 的日志页：页头 + KPI 卡 + 筛选条卡片 + 表格卡片（表格自己带分页）。
+ * 动作与结局都是后端给的闭集（`AuditStats.actions` / `outcomes`），各 6 个和 3 个，
+ * 全部铺成一排 chip 比两次点击的下拉更快；闭集从接口拿而不是在 TS 里硬编码 ——
  * 后端加了动作而这里忘了同步，那个动作就永远筛不出来。
  *
  * ## 分页
  *
  * 游标是 `before_id`（本页最后一条的 id），不是页码：审计表只增不减，
- * 翻页期间新进来的记录不该把第二页推向「第一页的尾巴」。
- * 这一点与 new-api 的日志页一致，也是本仓 `/admin/audit` 的既有契约。
+ * 翻页期间新进来的记录不该把第二页推向「第一页的尾巴」。这里按「追加」而不是
+ * 「翻页」处理：点一次「加载更早的记录」就在下面接 50 条，滚回去还能看见刚才那些。
  */
 
 import { useCallback, useEffect, useState, type FormEvent } from "react"
-import { SearchIcon } from "lucide-react"
+import { SearchIcon, ShieldCheckIcon } from "lucide-react"
 
 import { StateError, StateLoading } from "@/components/state"
 import { Button } from "@/components/ui/button"
 import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table"
-import {
-  ConsoleSection,
-  ConsoleToolbar,
-  StatPill,
-  StatPillRow,
-  Toolbar,
-} from "@/features/console/console-blocks"
-import { ConsolePage } from "@/features/console/console-page"
+  EmptyState,
+  FilterBar,
+  PageHeader,
+  Panel,
+  StatCard,
+  StatCardRow,
+  TD_CLASS,
+  TH_CLASS,
+} from "@/features/console/console-ui"
 import {
   ApiError,
   fetchAudit,
@@ -89,7 +83,11 @@ function timeCell(raw: string): string {
   if (Number.isNaN(parsed)) {
     return raw
   }
-  return formatUnixTime(Math.floor(parsed / 1000))
+  const date = new Date(parsed)
+  const pad = (value: number) => String(value).padStart(2, "0")
+  return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${formatUnixTime(
+    Math.floor(parsed / 1000)
+  )}`
 }
 
 type Filters = {
@@ -140,7 +138,7 @@ export function AuditPage() {
 
     Promise.all([
       fetchAudit({ action, outcome, target, limit: PAGE_SIZE }, controller.signal),
-      // 统计只用来画药丸与筛选 chip：拉不到就不显示，不让整页报错。
+      // 统计只用来画 KPI 卡与筛选 chip：拉不到就不显示，不让整页报错。
       fetchAuditStats(controller.signal).catch(() => null),
     ])
       .then(([page, stats]) => {
@@ -165,11 +163,7 @@ export function AuditPage() {
         if (error instanceof ApiError && error.code === "aborted") {
           return
         }
-        setState((current) => ({
-          ...current,
-          phase: "error",
-          error: toApiError(error),
-        }))
+        setState((current) => ({ ...current, phase: "error", error: toApiError(error) }))
       })
 
     return () => {
@@ -239,223 +233,251 @@ export function AuditPage() {
   const total = Object.values(counts).reduce((sum, count) => sum + count, 0)
 
   // `counts` 是按**动作**分组的（后端 `GROUP BY action`），不是按结局。
-  // 结局分布只能从已加载的记录里数 —— 所以这几个药丸必须标「本页」，
-  // 否则读的人会以为它们是全表的分布（那需要一个后端没有的聚合）。
-  const pageOutcomes = state.events.reduce<Record<string, number>>(
-    (accumulator, event) => {
-      accumulator[event.outcome] = (accumulator[event.outcome] ?? 0) + 1
-      return accumulator
-    },
-    {}
-  )
+  // 结局分布只能从已加载的记录里数 —— 所以这几张卡必须标「加载的这批」。
+  const pageOutcomes = state.events.reduce<Record<string, number>>((accumulator, event) => {
+    accumulator[event.outcome] = (accumulator[event.outcome] ?? 0) + 1
+    return accumulator
+  }, {})
 
-  const hasFilter =
-    action !== undefined || outcome !== undefined || target !== undefined
+  const hasFilter = action !== undefined || outcome !== undefined || target !== undefined
   const busy = state.phase === "loading"
 
   return (
-    <ConsolePage title="审计" hint="只读 · 由业务动作产生">
-      <div className="flex flex-col gap-6">
-        <ConsoleToolbar
-          description="工具调用、审批、配置与知识库变更、沙箱执行。审计表只增不减，没有任何接口能从 HTTP 直接写入一条记录 —— 这是它有意义的前提。"
-          busy={busy}
-          onRefresh={refresh}
-          fetchedAt={state.fetchedAt}
+    <div className="flex min-w-0 flex-col gap-4">
+      <PageHeader
+        title="审计"
+        description="工具调用、审批、配置与知识库变更、沙箱执行。审计表只增不减，没有任何接口能从 HTTP 直接写入一条记录。"
+        actions={
+          <>
+            {state.fetchedAt === null ? null : (
+              <span className="text-[11px] text-muted-foreground">
+                更新于 {formatUnixTime(Math.floor(state.fetchedAt / 1000))}
+              </span>
+            )}
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="h-7 px-2.5 text-[11px]"
+              onClick={refresh}
+              disabled={busy}
+            >
+              刷新
+            </Button>
+          </>
+        }
+      />
+
+      <StatCardRow>
+        <StatCard
+          label="总记录"
+          value={formatInt(total)}
+          hint={stats === null ? "统计暂不可用" : `动作种类 ${formatInt(stats.actions.length)}`}
         />
+        <StatCard
+          label="已加载"
+          value={formatInt(state.events.length)}
+          hint={state.hasMore ? "还有更早的，可继续加载" : "已经到底"}
+        />
+        <StatCard
+          label="其中成功"
+          value={formatInt(pageOutcomes.ok ?? 0)}
+          hint="本页口径，不是全表"
+        />
+        <StatCard
+          label="被拒 / 失败"
+          value={`${formatInt(pageOutcomes.denied ?? 0)} / ${formatInt(pageOutcomes.failed ?? 0)}`}
+          hint="被拒=规则生效，失败=系统出错"
+          danger={(pageOutcomes.failed ?? 0) > 0}
+        />
+      </StatCardRow>
 
-        {stats === null ? null : (
-          <StatPillRow>
-            <StatPill label="总记录" value={formatInt(total)} />
-            <StatPill label="动作种类" value={formatInt(stats.actions.length)} />
-            <StatPill label="本页" value={formatInt(state.events.length)} />
-            <StatPill label="本页成功" value={formatInt(pageOutcomes.ok ?? 0)} />
-            <StatPill
-              label="本页被拒"
-              value={formatInt(pageOutcomes.denied ?? 0)}
-            />
-            <StatPill
-              label="本页失败"
-              value={formatInt(pageOutcomes.failed ?? 0)}
-              tone={(pageOutcomes.failed ?? 0) > 0 ? "danger" : "muted"}
-            />
-          </StatPillRow>
-        )}
-
-        {/* 筛选条：控制簇一整格浅底，左侧 chip、右侧目标搜索。 */}
-        <Toolbar className="flex-col items-stretch gap-2.5">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="mr-1 text-[11px] text-muted-foreground">动作</span>
+      <FilterBar>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="mr-1 text-[11px] text-muted-foreground">动作</span>
+          <FilterChip
+            active={action === undefined}
+            label="全部"
+            onClick={() => {
+              applyFilter({ action: undefined })
+            }}
+          />
+          {(stats?.actions ?? []).map((value) => (
             <FilterChip
-              active={action === undefined}
-              label="全部"
+              key={value}
+              active={action === value}
+              label={ACTION_LABELS[value] ?? value}
               onClick={() => {
-                applyFilter({ action: undefined })
+                applyFilter({ action: action === value ? undefined : value })
               }}
             />
-            {(stats?.actions ?? []).map((value) => (
-              <FilterChip
-                key={value}
-                active={action === value}
-                label={ACTION_LABELS[value] ?? value}
-                onClick={() => {
-                  applyFilter({ action: action === value ? undefined : value })
-                }}
-              />
-            ))}
-          </div>
+          ))}
+        </div>
 
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="mr-1 text-[11px] text-muted-foreground">结局</span>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="mr-1 text-[11px] text-muted-foreground">结局</span>
+          <FilterChip
+            active={outcome === undefined}
+            label="全部"
+            onClick={() => {
+              applyFilter({ outcome: undefined })
+            }}
+          />
+          {(stats?.outcomes ?? []).map((value) => (
             <FilterChip
-              active={outcome === undefined}
-              label="全部"
+              key={value}
+              active={outcome === value}
+              label={OUTCOME_LABELS[value] ?? value}
               onClick={() => {
-                applyFilter({ outcome: undefined })
+                applyFilter({ outcome: outcome === value ? undefined : value })
               }}
             />
-            {(stats?.outcomes ?? []).map((value) => (
-              <FilterChip
-                key={value}
-                active={outcome === value}
-                label={OUTCOME_LABELS[value] ?? value}
-                onClick={() => {
-                  applyFilter({ outcome: outcome === value ? undefined : value })
-                }}
-              />
-            ))}
+          ))}
 
-            <form onSubmit={submitTarget} className="ml-auto flex items-center gap-1">
-              <input
-                type="search"
-                value={targetDraft}
-                onChange={(event) => {
-                  setTargetDraft(event.target.value)
-                }}
-                placeholder="目标包含…"
-                aria-label="按目标筛选"
-                className="h-7 w-44 rounded-md bg-background px-2.5 text-[11px] outline-none ring-1 ring-border/60 placeholder:text-muted-foreground/70 focus-visible:ring-foreground/25"
-              />
+          <form onSubmit={submitTarget} className="ml-auto flex items-center gap-1">
+            <input
+              type="search"
+              value={targetDraft}
+              onChange={(event) => {
+                setTargetDraft(event.target.value)
+              }}
+              placeholder="目标包含…"
+              aria-label="按目标筛选"
+              className="h-7 w-44 rounded-md border border-border/60 bg-transparent px-2.5 text-[11px] outline-none placeholder:text-muted-foreground/70 focus-visible:border-foreground/25"
+            />
+            <Button type="submit" variant="ghost" size="sm" className="h-7 px-2 text-[11px]">
+              <SearchIcon className="size-3" aria-hidden="true" />
+              筛选
+            </Button>
+            {hasFilter ? (
               <Button
-                type="submit"
+                type="button"
                 variant="ghost"
                 size="sm"
-                className="h-7 px-2 text-[11px]"
+                onClick={() => {
+                  setTargetDraft("")
+                  setFilters({})
+                }}
+                className="h-7 px-2 text-[11px] text-muted-foreground"
               >
-                <SearchIcon className="size-3" aria-hidden="true" />
-                筛选
+                清空
               </Button>
-              {hasFilter ? (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => {
-                    setTargetDraft("")
-                    setFilters({})
-                  }}
-                  className="h-7 px-2 text-[11px] text-muted-foreground"
-                >
-                  清空
-                </Button>
-              ) : null}
-            </form>
-          </div>
-        </Toolbar>
+            ) : null}
+          </form>
+        </div>
+      </FilterBar>
 
-        {state.phase === "loading" ? (
-          <StateLoading rows={6} />
-        ) : state.phase === "error" ? (
-          state.error === null ? null : (
-            <StateError error={state.error} onRetry={refresh} />
-          )
-        ) : state.events.length === 0 ? (
-          <p className="text-xs leading-relaxed text-muted-foreground">
-            {hasFilter
-              ? "这个筛选条件下没有记录。"
-              : "还没有审计记录。工具调用、配置变更这类动作发生后才会出现。"}
-          </p>
-        ) : (
-          <ConsoleSection
-            title="记录"
-            hint={`本页 ${formatInt(state.events.length)} 条`}
-            divided={false}
-          >
-            <div className="min-w-0 overflow-x-auto overflow-hidden rounded-xl border border-border/60">
-              <Table className="text-[12.5px]">
-                <TableHeader>
-                  <TableRow>
-                    <TableHead className="h-7">时间</TableHead>
-                    <TableHead className="h-7">动作</TableHead>
-                    <TableHead className="h-7">结局</TableHead>
-                    <TableHead className="h-7">目标</TableHead>
-                    <TableHead className="hidden h-7 lg:table-cell">明细</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody className="divide-y divide-border/60">
-                  {state.events.map((event) => (
-                    <TableRow key={`${event.id ?? "x"}-${event.request_id}`}>
-                      <TableCell className="whitespace-nowrap py-1.5 font-mono text-[11px] tabular-nums text-muted-foreground">
-                        {timeCell(event.at)}
-                      </TableCell>
-                      <TableCell className="whitespace-nowrap py-1.5">
-                        {ACTION_LABELS[event.action] ?? event.action}
-                      </TableCell>
-                      <TableCell className="whitespace-nowrap py-1.5">
-                        <span className="flex items-center gap-1.5">
-                          <span
-                            className={cn(
-                              "size-1.5 shrink-0 rounded-full",
-                              OUTCOME_DOTS[event.outcome] ?? "bg-foreground/30"
-                            )}
-                            aria-hidden="true"
-                          />
-                          {OUTCOME_LABELS[event.outcome] ?? event.outcome}
-                        </span>
-                      </TableCell>
-                      <TableCell className="py-1.5">
-                        <span
-                          title={event.target}
-                          className="block max-w-[22rem] truncate font-mono text-[11px]"
-                        >
-                          {event.target === "" ? "—" : event.target}
-                        </span>
-                      </TableCell>
-                      <TableCell className="hidden py-1.5 lg:table-cell">
-                        <span
-                          title={event.detail}
-                          className="block max-w-[24rem] truncate text-[11px] text-muted-foreground"
-                        >
-                          {event.detail === "" ? "—" : event.detail}
-                        </span>
-                      </TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
+      {state.phase === "loading" ? (
+        <StateLoading rows={6} />
+      ) : state.phase === "error" ? (
+        state.error === null ? null : (
+          <StateError error={state.error} onRetry={refresh} />
+        )
+      ) : (
+        <Panel
+          title="记录"
+          description="最新在上；点底部按钮往前翻，已加载的不会丢"
+          flush
+        >
+          {state.events.length === 0 ? (
+            <div className="px-4 py-10">
+              <EmptyState
+                icon={<ShieldCheckIcon className="size-4" />}
+                title={hasFilter ? "这个筛选条件下没有记录" : "还没有审计记录"}
+                description={
+                  hasFilter
+                    ? "换个动作或结局试试，或者清空筛选。"
+                    : "工具调用、配置变更这类动作发生后才会出现。"
+                }
+              />
             </div>
-
-            {state.hasMore ? (
-              <div className="mt-4 flex justify-center">
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  onClick={loadMore}
-                  disabled={state.loadingMore}
-                  className="h-7 px-3 text-[11px]"
-                >
-                  {state.loadingMore ? "加载中…" : "加载更早的记录"}
-                </Button>
+          ) : (
+            <>
+              <div className="min-w-0 overflow-x-auto">
+                <table className="w-full min-w-[46rem] border-collapse">
+                  <thead className="bg-foreground/[0.03]">
+                    <tr>
+                      <th className={TH_CLASS}>时间</th>
+                      <th className={TH_CLASS}>动作</th>
+                      <th className={TH_CLASS}>结局</th>
+                      <th className={TH_CLASS}>目标</th>
+                      <th className={TH_CLASS}>明细</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border/60">
+                    {state.events.map((event) => (
+                      <tr
+                        key={`${event.id ?? "x"}-${event.request_id}`}
+                        className="hover:bg-foreground/[0.02]"
+                      >
+                        <td
+                          className={cn(
+                            TD_CLASS,
+                            "whitespace-nowrap font-mono text-[11px] tabular-nums text-muted-foreground"
+                          )}
+                        >
+                          {timeCell(event.at)}
+                        </td>
+                        <td className={cn(TD_CLASS, "whitespace-nowrap")}>
+                          {ACTION_LABELS[event.action] ?? event.action}
+                        </td>
+                        <td className={cn(TD_CLASS, "whitespace-nowrap")}>
+                          <span className="flex items-center gap-1.5">
+                            <span
+                              className={cn(
+                                "size-1.5 shrink-0 rounded-full",
+                                OUTCOME_DOTS[event.outcome] ?? "bg-foreground/30"
+                              )}
+                              aria-hidden="true"
+                            />
+                            {OUTCOME_LABELS[event.outcome] ?? event.outcome}
+                          </span>
+                        </td>
+                        <td className={TD_CLASS}>
+                          <span
+                            title={event.target}
+                            className="block max-w-[22rem] truncate font-mono text-[11px]"
+                          >
+                            {event.target === "" ? "—" : event.target}
+                          </span>
+                        </td>
+                        <td className={TD_CLASS}>
+                          <span
+                            title={event.detail}
+                            className="block max-w-[24rem] truncate text-[11px] text-muted-foreground"
+                          >
+                            {event.detail === "" ? "—" : event.detail}
+                          </span>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
               </div>
-            ) : (
-              <p className="mt-4 text-center text-[11px] text-muted-foreground/60">
-                没有更早的记录了
-              </p>
-            )}
-          </ConsoleSection>
-        )}
-      </div>
-    </ConsolePage>
+              <div className="flex items-center justify-between gap-3 border-t border-border/60 bg-card/40 px-3 py-2">
+                <p className="text-[11px] text-muted-foreground">
+                  已加载 <span className="font-mono tabular-nums">{state.events.length}</span> 条
+                </p>
+                {state.hasMore ? (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={loadMore}
+                    disabled={state.loadingMore}
+                    className="h-7 px-2.5 text-[11px]"
+                  >
+                    {state.loadingMore ? "加载中…" : "加载更早的记录"}
+                  </Button>
+                ) : (
+                  <p className="text-[11px] text-muted-foreground/60">没有更早的记录了</p>
+                )}
+              </div>
+            </>
+          )}
+        </Panel>
+      )}
+    </div>
   )
 }
 
