@@ -1,4 +1,4 @@
-import { ApiError } from "@/lib/api"
+import { ApiError, type BalanceConfigPublic } from "@/lib/api"
 
 /** 与后端 `store.py` 的 id 规则一致：小写字母开头，最长 32 位。 */
 export const PROVIDER_ID_PATTERN = /^[a-z][a-z0-9-]{0,31}$/
@@ -44,4 +44,28 @@ export function mergeModels(current: string[], extra: string[]): string[] {
     }
   }
   return merged
+}
+
+/**
+ * 两份余额配置是否等价。
+ *
+ * 用来判断编辑时「这组字段到底动没动」：等价就不在 PATCH 里带 `balance`，
+ * 让后端的「不传 = 保持」生效。`url`/`path` 只在 custom 下有意义，缺省按空串
+ * 比；`per_unit` 缺省按 1 比（旧配置可能没有这个字段）。
+ */
+export function sameBalanceConfig(
+  left: BalanceConfigPublic | null,
+  right: BalanceConfigPublic | null
+): boolean {
+  if (left === null || right === null) {
+    return left === right
+  }
+  const perUnit = (value: number | undefined) => (value == null ? 1 : value)
+  return (
+    left.preset === right.preset &&
+    left.unit === right.unit &&
+    (left.url ?? "") === (right.url ?? "") &&
+    (left.path ?? "") === (right.path ?? "") &&
+    perUnit(left.per_unit) === perUnit(right.per_unit)
+  )
 }

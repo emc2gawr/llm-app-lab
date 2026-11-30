@@ -15,6 +15,7 @@ import {
   mergeModels,
   parseManualIds,
   PROVIDER_ID_PATTERN,
+  sameBalanceConfig,
 } from "./utils"
 
 /** 一次「获取可用模型」的结果 —— 只对这一次点击有意义，所以由表单自己持。 */
@@ -303,7 +304,12 @@ export function useProviderForm({
           base_url: trimmedBaseUrl,
           protocol,
           models: mergedModels,
-          balance: balancePayload(),
+        }
+        // 没动过余额配置就不带这个字段：PATCH 里「不传」= 后端保持原配置。
+        // 原样回传表单值也能用，但那样一旦表单没覆盖到某个字段就会把它写回去。
+        const nextBalance = balancePayload()
+        if (!sameBalanceConfig(nextBalance, editing.balance)) {
+          patch.balance = nextBalance
         }
         // 留空 = 不改密钥。空串不是"清空密钥"（后端也没有这个语义）。
         if (apiKey.trim() !== "") {
