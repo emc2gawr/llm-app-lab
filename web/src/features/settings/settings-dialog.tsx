@@ -31,11 +31,12 @@
  * 把 rail 的标题卷走。
  */
 
-import { useEffect, useRef } from "react"
+import { lazy, Suspense, useEffect, useRef } from "react"
 import {
   CableIcon,
   KeyRoundIcon,
   LayersIcon,
+  LayoutGridIcon,
   type LucideIcon,
   SlidersHorizontalIcon,
   WalletIcon,
@@ -93,10 +94,29 @@ const NAV_GROUPS: Array<{ id: string; label: string; items: NavItem[] }> = [
       { id: "token", label: "访问令牌", icon: KeyRoundIcon, requiresAuth: true },
     ],
   },
+  {
+    id: "other",
+    label: "其他",
+    // 不带 requiresAuth：控制台在没开鉴权时也能进（令牌门自己会判断）。
+    items: [{ id: "more", label: "更多", icon: LayoutGridIcon }],
+  },
 ]
 
 /** rail 里每个分区按钮都带这个属性，焦点管理靠它找元素。 */
 const TAB_ATTR = "data-settings-tab"
+
+/**
+ * 「更多」分区单独拆一个 chunk。
+ *
+ * 理由（R2）：这一页只有两个按钮和一段只读信息，但它要知道控制台地址、会引
+ * `toast`/`clipboard` —— 对绝大多数「打开设置改个模型」的用户来说永远用不到。
+ * 懒加载让主 bundle 的增量接近 0（实测见验收记录），代价是第一次点「更多」时
+ * 有一次几毫秒的模块加载。
+ */
+const MoreSection = lazy(async () => {
+  const module = await import("./more-section")
+  return { default: module.MoreSection }
+})
 
 export function SettingsDialog() {
   const { settingsOpen, setSettingsOpen, settingsTab, setSettingsTab, authRequired } =
@@ -299,6 +319,15 @@ export function SettingsDialog() {
             {activeTab === "mcp" ? <McpServersSection /> : null}
             {activeTab === "usage" ? <UsageSection /> : null}
             {activeTab === "token" && authRequired ? <TokenSection /> : null}
+            {activeTab === "more" ? (
+              <Suspense
+                fallback={
+                  <p className="text-muted-foreground text-xs">加载中…</p>
+                }
+              >
+                <MoreSection />
+              </Suspense>
+            ) : null}
 
             {/* Radix 要求 Dialog 有可读的 Description；我们把这个字段省了
                 （`aria-describedby={undefined}`），但留一行给读屏的上下文。 */}

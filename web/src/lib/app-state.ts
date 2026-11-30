@@ -98,6 +98,7 @@ export type AppStateValue = {
  * - `rag`：向量与精排（embedding / reranker 用哪个后端、哪个模型）
  * - `mcp`：MCP 服务器（把别人写好的一套工具接进来给模型用）
  * - `usage`：使用量与账单（本进程启动以来的 token、成本、延迟与最近调用）
+ * - `more`：更多（通往网关管理台 `/console/` 的入口，见 `more-section.tsx`）
  * - `token`：访问令牌，**只在后端配了 `API_TOKEN` 时才显示**
  *   （见 `settings-dialog.tsx` 的 `NAV_GROUPS`）：没配时那一栏填什么都不
  *   影响任何请求，是纯噪音。
@@ -110,7 +111,13 @@ export type AppStateValue = {
  * **工作目录不在这里**：它决定模型能读哪些文件，属于「这次提问要不要用
  * 工具」的一部分，入口在输入框左下角（只有任务档出现）。
  */
-export type SettingsTab = "providers" | "rag" | "mcp" | "usage" | "token"
+export type SettingsTab =
+  | "providers"
+  | "rag"
+  | "mcp"
+  | "usage"
+  | "token"
+  | "more"
 
 export const AppStateContext = createContext<AppStateValue | null>(null)
 
