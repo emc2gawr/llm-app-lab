@@ -129,7 +129,7 @@ def register_ask_routes(app: FastAPI) -> None:
                 invalid_citations=[],
                 uncited=False,
                 usage=_usage_out(0, 0, 0, 0.0),
-                model=settings.llm_model,
+                model=payload.model or "",
                 provider="none",
                 # 寒暄不检索，所以没有 embedding 模型可言。
                 embedding_model=None,
@@ -214,7 +214,7 @@ def register_ask_routes(app: FastAPI) -> None:
                 uncited=False,
                 no_evidence=False,
                 usage=_usage_out(0, 0, 0, 0.0),
-                model=settings.llm_model,
+                model=payload.model or "",
                 provider="none",
                 # 拒答发生在检索之后：这次确实算了向量（bm25 除外），模型名照实回显。
                 embedding_model=None if payload.mode == "bm25" else embedder.model,

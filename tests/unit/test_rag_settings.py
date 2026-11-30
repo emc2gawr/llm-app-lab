@@ -23,7 +23,6 @@ from lab.core.config import Settings
 from lab.core.errors import InvalidRagSettings
 
 _BUILD_ARGS: dict[str, Any] = {
-    "llm_api_key": "sk-test-hermetic",
     "embedding_provider": "api",
     "embedding_api_key": "sk-embedding",
     "rerank_provider": "api",
@@ -363,14 +362,15 @@ def test_effective_settings_defaults_to_the_process_settings(
     isolated: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """不传参时取 `get_settings()` —— 不是重新 `Settings()`（`.env` 只读一次）。"""
-    base = _settings()
+    base = _settings(timeout_s=7.5)
     monkeypatch.setattr(rag_settings, "get_settings", lambda: base)
     rag_settings.set_fields(rerank_enabled=False)
 
     effective = rag_settings.effective_settings()
 
     assert effective.rerank_enabled is False
-    assert effective.llm_api_key.get_secret_value() == "sk-test-hermetic"
+    # 7.5 只可能从 base 抄来，证明基座是 `get_settings()` 而不是新造的 `Settings()`。
+    assert effective.timeout_s == pytest.approx(7.5)
 
 
 def test_overridden_fields_keeps_the_declared_order(isolated: Path) -> None:

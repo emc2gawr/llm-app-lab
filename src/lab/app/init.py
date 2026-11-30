@@ -4,21 +4,20 @@
 
 1. **建数据目录**（含 `uploads/`）。不建的话第一次上传文件会在
    `save_upload()` 里失败，而那个错误是 `FileNotFoundError`，用户看不懂。
-2. **生成 `.env` 模板**。不生成的话 `Settings` 构造时 `LLM_API_KEY` 必填会
-   直接抛 `ValidationError`，报错文本是一大段 pydantic 结构 —— 用户不知道
-   缺的是哪一个变量、也不知道该填什么。
+2. **生成 `.env` 模板**。模型与密钥不在这里（W12 起在设置页），模板只列
+   embedding / 数据库 / `API_TOKEN` 三块。不生成的话这些项全是默认值，
+   用户既不知道该改哪几个，也不知道 `EMBEDDING_PROVIDER=hash` 意味着什么。
 3. **跑迁移到 head**。不跑的话建库成功但四张表不存在，第一个上传请求 500。
 
 **幂等是硬要求**：用户会重复跑（改了数据目录、Docker 晚启动了、忘了填 key）。
-所以每一件都先判再做，且**绝不覆盖已有 `.env`** —— 那里面是用户的 API Key，
-覆盖等于删掉他的配置。
+所以每一件都先判再做，且**绝不覆盖已有 `.env`** —— 那里面是用户的
+embedding key 和数据库地址，覆盖等于删掉他的配置。
 """
 
 from __future__ import annotations
 
 import argparse
 import os
-from pathlib import Path
 
 from lab import paths
 from lab.app import docker as docker_mod
@@ -27,7 +26,8 @@ from lab.app import output as out
 
 #: `.env` 模板。刻意**只留应用模式真正需要的东西**：
 #:
-#: - `LLM_*` 三项：不填就跑不起来（key 必填）；
+#: - 模型**不在这里**：W12 起模型和密钥都由设置页写进 `data/providers.json`，
+#:   换一家中转站不用改文件、不用重启；
 #: - `EMBEDDING_PROVIDER`：默认 `api` 要 DashScope key，而第一次用的人通常没有；
 #:   切成 `hash` 就能零配置启动（向量是假的，但界面、上传、检索链路都能跑通），
 #:   等配好 key 再改回来。这是「先让它跑起来」和「配好再用」的折中。
@@ -40,14 +40,9 @@ from lab.app import output as out
 _ENV_TEMPLATE = """\
 # LLM App Lab 配置。由 `lab init` 生成。
 #
-# 最少要填 LLM_API_KEY 一项，然后 `lab serve`。
+# 模型不写在这个文件里：启动后打开 Web 界面 → 设置 → 模型提供商，
+# 添加一个 OpenAI 兼容的 API（地址 + 密钥），保存即生效。
 # 完整参数说明见仓库里的 .env.example。
-
-# --- 对话用的模型 ---
-LLM_BASE_URL=https://api.deepseek.com
-LLM_MODEL=deepseek-flash
-# 必填。到 https://platform.deepseek.com/api_keys 申请。
-LLM_API_KEY=
 
 # --- 向量化（知识库 / 检索 / 问答要用）---
 # hash  = 确定性假向量，零配置可跑，但没有语义（只适合先看界面）
@@ -115,12 +110,8 @@ def run_init(args: argparse.Namespace) -> int:
 
     # ---------------------------------------------------------------- 下一步
     out.head("下一步")
-    key_missing = _llm_key_is_blank(env_path)
-    if key_missing:
-        out.step(f"1. 编辑 {env_path}，填入 LLM_API_KEY")
-        out.step("2. 运行 lab serve")
-    else:
-        out.step("直接运行 lab serve")
+    out.step("1. 运行 lab serve")
+    out.step("2. 打开 Web 界面 → 设置 → 模型提供商，添加一个 API（地址 + 密钥）")
     if not migrated and not no_migrate:
         out.step("（数据库还没迁移：lab serve 启动时会自动跑，或手动 lab init 重试）")
 
@@ -159,41 +150,6 @@ def _try_migrate() -> bool:
     out.warn(f"数据库迁移失败：{info.message}")
     out.info("可以稍后再跑一次 lab init，或直接 lab serve（它会先迁移再启动）", level=2)
     return False
-
-
-def _unquote(value: str) -> str:
-    """去掉成对的引号。
-
-    `LLM_API_KEY=""` 是「显式留空」的常见写法，而 pydantic-settings 解析 `.env`
-    时会把它变成空字符串（然后校验失败）。这里如果只 `strip()`，得到的是
-    两个引号字符 —— 非空 —— 于是 init 说「直接运行 lab serve」，
-    用户跑起来却立刻被 ValidationError 拦住。提示与实际相反，最难查。
-    """
-    text = value.strip()
-    for quote in ('"', "'"):
-        if len(text) >= 2 and text.startswith(quote) and text.endswith(quote):
-            return text[1:-1].strip()
-    return text
-
-
-def _llm_key_is_blank(env_path: Path) -> bool:
-    """读 `.env` 判断 `LLM_API_KEY` 是不是还空着。
-
-    只看文件、不构造 `Settings`：构造 `Settings` 会在 key 为空时抛异常，
-    而「key 还没填」恰恰是 init 之后最常见、也最该被平静提示的状态。
-    """
-    try:
-        text = env_path.read_text(encoding="utf-8")
-    except OSError:
-        return True
-    for line in text.splitlines():
-        stripped = line.strip()
-        if stripped.startswith("#") or "=" not in stripped:
-            continue
-        key, _, value = stripped.partition("=")
-        if key.strip() == "LLM_API_KEY":
-            return not _unquote(value)
-    return True
 
 
 __all__ = ["run_init"]

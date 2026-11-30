@@ -27,6 +27,9 @@ export type ErrorCode =
   | "invalid_request"
   | "unauthorized"
   | "config_error"
+  // W12：一个 provider 都没配。409 而不是 500 —— 服务是健康的，只是还没配，
+  // 前端拿到它应该直接把人引到设置页，而不是显示「服务器错误」。
+  | "no_model_configured"
   | "unknown_model"
   | "conversation_not_found"
   | "provider_error"

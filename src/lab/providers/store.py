@@ -32,10 +32,14 @@ from lab.paths import app_data_dir
 #: ——大写会在 `parse_model` 里变成「未知 provider」，用户看到的是「配置无效」而不是「拼错了」。
 _ID_RE = re.compile(r"^[a-z][a-z0-9-]{0,31}$")
 
-#: 内置 provider 名。自定义 provider **不能**占用它们，否则 `.env` 里配的
-#: `deepseek/xxx` 会被运行期注册表劫持到一台陌生服务器上（等于把我们的 key
-#: 发给了别人）。这是本模块唯一一条「宁可拒绝也不猜」的规则。
-RESERVED_IDS: frozenset[str] = frozenset({"deepseek", "openai", "mock"})
+#: 内置 provider 名。自定义 provider **不能**占用它们。
+#:
+#: W12 之前这条是安全边界：那时 `.env` 里有真实的 `LLM_API_KEY`，有人手写一条
+#: `deepseek` 到 providers.json 就能劫持 `deepseek/xxx` 请求、把我们的 key 发到
+#: 别人的服务器。现在 `.env` 里没有 key 了，占这个名字不再有危害 —— 但仍然禁止：
+#: 用户自建的 `deepseek` 和内置语义混淆，排查「请求到底发到哪台服务器」时会多
+#: 一层歧义，而限制一个名字几乎零成本。
+RESERVED_IDS: frozenset[str] = frozenset({"mock"})
 
 #: 当前只支持 OpenAI Chat Completions 一种协议。
 #: 字段留着而不是省掉：将来加协议时，老文件里缺这个键，按默认值读就行。

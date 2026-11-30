@@ -97,15 +97,13 @@ def head_revision(migrations: Path) -> str | None:
 def _database_url() -> str:
     """数据库 URL，**不构造完整 Settings**。
 
-    为什么不能直接 `get_settings().database_url`：`Settings.llm_api_key`
-    是必填的，而 `init` 之后、用户填入 key 之前那个字段就是空的 ——
-    可 `database_url` 自己有默认值，读它不需要 key。
+    为什么不能直接 `get_settings().database_url`：`Settings` 会把 `.env` 整个读进来
+    并跑一遍校验，而 `lab init` 前后那段时间里这里只需要一个数据库地址。
 
     实测的坏形态：装完 wheel 还没 `lab init` 时跑 `lab doctor`，本来应该
     平静地说「数据目录不存在，去跑 lab init」，实际却在「数据库连接」和
-    「迁移版本」两行各抛一次
-    `ValidationError: LLM_API_KEY Field required`，
-    还被标成「这是程序自身的问题，请反馈」—— 把用户的配置状态说成了 bug。
+    「迁移版本」两行各抛一次 `ValidationError`，还被标成
+    「这是程序自身的问题，请反馈」—— 把用户的配置状态说成了 bug。
 
     所以这里单独取：先看真实环境变量，再看 `.env` 文件，最后才落到默认值。
     `.env` 用手工解析而不是 `Settings`，理由同上（不能因为别的字段没填就失败）。

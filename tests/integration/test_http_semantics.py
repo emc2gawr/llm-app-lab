@@ -37,18 +37,12 @@ MODEL = "deepseek/deepseek-flash"
 
 
 def _settings(**overrides: Any) -> Settings:
-    return Settings.model_validate(
-        {
-            "LLM_API_KEY": "sk-test",
-            "LLM_BASE_URL": BASE_URL,
-            "LLM_MODEL": "deepseek-flash",
-            **overrides,
-        }
-    )
+    return Settings.model_validate({**overrides})
 
 
 def _provider(**overrides: Any) -> OpenAICompatProvider:
-    return OpenAICompatProvider(_settings(**overrides))
+    """地址和密钥都显式传：W12 之后构造器不再回落到 `.env`。"""
+    return OpenAICompatProvider(_settings(**overrides), base_url=BASE_URL, api_key="sk-test")
 
 
 def _request(**kwargs: Any) -> LLMRequest:

@@ -110,7 +110,6 @@ source = ["src/lab"]
 # 把它们算进覆盖率等于用「服务代码的门槛」考核 demo，数字会失去意义。
 omit = [
     "src/lab/bench_concurrency.py",
-    "src/lab/settings_demo.py",
     "src/lab/types_demo.py",
 ]
 

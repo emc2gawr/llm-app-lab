@@ -14,13 +14,12 @@ from typing import Any
 
 from lab.core.config import Settings, get_settings
 from lab.core.cost import format_cost
-from lab.core.errors import UnknownModelError
+from lab.core.errors import NoModelConfiguredError, UnknownModelError
 from lab.core.resilience import CircuitBreaker, ConcurrencyLimiter
 from lab.core.retry import RetryPolicy
 from lab.core.router import CooldownRegistry, Deployment, FallbackChain
 from lab.providers.base import LLMRequest, LLMResponse, UsageCallback
 from lab.providers.custom import CustomProvider
-from lab.providers.deepseek import DeepSeekProvider
 from lab.providers.store import load_all as load_custom_providers
 
 
@@ -36,8 +35,9 @@ class LLMClient:
         cooldown: CircuitBreaker | None = None,
         limiter: ConcurrencyLimiter | None = None,
     ) -> None:
-        if not deployments:
-            raise ValueError("deployments 不能为空")
+        # 空部署是**合法状态**（W12）：没配模型时客户端仍要能构造出来，
+        # 好让 `/v1/models`、设置页、体检这些不需要模型的接口继续工作。
+        # 真正要调模型时由 `default_model` 抛 `NoModelConfiguredError`（→409）。
         self.settings = settings or get_settings()
         self.deployments = deployments
         self.policy = policy or RetryPolicy()
@@ -51,19 +51,23 @@ class LLMClient:
         self.call_count = 0
 
     @classmethod
-    def from_env(cls) -> LLMClient:
-        """按 .env 构造默认客户端：默认 provider=deepseek，模型自动补前缀。
+    def from_providers(cls) -> LLMClient:
+        """按设置页里保存的 provider 构造客户端（`data/providers.json`）。
 
-        设置页二期：`data/providers.json` 里的每个自定义模型都追加成一个部署，
-        排在默认部署**之后**——它们是降级候选，不是默认目标。这样做的效果是
-        `/v1/chat/completions` 传 `model: "acme/gpt-4o-mini"` 时，`FallbackChain`
-        里已经有这个 deployment，`_ordered()` 能把它提到第一位并成功命中；
-        而请求还是不带 model 时，行为与之前一字不差。
+        **模型只来自这一个文件**（W12 起 `.env` 里不再有 `LLM_*`）：加一家第三方
+        中转站不用改文件、不用重启进程 —— 设置页保存时路由会
+        `get_client.cache_clear()`，下一次请求就重新构造。
+
+        顺序 = 文件里的顺序 = 用户在设置页添加的顺序，**第一个模型就是默认模型**。
+        不做「设为默认」标记：多存一个字段就多一种悬空状态（标记的模型被删了），
+        而文件顺序天然有效 —— 删掉第一个，第二个自动顶上。
+
+        一个模型都没有时返回**空部署**的客户端而不是抛异常：设置页要能打开、
+        `/v1/models` 要能返回空列表好让前端引导用户去添加。真正调模型时才会撞上
+        `NoModelConfiguredError`（→409）。
         """
         settings = get_settings()
-        raw_model = settings.llm_model
-        model = raw_model if "/" in raw_model else f"deepseek/{raw_model}"
-        deployments = [Deployment(DeepSeekProvider(settings), model)]
+        deployments: list[Deployment] = []
         for config in load_custom_providers():
             provider = CustomProvider(config, settings)
             deployments.extend(
@@ -72,7 +76,26 @@ class LLMClient:
         return cls(deployments, settings=settings)
 
     @property
+    def has_model(self) -> bool:
+        """有没有可用的模型。给启动横幅 / 体检 / 前端空态用 —— 它不抛异常。"""
+        return bool(self.deployments)
+
+    @property
     def default_model(self) -> str:
+        """默认模型 = 配置里第一个 provider 的第一个模型。
+
+        没有模型时抛 `NoModelConfiguredError`（→409）：这是**还没配置**，
+        不是服务坏了。前端拿到 409 应该直接引导「去设置页添加模型提供商」，
+        而不是显示一句「服务器错误」。
+        """
+        if not self.deployments:
+            raise NoModelConfiguredError(
+                "还没有配置任何模型",
+                detail=(
+                    "打开 Web 界面 → 设置 → 模型提供商 → 添加一个 API；"
+                    "或直接编辑 data/providers.json"
+                ),
+            )
         return self.deployments[0].model
 
     def _resolve_requested(self, model: str | None) -> str:
@@ -91,8 +114,11 @@ class LLMClient:
 
         典型触发场景：前端 localStorage 里存着已被删除的 `provider/model`。
         """
+        # 先取一次默认模型：没配模型时就在这一行抛 409，
+        # 而不是等 `_ordered()` 去索引一个空列表（那是 IndexError → 500）。
+        default = self.default_model
         if not model:
-            return self.default_model
+            return default
         if "/" in model and not any(dep.model == model for dep in self.deployments):
             available = ", ".join(dep.model for dep in self.deployments) or "(无)"
             raise UnknownModelError(

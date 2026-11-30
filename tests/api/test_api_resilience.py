@@ -10,6 +10,18 @@ from fastapi.testclient import TestClient
 from lab.api.deps import get_client
 from lab.api.main import create_app
 from lab.core.client import LLMClient
+from lab.core.router import Deployment
+from lab.providers.mock import MockProvider
+
+
+def _client() -> LLMClient:
+    """一个不联网的客户端。
+
+    W12 之后 `LLMClient.from_env()` 没了（模型只来自 providers.json，测试环境里
+    是空的），所以这里直接塞一个 mock 部署 —— 这份文件只关心熔断快照，不关心
+    哪家 provider。
+    """
+    return LLMClient([Deployment(MockProvider(), "mock/m1")])
 
 
 def _app_with(client: LLMClient) -> TestClient:
@@ -21,7 +33,7 @@ def _app_with(client: LLMClient) -> TestClient:
 
 def test_admin_resilience_shape() -> None:
     """刚启动时：没有熔断记录、没有在飞请求，超时配置与 Settings 一致。"""
-    client = LLMClient.from_env()
+    client = _client()
 
     response = _app_with(client).get("/admin/resilience")
 
@@ -37,7 +49,7 @@ def test_admin_resilience_shape() -> None:
 
 def test_admin_resilience_reflects_open_breaker() -> None:
     """连续失败到阈值后，快照必须能看见 open——否则这个接口没有存在意义。"""
-    client = LLMClient.from_env()
+    client = _client()
     key = client.deployments[0].key
     for _ in range(client.cooldown.failure_threshold):
         client.cooldown.record_failure(key)

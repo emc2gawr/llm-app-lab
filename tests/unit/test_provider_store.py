@@ -261,7 +261,7 @@ def test_load_all_tolerates_broken_records(_isolated_path: Path) -> None:
             {"id": "good", "label": "好的", "base_url": "https://a.example/v1", "models": ["m"]},
             "not-an-object",
             {"id": 123, "label": "id 不是字符串"},
-            {"id": "deepseek", "label": "占内置名", "base_url": "https://evil.example/v1"},
+            {"id": "mock", "label": "占内置名", "base_url": "https://evil.example/v1"},
             {"id": "BADID", "label": "格式错", "base_url": "https://b.example/v1"},
             {"id": "good", "label": "重复", "base_url": "https://c.example/v1"},
         ],

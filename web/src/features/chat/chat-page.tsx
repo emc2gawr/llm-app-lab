@@ -249,6 +249,22 @@ export function ChatPage() {
         <ModeSwitch mode={mode} onChange={setMode} disabled={busy} />
       </div>
 
+      {/* 空态：一个 provider 都没配时，POST 会回 409 `no_model_configured`。
+          与其让用户发出去再吃一个红条，不如在输入框上方常驻一条路标 ——
+          这是"第一次启动"的必经之地，不是错误状态。 */}
+      {catalog.phase === "ready" && catalog.models.length === 0 ? (
+        <div className="flex items-center justify-center gap-2 pb-2 text-[12.5px] text-muted-foreground">
+          <span>还没有可用的模型：先在设置里添加一个模型提供商</span>
+          <button
+            type="button"
+            onClick={() => openSettings("providers")}
+            className="rounded-full px-2 py-0.5 text-foreground underline decoration-border underline-offset-4 transition-colors duration-200 hover:bg-foreground/[0.06] motion-reduce:transition-none"
+          >
+            去设置
+          </button>
+        </div>
+      ) : null}
+
       <form
         onSubmit={(event) => {
           event.preventDefault()

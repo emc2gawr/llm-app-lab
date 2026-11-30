@@ -20,7 +20,6 @@ from lab.api.rag_deps import (
     get_rewriter,
     get_turn_writer,
 )
-from lab.core.config import get_settings
 from lab.core.cost import Usage
 from lab.providers.base import LLMResponse
 from lab.rag.conversation import DialogueTurn
@@ -379,4 +378,5 @@ def test_ask_greeting_has_no_embedding_model() -> None:
 
     assert body["intent"] == "chat"
     assert body["embedding_model"] is None
-    assert body["model"] == get_settings().llm_model
+    # 寒暄分支没有真调模型，回显的是请求里带来的模型名（这次没带，所以是空串）
+    assert body["model"] == ""

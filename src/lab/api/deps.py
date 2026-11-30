@@ -24,7 +24,7 @@ from lab.core.usage import UsageLedger
 @lru_cache(maxsize=1)
 def get_client() -> LLMClient:
     """构造（并缓存）默认 LLMClient。"""
-    return LLMClient.from_env()
+    return LLMClient.from_providers()
 
 
 @lru_cache(maxsize=1)

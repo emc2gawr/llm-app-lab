@@ -28,10 +28,12 @@ class Settings(BaseSettings):
         populate_by_name=True,
     )
 
-    # 注意：alias 必须和 .env 里的变量名一字不差（LLM_*）
-    llm_api_key: SecretStr = Field(..., alias="LLM_API_KEY")
-    llm_base_url: str = Field("https://api.deepseek.com", alias="LLM_BASE_URL")
-    llm_model: str = Field("deepseek-flash", alias="LLM_MODEL")
+    # W12：模型与密钥**不在这里**了。它们由设置页写进 `data/providers.json`，
+    # 换一家第三方中转站不用改文件、不用重启进程。`.env` 只留「跑起来要用的
+    # 基础设施」（数据库、切片、embedding、OCR…）。
+    #
+    # 老版本 `.env` 里残留的 `LLM_*` 会被下面的 `extra="ignore"` 静默忽略，
+    # 所以 `lab doctor` 会主动提示一句「已不再生效」，免得有人以为 key 还在用。
     # W3-D1：连接超时和读超时分开配置。
     # - connect_timeout_s 控制 TCP/TLS 建连阶段，通常几秒足够；
     # - read_timeout_s 控制等上游第一个字节/下一块数据的时间，长任务需要更大；

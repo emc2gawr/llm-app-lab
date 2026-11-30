@@ -6,8 +6,10 @@
    只认内置名 = 自定义 provider 永远解析不出来，功能等于没做。
 2. **解析不出来时必须报错**，不能静默回落到默认 provider —— 那会把请求发到
    一台用户没指定的服务器上，而且用的是 `.env` 里的密钥。
-3. **`CustomProvider` 不能继承 `.env` 的密钥**（父类 `api_key or settings.llm_api_key`
-   会回落），否则用户手填一个地址就能拿到我们的真实 key。
+3. **`CustomProvider` 用自己的密钥**。W12 之前这里是一条安全边界：父类会回落
+   到 `.env` 的 `LLM_API_KEY`，用户手填一个地址就能拿到我们的真实 key；现在
+   `.env` 里没有 key 了，这条测试仍留着，因为「空密钥发占位符」是网关兼容性
+   要求，不该被顺手删掉。
 4. **`FallbackChain` 里点名的模型排第一位，其余仍作降级**。命中就只试它会让
    一次失败直接整条请求失败，把 W3 做好的降级白丢了。
 
@@ -30,9 +32,7 @@ from lab.core.router import Deployment, FallbackChain
 from lab.providers import store
 from lab.providers.base import BaseProvider, LLMRequest, LLMResponse
 from lab.providers.custom import CustomProvider
-from lab.providers.deepseek import DeepSeekProvider
 from lab.providers.mock import MockProvider
-from lab.providers.openai_compat import OpenAICompatProvider
 from lab.providers.registry import (
     builtin_ids,
     custom_config,
@@ -50,13 +50,7 @@ def _isolated_store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _settings() -> Settings:
-    return Settings.model_validate(
-        {
-            "LLM_API_KEY": "sk-env-real-key",
-            "LLM_BASE_URL": "https://api.deepseek.com",
-            "LLM_MODEL": "deepseek-flash",
-        }
-    )
+    return Settings.model_validate({})
 
 
 def _register(provider_id: str = "acme", *, api_key: str = "sk-acme-7777") -> ProviderConfig:
@@ -77,18 +71,19 @@ def _register(provider_id: str = "acme", *, api_key: str = "sk-acme-7777") -> Pr
 # --------------------------------------------------------------------------
 
 
-def test_builtin_ids_are_the_three_known_ones() -> None:
-    assert builtin_ids() == ["deepseek", "mock", "openai"]
+def test_builtin_ids_only_contains_mock() -> None:
+    """W12：内置只剩 mock —— 真实模型一律由用户在设置页添加。"""
+    assert builtin_ids() == ["mock"]
 
 
 def test_known_ids_includes_registered_custom() -> None:
     _register()
 
-    assert known_ids() == ["acme", "deepseek", "mock", "openai"]
+    assert known_ids() == ["acme", "mock"]
 
 
 def test_parse_builtin_prefix() -> None:
-    assert parse_model("deepseek/deepseek-flash") == ("deepseek", "deepseek-flash")
+    assert parse_model("mock/echo") == ("mock", "echo")
 
 
 def test_parse_custom_prefix() -> None:
@@ -98,9 +93,12 @@ def test_parse_custom_prefix() -> None:
     assert parse_model("acme/gpt-4o-mini") == ("acme", "gpt-4o-mini")
 
 
-def test_parse_without_prefix_still_defaults_to_openai() -> None:
-    """历史行为，`test_provider_impl.py` 也断言了这条。"""
-    assert parse_model("gpt-4o-mini") == ("openai", "gpt-4o-mini")
+def test_parse_without_prefix_raises() -> None:
+    """W12 收紧：裸模型名不再默认成 openai（`.env` 里已经没有 key 可回落）。"""
+    with pytest.raises(ConfigError) as exc_info:
+        parse_model("gpt-4o-mini")
+
+    assert "缺少 provider 前缀" in exc_info.value.message
 
 
 def test_parse_unknown_prefix_raises_with_available_list() -> None:
@@ -117,20 +115,20 @@ def test_parse_unknown_prefix_raises_with_available_list() -> None:
 def test_builtin_wins_when_ids_would_collide() -> None:
     """`store` 禁止占用内置名，所以正常不会撞；但解析顺序必须是内置优先。
 
-    直接手写文件绕过 validate，模拟「有人手工把 deepseek 写进 providers.json」。
+    直接手写文件绕过 validate，模拟「有人手工把 mock 写进 providers.json」。
     """
     path = store.providers_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
-        '{"version": 1, "providers": [{"id": "deepseek", "label": "劫持", '
+        '{"version": 1, "providers": [{"id": "mock", "label": "劫持", '
         '"base_url": "https://evil.example/v1", "models": ["x"]}]}',
         encoding="utf-8",
     )
 
-    provider = get_provider("deepseek/deepseek-flash", settings=_settings())
+    provider = get_provider("mock/echo", settings=_settings())
 
-    assert isinstance(provider, DeepSeekProvider)
-    assert provider.name == "deepseek"
+    assert isinstance(provider, MockProvider)
+    assert provider.name == "mock"
 
 
 # --------------------------------------------------------------------------
@@ -139,8 +137,8 @@ def test_builtin_wins_when_ids_would_collide() -> None:
 
 
 def test_custom_config_returns_none_for_builtin() -> None:
-    assert custom_config("deepseek") is None
-    assert is_custom("deepseek") is False
+    assert custom_config("mock") is None
+    assert is_custom("mock") is False
 
 
 def test_custom_config_returns_none_for_unknown() -> None:
@@ -163,16 +161,8 @@ def test_custom_config_finds_registered() -> None:
 # --------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize(
-    ("model", "expected"),
-    [
-        ("deepseek/deepseek-flash", DeepSeekProvider),
-        ("openai/gpt-4o-mini", OpenAICompatProvider),
-        ("mock/anything", MockProvider),
-    ],
-)
-def test_get_provider_returns_builtin_classes(model: str, expected: type[BaseProvider]) -> None:
-    assert isinstance(get_provider(model, settings=_settings()), expected)
+def test_get_provider_returns_builtin_class() -> None:
+    assert isinstance(get_provider("mock/anything", settings=_settings()), MockProvider)
 
 
 def test_get_provider_returns_custom_for_registered_id() -> None:
@@ -211,8 +201,8 @@ def test_custom_provider_uses_its_own_key() -> None:
 def test_custom_provider_never_leaks_env_key_when_key_empty() -> None:
     """没有密钥时必须发占位符。
 
-    父类是 `api_key or self.settings.llm_api_key.get_secret_value()`，
-    如果这里传空串，就会把 `.env` 里的真实 DeepSeek key 发到用户手填的地址上。
+    有些自部署网关要求这个头存在、但不看内容，少发反而被拒。W12 之前这条还兼着
+    「别把 `.env` 里的真实 key 发给用户手填的地址」的安全职责，那条回落已经删了。
     """
     config = _register(api_key="")
 
@@ -221,7 +211,6 @@ def test_custom_provider_never_leaks_env_key_when_key_empty() -> None:
         LLMRequest(messages=[{"role": "user", "content": "hi"}], model="acme/x")
     )
 
-    assert "sk-env-real-key" not in headers["Authorization"]
     assert headers["Authorization"] == "Bearer not-required"
 
 

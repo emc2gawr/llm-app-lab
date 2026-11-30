@@ -106,18 +106,12 @@ def test_web_assets_checks_index_not_just_the_dir(isolated: Path) -> None:
     assert sv._check_web_assets(web) is None
 
 
-def test_missing_env_file_points_at_init(isolated: Path) -> None:
-    message = sv._check_env_file()
-    assert message is not None
-    assert "lab init" in message
-    assert "LLM_API_KEY" in message
+def test_env_file_is_not_required_to_serve(isolated: Path) -> None:
+    """W12：`.env` 可选，`serve` 不再拿它当启动前提（模型在 providers.json）。
 
-
-def test_present_env_file_passes(isolated: Path) -> None:
-    data = isolated / "data"
-    data.mkdir()
-    (data / ".env").write_text("LLM_API_KEY=x\n", encoding="utf-8")
-    assert sv._check_env_file() is None
+    `_check_env_file()` 已经删了；这条守着「别再把它加回来当阻断项」。
+    """
+    assert not hasattr(sv, "_check_env_file")
 
 
 # ---------------------------------------------------------------- 端口
@@ -397,12 +391,16 @@ def test_run_serve_fails_when_web_assets_missing(
 def test_run_serve_reports_all_problems_at_once(
     isolated: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """三个都缺时要**一次报全**，不能让用户修一个跑一次。"""
+    """缺的东西要**一次报全**，不能让用户修一个跑一次。
+
+    W12 之后「配置文件」不再是问题项（可选），只剩数据目录和前端产物。
+    """
     sv.run_serve(_ns())
     err = capsys.readouterr().err
+
     assert "数据目录不存在" in err
     assert "前端产物缺失" in err
-    assert "配置文件不存在" in err
+    assert "配置文件不存在" not in err
 
 
 def test_run_serve_fails_when_compose_missing(

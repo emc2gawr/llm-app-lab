@@ -61,7 +61,7 @@ def usage_chunk_payload(
 
 
 def display_model(requested_model: str) -> str:
-    """把 `deepseek/deepseek-flash` 变成 OpenAI 风格的 `deepseek-flash`。
+    """把 `acme/gpt-4o-mini` 变成 OpenAI 风格的 `gpt-4o-mini`。
 
     对外展示与账本都用裸名：前端拿 `provider/name` 去查价目表查不到，
     `usage.by_model` 里混两种写法也会把同一个模型的统计拆成两行。

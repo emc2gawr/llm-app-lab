@@ -20,8 +20,6 @@ from __future__ import annotations
 
 import argparse
 import os
-import urllib.error
-import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -31,9 +29,8 @@ from lab import paths
 from lab.app import docker as docker_mod
 from lab.app import migrations as migrations_mod
 from lab.app import output as out
-
-#: 探上游 `/models` 的超时。走公网，5 秒；再长用户会觉得 doctor 卡住了。
-UPSTREAM_TIMEOUT_S = 5.0
+from lab.providers.store import load_all as load_providers
+from lab.providers.store import providers_path
 
 
 @dataclass
@@ -107,33 +104,25 @@ def _check_data_dir() -> CheckResult:
 
 
 def _check_env_file() -> CheckResult:
+    """`.env` 是可选的（W12）：模型不再从这里读，缺文件也能起来。
+
+    这条检查保留下来的唯一目的是**发现老版本残留的 `LLM_*`**。那些字段已经从
+    `Settings` 里删掉了，pydantic 的 `extra="ignore"` 会静默忽略它们 ——
+    用户很容易以为「我在 .env 里填的 key 还在生效」，然后困惑为什么模型不可用。
+    与其沉默，不如在体检时主动说一句「已不再生效」。
+    """
     env_path = paths.env_file()
     if not env_path.is_file():
+        return CheckResult("配置文件", True, detail=f"未创建（使用默认配置）：{env_path}")
+    legacy = _read_env_value(env_path, "LLM_API_KEY")
+    if legacy is not None:
         return CheckResult(
             "配置文件",
-            False,
-            detail=f"不存在：{env_path}",
-            fix="执行 lab init 生成模板，然后填入 LLM_API_KEY",
+            True,
+            detail=f"{env_path}（里面有 LLM_* 旧配置，已不再生效）",
+            fix="模型与密钥改到 Web 设置页的「模型提供商」里配置；.env 里的 LLM_* 可以删掉",
         )
-    key_state = _read_env_value(env_path, "LLM_API_KEY")
-    if key_state is None:
-        return CheckResult(
-            "配置文件",
-            False,
-            detail=f"存在，但没有 LLM_API_KEY：{env_path}",
-            fix=f"在 {env_path} 里加一行 LLM_API_KEY=<你的 key>",
-        )
-    if not key_state.strip():
-        return CheckResult(
-            "配置文件",
-            False,
-            detail=f"LLM_API_KEY 是空的：{env_path}",
-            fix=f"编辑 {env_path}，填入真实的 key（到 https://platform.deepseek.com/api_keys 申请）",
-        )
-    # 只报长度不报内容：doctor 的输出经常被贴进 issue / 聊天窗口。
-    return CheckResult(
-        "配置文件", True, detail=f"{env_path}（LLM_API_KEY 已填，{len(key_state)} 字符）"
-    )
+    return CheckResult("配置文件", True, detail=str(env_path))
 
 
 def _read_env_value(env_path: Path, name: str) -> str | None:
@@ -307,69 +296,34 @@ def _check_migrations() -> CheckResult:
     return CheckResult("迁移版本", True, detail=f"已是最新（{head}）")
 
 
-def _check_upstream() -> CheckResult:
-    """打一次上游 `/models`，验证 key + base_url。
+def _check_models() -> CheckResult:
+    """模型来源：设置页写的 `data/providers.json`。
 
-    只发一个不花 token 的请求：`/models` 是元数据接口，不产生跑量成本，
-    而 `401` 和「连不上」能干净地区分开 —— 这是「key 写错了」vs「网络/地址错了」
-    的分界线。
+    为什么不再探上游：现在**一个 provider 都没配**是正常的初始状态，不该被报成
+    错误；而且每家的地址、密钥都不同，逐个探测会把 doctor 变成一个慢命令
+    （每家一次公网请求）。连通性交给设置页每张卡片上的「测试」按钮
+    （`POST /admin/providers/{id}/models:discover`）—— 它知道该用哪家的地址和
+    密钥，失败时也能说清是 401 还是连不上。
     """
-    # key 还没填时不必打网络：一定是 401，而上一行「配置文件」已经说清楚了。
-    # 不跳过的话结论会写成「2 项需要处理」，其中一项是前一项的必然结果 ——
-    # 和 Docker 没开时不去问容器是同一条规则。
-    from lab.core.config import get_settings
-
-    env_path = paths.env_file()
-    shell_key = os.environ.get("LLM_API_KEY", "").strip()
-    if not shell_key and not _read_env_value(env_path, "LLM_API_KEY"):
+    providers = load_providers()
+    total = sum(len(config.models) for config in providers)
+    if total == 0:
         return CheckResult(
-            "LLM 上游",
-            True,
-            detail="跳过（LLM_API_KEY 还没填）",
-        )
-
-    try:
-        settings = get_settings()
-    except Exception as exc:  # noqa: BLE001 - 配置本身坏了要报成一条检查
-        return CheckResult(
-            "LLM 上游",
+            "模型来源",
             False,
-            detail=f"读不到配置：{type(exc).__name__}",
-            fix="检查 .env 里 LLM_API_KEY 是否已填",
+            detail=f"还没有配置任何模型（{providers_path()}）",
+            fix=(
+                "打开 Web 界面 → 设置 → 模型提供商 → 添加一个 API（地址 + 密钥）；"
+                "或直接写 data/providers.json"
+            ),
         )
-
-    base = settings.llm_base_url.rstrip("/")
-    key = settings.llm_api_key.get_secret_value()
-    request = urllib.request.Request(  # noqa: S310 - 地址来自用户自己的 .env
-        f"{base}/models",
-        headers={"Authorization": f"Bearer {key}"},
+    first = providers[0]
+    default = f"{first.id}/{first.models[0]}" if first.models else f"{first.id}（没有模型）"
+    return CheckResult(
+        "模型来源",
+        True,
+        detail=f"{len(providers)} 个 provider / {total} 个模型，默认 {default}",
     )
-    try:
-        with urllib.request.urlopen(request, timeout=UPSTREAM_TIMEOUT_S) as resp:  # noqa: S310
-            status = resp.status
-    except urllib.error.HTTPError as exc:
-        if exc.code in (401, 403):
-            return CheckResult(
-                "LLM 上游",
-                False,
-                detail=f"{base}/models 返回 {exc.code}（认证失败）",
-                fix=f"LLM_API_KEY 不对或已过期：编辑 {paths.env_file()} 换一个",
-            )
-        return CheckResult(
-            "LLM 上游",
-            False,
-            detail=f"{base}/models 返回 {exc.code}",
-            fix=f"检查 LLM_BASE_URL 是否指向正确的服务：{base}",
-        )
-    except (urllib.error.URLError, OSError) as exc:
-        return CheckResult(
-            "LLM 上游",
-            False,
-            detail=f"连不上 {base}：{exc}",
-            fix=(f"检查网络 / 代理设置，以及 LLM_BASE_URL 是否写对\n  当前值：{base}"),
-        )
-
-    return CheckResult("LLM 上游", True, detail=f"{base} 可达（HTTP {status}）")
 
 
 def _check_mcp_servers() -> CheckResult:
@@ -551,7 +505,7 @@ def _collect(port: int) -> Report:
         ("数据库容器", _check_postgres_container),
         ("数据库连接", _check_database_connection),
         ("迁移版本", _check_migrations),
-        ("LLM 上游", _check_upstream),
+        ("模型来源", _check_models),
         ("MCP 服务器", _check_mcp_servers),
         ("并发进程数", _check_concurrency),
         ("端口", lambda: _check_port(port)),

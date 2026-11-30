@@ -10,14 +10,18 @@ import pytest
 from lab.core.client import LLMClient
 from lab.core.config import Settings
 from lab.core.cost import Usage
-from lab.core.errors import ProviderTimeoutError, UnknownModelError
+from lab.core.errors import (
+    NoModelConfiguredError,
+    ProviderTimeoutError,
+    UnknownModelError,
+)
 from lab.core.retry import RetryPolicy
 from lab.core.router import CooldownRegistry, Deployment
 from lab.providers.base import BaseProvider, LLMRequest, LLMResponse
 
 
 def _settings() -> Settings:
-    return Settings.model_validate({"LLM_API_KEY": "sk-test"})
+    return Settings.model_validate({})
 
 
 class _StubProvider(BaseProvider):
@@ -111,9 +115,17 @@ def test_summary() -> None:
     assert client.summary() == "calls=1 total_cost=$0.001000"
 
 
-def test_empty_deployments_rejected() -> None:
-    with pytest.raises(ValueError, match="deployments"):
-        LLMClient([], settings=_settings())
+def test_empty_deployments_allowed_but_no_default_model() -> None:
+    """W12：一个模型都没配时客户端要能构造出来（服务得先起来，用户才进得去设置页）。
+
+    「没有默认模型」推迟到真正要用默认模型的那一刻再抛 409，而不是启动就崩。
+    """
+    client = LLMClient([], settings=_settings())
+
+    assert client.has_model is False
+    with pytest.raises(NoModelConfiguredError) as exc_info:
+        _ = client.default_model
+    assert "还没有配置任何模型" in exc_info.value.message
 
 
 def test_complete_with_bare_model_name_falls_back_to_default() -> None:

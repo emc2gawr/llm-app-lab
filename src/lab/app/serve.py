@@ -35,6 +35,7 @@ from lab import paths
 from lab.app import docker as docker_mod
 from lab.app import migrations as migrations_mod
 from lab.app import output as out
+from lab.providers.store import load_all as load_providers
 
 #: 端口从 `--port` 开始往上试多少个。20 个足够（用户不会有 20 个实例）。
 PORT_SCAN_LIMIT = 20
@@ -116,14 +117,6 @@ def _check_web_assets(web_dir: Path) -> str | None:
         "  从源码跑的话，先构建前端：bash scripts/build_wheel.sh --skip-web 之前先\n"
         "  cd web && pnpm install && VITE_BASE=/app/ pnpm build"
     )
-
-
-def _check_env_file() -> str | None:
-    """`.env` 存在吗。存在但不完整的情况留给 `lab doctor` 细查 ——"""
-    env_path = paths.env_file()
-    if env_path.is_file():
-        return None
-    return f"配置文件不存在：{env_path}\n  执行 lab init 生成模板，然后填入 LLM_API_KEY"
 
 
 # ---------------------------------------------------------------- 端口
@@ -406,10 +399,9 @@ def run_serve(args: argparse.Namespace) -> int:
     web_dir = paths.web_assets_dir()
 
     # ------------------------------------------------------------ 前置检查
+    # `.env` 不再参与启动判定（W12）：模型不从这里读了，缺文件也能起来。
     problems = [
-        msg
-        for msg in (_check_data_dir(data_dir), _check_web_assets(web_dir), _check_env_file())
-        if msg is not None
+        msg for msg in (_check_data_dir(data_dir), _check_web_assets(web_dir)) if msg is not None
     ]
     if problems:
         for msg in problems:
@@ -418,8 +410,20 @@ def run_serve(args: argparse.Namespace) -> int:
 
     out.head("启动 LLM App Lab")
     out.info(f"数据目录：{data_dir}")
-    out.info(f"配置文件：{paths.env_file()}")
+    env_path = paths.env_file()
+    env_line = str(env_path) if env_path.is_file() else f"{env_path}（未创建，使用默认配置）"
+    out.info(f"配置文件：{env_line}")
     out.info(f"前端产物：{web_dir}")
+
+    # 模型来自设置页写的 `data/providers.json`，不是 `.env`。启动时把「配了几个」
+    # 说出来：没有模型时应用照样能起来，但对话 / Agent 会 409 —— 提前一句话，
+    # 省掉用户一次「为什么一发消息就报错」的排查。
+    providers = load_providers()
+    model_count = sum(len(config.models) for config in providers)
+    if model_count:
+        out.info(f"模型：{model_count} 个（来自 {len(providers)} 个 provider）")
+    else:
+        out.warn("还没配置任何模型：打开 Web 界面 → 设置 → 模型提供商，添加一个 API")
 
     compose = paths.compose_file()
     migrations_dir = paths.migrations_dir()

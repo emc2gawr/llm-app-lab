@@ -4,10 +4,10 @@
 - 前缀决定用哪个 provider 类
 - 前缀同时是价格表的键（`pricing.json` 里也必须是全名）
 
-设置页二期加了一层「运行期 provider」：用户可以在 Web UI 里新建一个 OpenAI 兼容
-provider，它的 id 就变成新的合法前缀（`acme-gateway/gpt-4o-mini`）。查找顺序是
-**内置优先、运行期其次**——内置名在 `store.RESERVED_IDS` 里被禁止占用，两边不会
-真的撞上，但先查内置能让「内置 provider 永远可用」不依赖运行期文件的状态。
+W12 起**真实模型全部来自运行期 provider**：用户在 Web UI 里添加一个 OpenAI 兼容
+服务，它的 id 就变成新的合法前缀（`acme-gateway/gpt-4o-mini`）。内置只剩 `mock`，
+查找顺序仍是**内置优先、运行期其次**——内置名在 `store.RESERVED_IDS` 里被禁止占用，
+两边不会真的撞上；先查内置能让 `mock` 永远可用，不依赖运行期文件的状态。
 """
 
 from __future__ import annotations
@@ -16,16 +16,16 @@ from lab.core.config import Settings
 from lab.core.errors import ConfigError
 from lab.providers.base import BaseProvider
 from lab.providers.custom import CustomProvider
-from lab.providers.deepseek import DeepSeekProvider
 from lab.providers.mock import MockProvider
-from lab.providers.openai_compat import OpenAICompatProvider
 from lab.providers.store import ProviderConfig
 from lab.providers.store import get_one as _get_one
 from lab.providers.store import load_all as _load_all
 
+#: 内置 provider。W12 之后只剩 `mock`：真实模型一律由用户在设置页添加
+#: （`data/providers.json`），我们不再替用户预置 deepseek / openai 的地址与密钥 ——
+#: 预置意味着「默认就有一家厂商」，而这个项目现在的主张是「你自己带 API」。
+#: `mock` 留着是因为评测与单测需要一个不发网络、行为确定的 provider。
 _REGISTRY: dict[str, type[BaseProvider]] = {
-    "deepseek": DeepSeekProvider,
-    "openai": OpenAICompatProvider,
     "mock": MockProvider,
 }
 
@@ -56,14 +56,22 @@ def is_custom(provider: str) -> bool:
 
 
 def parse_model(model: str) -> tuple[str, str]:
-    """'deepseek/deepseek-flash' -> ('deepseek', 'deepseek-flash')。
+    """'acme/gpt-4o-mini' -> ('acme', 'gpt-4o-mini')。
 
-    没有前缀时默认 `openai`（历史行为，`tests/unit/test_provider_impl.py:34` 断言）；
-    前缀既不是内置也不是运行期自定义时抛 `ConfigError`（同一个测试文件也断言了这条，
-    它保证「拼错 provider 名」不会静默发到别的地方去）。
+    两条拒绝规则（都是 W12 收紧的）：
+
+    - **没有前缀直接报错**。旧行为是默认 `openai` 并回落到 `.env` 里的 key；
+      `.env` 已经没有 key 了，再默认成谁都是猜 —— 猜错的表现是「请求发到了一台
+      用户没指定的服务器」，比报错难查得多。
+    - **前缀既不是内置也不是运行期自定义**时抛 `ConfigError`：拼错 provider 名
+      绝不能静默发到别的地方去。
     """
     if "/" not in model:
-        return "openai", model
+        available = ", ".join(known_ids()) or "(无)"
+        raise ConfigError(
+            f"模型名缺少 provider 前缀: {model}",
+            detail=f"写成 provider/model（例如 acme/gpt-4o-mini）；已配置: {available}",
+        )
     provider, name = model.split("/", 1)
     if provider in _REGISTRY or custom_config(provider) is not None:
         return provider, name

@@ -113,7 +113,13 @@ export function ModelPicker({
         <SelectValue />
       </SelectTrigger>
       <SelectContent>
-        <SelectItem value={DEFAULT_MODEL_VALUE}>默认模型</SelectItem>
+        {/* 空清单时不能说「默认模型」：现在根本没有默认模型可回退，
+            说「还没配置」才是实话，也顺手告诉用户下一步去哪。见 chat-page 的提示条。 */}
+        <SelectItem value={DEFAULT_MODEL_VALUE}>
+          {catalog.phase === "ready" && catalog.models.length === 0
+            ? "还没配置模型"
+            : "默认模型"}
+        </SelectItem>
         {catalog.phase === "ready"
           ? catalog.models.map((item) => (
               <SelectItem key={item.id} value={item.id}>

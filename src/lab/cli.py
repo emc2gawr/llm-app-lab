@@ -2,7 +2,7 @@
 
 用法：
     uv run llm-cli chat "用一句话解释什么是幂等"
-    uv run llm-cli chat "写个快排" --model deepseek/deepseek-flash --temperature 0.3 --max-tokens 200
+    uv run llm-cli chat "写个快排" --model acme/gpt-4o-mini --temperature 0.3 --max-tokens 200
 """
 
 from __future__ import annotations
@@ -19,14 +19,13 @@ from lab.providers.registry import get_provider
 
 
 def _build_client(model: str | None) -> LLMClient:
-    """默认读 .env；指定 --model 时构造单 deployment 客户端。"""
+    """默认用设置页里配置的第一个模型；`--model` 必须写成 `provider/model`。"""
     if model is None:
-        return LLMClient.from_env()
+        return LLMClient.from_providers()
 
     settings = get_settings()
-    normalized = model if "/" in model else f"deepseek/{model}"
     return LLMClient(
-        [Deployment(get_provider(normalized, settings), normalized)],
+        [Deployment(get_provider(model, settings), model)],
         settings=settings,
     )
 
@@ -61,7 +60,9 @@ def main(argv: list[str] | None = None) -> int:
 
     chat = subparsers.add_parser("chat", help="发一次对话")
     chat.add_argument("prompt", nargs="+", help="用户消息")
-    chat.add_argument("--model", default=None, help="模型全名，如 deepseek/deepseek-flash")
+    chat.add_argument(
+        "--model", default=None, help="模型全名，如 acme/gpt-4o-mini（provider id 见设置页）"
+    )
     chat.add_argument("--temperature", type=float, default=0.7)
     chat.add_argument("--max-tokens", type=int, default=None)
     chat.set_defaults(func=_run_chat)

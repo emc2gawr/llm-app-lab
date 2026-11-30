@@ -2,7 +2,7 @@
 
 `lab doctor` 是「用户唯一会照着做的东西」，所以它的每条检查都得钉住三件事：
 
-1. **判据对不对**：`.env` 里 `LLM_API_KEY=""` 必须判「空」，不能因为引号非空就放行；
+1. **判据对不对**：0 个模型必须判「未配置」，残留的 `LLM_*` 必须判「已不再生效」；
 2. **话对不对**：每种失败都得指向用户真正要做的那一个动作（装 Docker ≠ 开 Docker）；
 3. **不会半路崩**：任何一条探针抛异常都必须变成一条失败结果，报告要跑完。
 
@@ -12,7 +12,6 @@
 from __future__ import annotations
 
 import argparse
-import urllib.error
 from pathlib import Path
 
 import pytest
@@ -48,6 +47,10 @@ def isolated(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     # 想测 Docker 路径的用例自己 setattr 成 True。
     monkeypatch.setattr(dr.docker_mod, "docker_cli", lambda: None)
     monkeypatch.setattr(dr.docker_mod, "daemon_running", lambda: False)
+    # 默认「一个模型都没配」：`_check_models` 读的是进程真实数据目录里的
+    # providers.json，不钉住的话这条检查会去读开发机自己的配置，
+    # 用「有没有配模型」决定测试是否通过。
+    monkeypatch.setattr(dr, "load_providers", lambda: [])
     return tmp_path
 
 
@@ -127,47 +130,44 @@ def test_data_dir_present(isolated: Path) -> None:
 # ---------------------------------------------------------------- 配置文件
 
 
-def test_env_missing(isolated: Path) -> None:
-    result = dr._check_env_file()
-    assert result.passed is False
-    assert "lab init" in result.fix
-
-
-def test_env_without_key_is_distinguished_from_empty_key(isolated: Path) -> None:
-    """「没有这一行」和「有但空着」对用户是两个动作：加一行 / 填一个值。
-
-    合并成一句「配置有问题」等于把定位工作推回给用户。
-    """
-    env = _env(isolated, "LLM_BASE_URL=https://x\n")
-    missing = dr._check_env_file()
-    env.write_text("LLM_API_KEY=\n", encoding="utf-8")
-    blank = dr._check_env_file()
-
-    assert missing.passed is False and blank.passed is False
-    assert "没有 LLM_API_KEY" in missing.detail
-    assert "是空的" in blank.detail
-
-
-def test_env_quoted_empty_key_counts_as_empty(isolated: Path) -> None:
-    """`LLM_API_KEY=""` 是 pydantic-settings 眼里的空值，doctor 必须同判。"""
-    _env(isolated, 'LLM_API_KEY=""\n')
-    result = dr._check_env_file()
-    assert result.passed is False
-    assert "是空的" in result.detail
-
-
-def test_env_reports_key_length_but_not_the_key(isolated: Path) -> None:
-    """doctor 的输出经常被贴进聊天窗口，绝不能把 key 本身打出来。"""
-    _env(isolated, "LLM_API_KEY=sk-very-secret-value\n")
+def test_env_missing_is_not_an_error(isolated: Path) -> None:
+    """W12：`.env` 变成可选 —— 模型不在里面，缺文件也能正常启动。"""
     result = dr._check_env_file()
     assert result.passed is True
-    assert "20 字符" in result.detail
-    assert "sk-very-secret-value" not in result.detail
+    assert "未创建" in result.detail
 
 
-def test_env_commented_key_does_not_count(isolated: Path) -> None:
-    _env(isolated, "# LLM_API_KEY=sk-x\n")
-    assert dr._check_env_file().passed is False
+def test_env_clean_mentions_nothing_about_llm(isolated: Path) -> None:
+    _env(isolated, "LAB_LOG_LEVEL=INFO\n")
+
+    result = dr._check_env_file()
+
+    assert result.passed is True
+    assert "LLM_*" not in result.detail
+    assert not result.fix
+
+
+def test_env_points_legacy_llm_key_at_the_settings_page(isolated: Path) -> None:
+    """老版本残留的 `LLM_*` 现在被 `extra="ignore"` 静默丢弃，必须主动说一句。
+
+    错的形态：用户升级后在 `.env` 里继续改 key，界面上却一直「没有模型」，
+    两边都不报错 —— 他只会以为程序坏了。
+    """
+    _env(isolated, "LLM_API_KEY=sk-very-secret-value\n")
+
+    result = dr._check_env_file()
+
+    assert result.passed is True
+    assert "已不再生效" in result.detail
+    assert "模型提供商" in result.fix
+    # doctor 的输出经常被贴进聊天窗口，绝不能把 key 本身打出来
+    assert "sk-very-secret-value" not in (result.detail + (result.fix or ""))
+
+
+def test_env_quoted_empty_legacy_key_still_counts_as_present(isolated: Path) -> None:
+    """`LLM_API_KEY=""` 也是残留：值空不代表这行不存在。"""
+    _env(isolated, 'LLM_API_KEY=""\n')
+    assert "已不再生效" in dr._check_env_file().detail
 
 
 # ---------------------------------------------------------------- 前端产物
@@ -443,95 +443,73 @@ def _patch_settings(monkeypatch: pytest.MonkeyPatch, settings: object) -> None:
     monkeypatch.setattr(config_mod, "get_settings", lambda: settings)
 
 
-def test_upstream_ok(monkeypatch: pytest.MonkeyPatch, isolated: Path) -> None:
-    _patch_settings(monkeypatch, _FakeSettings())
-    monkeypatch.setattr(dr.urllib.request, "urlopen", lambda *_a, **_k: _FakeResponse(200))
-    result = dr._check_upstream()
+def _config(pid: str, models: list[str]) -> object:
+    from lab.providers.store import ProviderConfig
+
+    return ProviderConfig(
+        id=pid,
+        label=pid,
+        base_url=f"https://{pid}.example/v1",
+        protocol="openai-chat",
+        api_key="sk-x",
+        models=models,
+        created_at=0,
+    )
+
+
+def test_models_check_fails_when_nothing_is_configured(isolated: Path) -> None:
+    """0 个模型是**初始状态**，不是错误配置 —— 但不能沉默。
+
+    这条检查替代了原来的「探上游 /models」：现在没有唯一的上游可探，
+    真正要告诉用户的是「去设置页加一个」。
+    """
+    result = dr._check_models()
+
+    assert result.passed is False
+    assert "还没有配置任何模型" in result.detail
+    assert "模型提供商" in result.fix
+    assert "添加一个 API" in result.fix
+
+
+def test_models_check_reports_counts_and_default(
+    monkeypatch: pytest.MonkeyPatch, isolated: Path
+) -> None:
+    """detail 要说清三件事：几个 provider、几个模型、默认是谁。
+
+    默认模型 = 文件里第一个 provider 的第一个模型（`/v1/models` 与
+    `LLMClient.default_model` 用的是同一套顺序）。
+    """
+    monkeypatch.setattr(
+        dr,
+        "load_providers",
+        lambda: [
+            _config("acme", ["gpt-4o-mini", "gpt-4o"]),
+            _config("beta", ["qwen-plus"]),
+        ],
+    )
+
+    result = dr._check_models()
+
     assert result.passed is True
-    assert "HTTP 200" in result.detail
+    assert "2 个 provider" in result.detail
+    assert "3 个模型" in result.detail
+    assert "默认 acme/gpt-4o-mini" in result.detail
 
 
-def test_upstream_strips_trailing_slash(monkeypatch: pytest.MonkeyPatch, isolated: Path) -> None:
-    """`base_url` 末尾带 `/` 时不能拼成 `//models` —— 有的网关会 404。"""
-    seen: list[str] = []
-
-    def fake_urlopen(request: urllib.request.Request, **_kwargs: object) -> object:
-        seen.append(request.full_url)
-        return _FakeResponse(200)
-
-    _patch_settings(monkeypatch, _FakeSettings())
-    monkeypatch.setattr(dr.urllib.request, "urlopen", fake_urlopen)
-    dr._check_upstream()
-    assert seen == ["https://api.example.com/models"]
-
-
-def test_upstream_401_means_bad_key(monkeypatch: pytest.MonkeyPatch, isolated: Path) -> None:
-    """401/403 与「连不上」必须分开：一个要改 key，一个要改网络/地址。"""
-    _patch_settings(monkeypatch, _FakeSettings())
-
-    def raise_401(*_args: object, **_kwargs: object) -> None:
-        raise urllib.error.HTTPError("u", 401, "Unauthorized", {}, None)  # type: ignore[arg-type]
-
-    monkeypatch.setattr(dr.urllib.request, "urlopen", raise_401)
-    result = dr._check_upstream()
-    assert result.passed is False
-    assert "401" in result.detail
-    assert "LLM_API_KEY" in result.fix
-
-
-def test_upstream_403_also_means_bad_key(monkeypatch: pytest.MonkeyPatch, isolated: Path) -> None:
-    _patch_settings(monkeypatch, _FakeSettings())
-
-    def raise_403(*_args: object, **_kwargs: object) -> None:
-        raise urllib.error.HTTPError("u", 403, "Forbidden", {}, None)  # type: ignore[arg-type]
-
-    monkeypatch.setattr(dr.urllib.request, "urlopen", raise_403)
-    result = dr._check_upstream()
-    assert "LLM_API_KEY" in result.fix
-
-
-def test_upstream_other_http_error_points_at_base_url(
+def test_models_check_says_so_when_the_first_provider_has_no_models(
     monkeypatch: pytest.MonkeyPatch, isolated: Path
 ) -> None:
-    """404/500 说明地址或服务有问题，不是 key —— 提示必须不同。"""
-    _patch_settings(monkeypatch, _FakeSettings())
+    """第一个 provider 的模型列表是空的：总量不为 0，也就没有「默认模型」可报。"""
+    monkeypatch.setattr(
+        dr,
+        "load_providers",
+        lambda: [_config("empty", []), _config("beta", ["qwen-plus"])],
+    )
 
-    def raise_500(*_args: object, **_kwargs: object) -> None:
-        raise urllib.error.HTTPError("u", 500, "Server Error", {}, None)  # type: ignore[arg-type]
+    result = dr._check_models()
 
-    monkeypatch.setattr(dr.urllib.request, "urlopen", raise_500)
-    result = dr._check_upstream()
-    assert "LLM_BASE_URL" in result.fix
-    assert "LLM_API_KEY" not in result.fix
-
-
-def test_upstream_unreachable(monkeypatch: pytest.MonkeyPatch, isolated: Path) -> None:
-    _patch_settings(monkeypatch, _FakeSettings())
-
-    def raise_url_error(*_args: object, **_kwargs: object) -> None:
-        raise urllib.error.URLError("Name or service not known")
-
-    monkeypatch.setattr(dr.urllib.request, "urlopen", raise_url_error)
-    result = dr._check_upstream()
-    assert result.passed is False
-    assert "连不上" in result.detail
-    assert "网络" in result.fix
-
-
-def test_upstream_broken_settings_becomes_a_check(
-    monkeypatch: pytest.MonkeyPatch, isolated: Path
-) -> None:
-    """配置坏掉（比如 key 没填）本身要变成一条检查结果，而不是抛出去。"""
-    import lab.core.config as config_mod
-
-    def boom() -> object:
-        raise ValueError("LLM_API_KEY 未设置")
-
-    monkeypatch.setattr(config_mod, "get_settings", boom)
-    result = dr._check_upstream()
-    assert result.passed is False
-    assert "读不到配置" in result.detail
-    assert "LLM_API_KEY" in result.fix
+    assert result.passed is True
+    assert "默认 empty（没有模型）" in result.detail
 
 
 # ---------------------------------------------------------------- 端口
@@ -666,7 +644,7 @@ def test_collect_runs_all_checks_in_order(monkeypatch: pytest.MonkeyPatch, isola
         "_check_postgres_container",
         "_check_database_connection",
         "_check_migrations",
-        "_check_upstream",
+        "_check_models",
         "_check_mcp_servers",
         "_check_concurrency",
     ]
@@ -874,58 +852,14 @@ def test_collect_names_checks_with_human_readable_labels(
     「✗ _check_database_connection：…」—— 既看不懂也没法搜。
     """
     (isolated / "compose.yaml").write_text("name: llm-gateway\n", encoding="utf-8")
-    monkeypatch.setattr(dr, "_check_upstream", lambda: (_ for _ in ()).throw(RuntimeError("boom")))
+    monkeypatch.setattr(dr, "_check_models", lambda: (_ for _ in ()).throw(RuntimeError("boom")))
 
     report = dr._collect(port=8000)
 
     broken = [r for r in report.results if not r.passed and "boom" in r.detail]
     assert len(broken) == 1
-    assert broken[0].name == "LLM 上游"
+    assert broken[0].name == "模型来源"
     assert broken[0].name.startswith("_") is False
-
-
-def test_upstream_is_skipped_when_the_key_is_blank(
-    monkeypatch: pytest.MonkeyPatch, isolated: Path
-) -> None:
-    """key 还没填时不要打网络 —— 一定是 401，前一项已经说清楚了。
-
-    错的形态（实测抓到）：`.env` 里 `LLM_API_KEY=` 空着时，报告先给
-    「✗ 配置文件：LLM_API_KEY 是空的」，紧接着又给
-    「✗ LLM 上游：返回 401」，结论写「2 项需要处理」。而根因只有一个。
-    用户会去查那个已经修好的第一项为什么没生效。
-    """
-    (isolated / ".env").write_text("LLM_API_KEY=\n", encoding="utf-8")
-    monkeypatch.delenv("LLM_API_KEY", raising=False)
-
-    def forbid(*_a: object, **_k: object) -> None:
-        raise AssertionError("key 没填时不该打网络")
-
-    monkeypatch.setattr(dr.urllib.request, "urlopen", forbid)
-
-    result = dr._check_upstream()
-
-    assert result.passed is True
-    assert "跳过" in result.detail
-    assert "LLM_API_KEY" in result.detail
-
-
-def test_upstream_still_checks_when_the_key_comes_from_the_shell(
-    monkeypatch: pytest.MonkeyPatch, isolated: Path
-) -> None:
-    """key 从真实环境变量给的时候不能跳过 —— 那是最常见的用法。
-
-    只看 `.env` 的话，`LLM_API_KEY=sk-... lab doctor` 会被误判成「还没填」，
-    于是上游检查静默消失，key 错了也发现不了。
-    """
-    (isolated / ".env").write_text("LLM_API_KEY=\n", encoding="utf-8")
-    monkeypatch.setenv("LLM_API_KEY", "sk-from-shell")
-    _patch_settings(monkeypatch, _FakeSettings())
-    monkeypatch.setattr(dr.urllib.request, "urlopen", lambda *_a, **_k: _FakeResponse(200))
-
-    result = dr._check_upstream()
-
-    assert result.passed is True
-    assert "跳过" not in result.detail
 
 
 # ----------------------------------------------------------------- MCP 服务器
@@ -1157,9 +1091,9 @@ def test_mcp_check_is_registered_in_collect(
     report = dr._collect(port=8000)
     names = [item.name for item in report.results]
     assert "MCP 服务器" in names
-    # 顺序：MCP 在「LLM 上游」之后、「端口」之前 —— 都是外部依赖，
+    # 顺序：MCP 在「模型来源」之后、「端口」之前 —— 都是外部依赖，
     # 但 MCP 是本机的，放在端口这种纯本地检查前面。
-    assert names.index("LLM 上游") < names.index("MCP 服务器") < names.index("端口")
+    assert names.index("模型来源") < names.index("MCP 服务器") < names.index("端口")
 
 
 def test_concurrency_check_is_registered_in_collect(

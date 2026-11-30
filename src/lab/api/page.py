@@ -262,8 +262,8 @@ INDEX_HTML: str = r"""<!doctype html>
     </table>
     <p class="hint">
       熔断卡正常时全是 <span class="badge closed">closed</span>：只有连续 3 次上游失败才会变
-      <span class="badge open">open</span> 并冷却 30 秒。想看它变红，把 <code class="inline">LLM_BASE_URL</code>
-      指到一个会拒连的地址再连点几次，而不是在页面里造假。
+      <span class="badge open">open</span> 并冷却 30 秒。想看它变红，在设置页把某个 provider 的
+      <code class="inline">base_url</code> 指到一个会拒连的地址再连点几次，而不是在页面里造假。
       这里的测试数与覆盖率是写死的快照，以 README 顶部状态行为准。
     </p>
   </div>

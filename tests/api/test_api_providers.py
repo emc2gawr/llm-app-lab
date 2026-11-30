@@ -71,7 +71,7 @@ def test_list_is_empty_initially(client: TestClient) -> None:
 
     assert body["providers"] == []
     # 前端拿这三个字段就地校验，不用把规则复制一份到 TS 里
-    assert body["reserved_ids"] == ["deepseek", "mock", "openai"]
+    assert body["reserved_ids"] == ["mock"]
     assert body["protocols"] == ["openai-chat"]
     assert body["max_models"] == store.MAX_MODELS
 
@@ -110,8 +110,8 @@ def test_create_duplicate_is_409(client: TestClient) -> None:
 
 
 def test_create_with_reserved_id_is_422(client: TestClient) -> None:
-    """占用 deepseek = 把 .env 的真实密钥发给陌生地址。必须在写入口就拒。"""
-    response = client.post("/admin/providers", json={**_BASE_PAYLOAD, "id": "deepseek"})
+    """占用内置名会让「请求到底发到哪台服务器」变得有歧义，必须在写入口就拒。"""
+    response = client.post("/admin/providers", json={**_BASE_PAYLOAD, "id": "mock"})
 
     assert response.status_code == 422
     assert response.json()["error"]["code"] == "invalid_provider"
@@ -256,31 +256,28 @@ def test_delete_invalidates_client_cache(client: TestClient) -> None:
 # --------------------------------------------------------------------------
 
 
-def test_models_lists_env_model_with_prefix(client: TestClient) -> None:
-    entries = client.get("/v1/models").json()["data"]
+def test_models_is_empty_before_any_provider(client: TestClient) -> None:
+    """W12：模型只来自 providers.json，所以一个 provider 都没配时必须返回空列表。
 
-    # conftest 没配 LLM_MODEL，默认 deepseek-flash → 补 deepseek/ 前缀
-    assert entries[0] == {
-        "id": "deepseek/deepseek-flash",
-        "object": "model",
-        "owned_by": "env",
-        "priced": True,
-    }
+    这是前端的空态入口：空列表 + 409 = 「去设置页添加一个 API」，而不是报错。
+    """
+    assert client.get("/v1/models").json()["data"] == []
 
 
-def test_models_includes_custom_models_after_env(client: TestClient) -> None:
+def test_models_lists_custom_models_in_file_order(client: TestClient) -> None:
+    """顺序就是文件顺序，也就是「第一个模型即默认模型」的依据。"""
     _create(client, models=["gpt-4o-mini", "gpt-4o"])
 
     ids = [entry["id"] for entry in client.get("/v1/models").json()["data"]]
 
-    assert ids == ["deepseek/deepseek-flash", "acme/gpt-4o-mini", "acme/gpt-4o"]
+    assert ids == ["acme/gpt-4o-mini", "acme/gpt-4o"]
 
 
 def test_models_marks_unpriced_models(client: TestClient) -> None:
     """自定义模型天然不在价格表里，UI 要显示「未知」而不是 $0.000000。"""
     _create(client)
 
-    entry = client.get("/v1/models").json()["data"][1]
+    entry = client.get("/v1/models").json()["data"][0]
 
     assert entry["priced"] is False
 

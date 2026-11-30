@@ -77,13 +77,20 @@ def test_init_returns_zero_even_when_directories_already_exist(sandbox: Path) ->
 # ---------------------------------------------------------------- .env
 
 
-def test_init_writes_env_with_empty_api_key_placeholder(sandbox: Path) -> None:
-    """模板里 `LLM_API_KEY=` 必须是空值：填一个假值会让用户以为已经配好了。"""
+def test_init_env_template_has_no_llm_section(sandbox: Path) -> None:
+    """W12：模板里**不再出现** `LLM_*` —— 写了就会让人以为模型从这里配。
+
+    错的形态：模板里留着 `LLM_API_KEY=`，用户填完、重启，界面还是「没有模型」，
+    因为 `Settings` 里已经没有这个字段了（`extra="ignore"` 静默丢弃）。
+    """
     init_mod.run_init(_args())
-    text = (sandbox / ".env").read_text(encoding="utf-8")
-    assert "LLM_API_KEY=\n" in text
-    assert "LLM_BASE_URL=https://api.deepseek.com" in text
-    assert "DATABASE_URL=postgresql+psycopg://llm:llm_dev_pw@127.0.0.1:5432/llm" in text
+    body = (sandbox / ".env").read_text(encoding="utf-8")
+
+    assert "LLM_API_KEY" not in body
+    assert "LLM_BASE_URL" not in body
+    assert "LLM_MODEL" not in body
+    assert "模型提供商" in body
+    assert "DATABASE_URL=postgresql+psycopg://llm:llm_dev_pw@127.0.0.1:5432/llm" in body
 
 
 def test_init_never_overwrites_existing_env(
@@ -114,24 +121,20 @@ def test_init_env_template_uses_hash_embedding_by_default(sandbox: Path) -> None
     assert "EMBEDDING_PROVIDER=hash" in (sandbox / ".env").read_text(encoding="utf-8")
 
 
-def test_init_points_to_next_step_when_key_blank(
+def test_init_next_step_is_serve_then_settings_page(
     sandbox: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """不管 `.env` 里写了什么，下一步都是「起来 → 去设置页加模型」。
+
+    W12 之前这里会分叉成「填 key」和「直接 serve」两条；现在没有 key 可填了，
+    分叉也就没有了。
+    """
     init_mod.run_init(_args())
     captured = capsys.readouterr().out
-    assert "填入 LLM_API_KEY" in captured
-    assert "lab serve" in captured
 
-
-def test_init_says_serve_directly_when_key_present(
-    sandbox: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """key 已经填好时不要再让用户去「填 key」—— 那是错的下一步。"""
-    sandbox.mkdir(parents=True)
-    (sandbox / ".env").write_text("LLM_API_KEY=sk-real\n", encoding="utf-8")
-    init_mod.run_init(_args())
-    captured = capsys.readouterr().out
-    assert "直接运行 lab serve" in captured
+    assert "填入 LLM_API_KEY" not in captured
+    assert "运行 lab serve" in captured
+    assert "模型提供商" in captured
 
 
 # ---------------------------------------------------------------- --data-dir
@@ -299,54 +302,3 @@ def test_migrate_failure_still_returns_zero(
     captured = capsys.readouterr().out
     assert "数据库迁移失败" in captured
     assert "lab serve" in captured
-
-
-# ---------------------------------------------------------------- _llm_key_is_blank
-
-
-def test_blank_key_detected(tmp_path: Path) -> None:
-    env = tmp_path / ".env"
-    env.write_text("LLM_API_KEY=\n", encoding="utf-8")
-    assert init_mod._llm_key_is_blank(env) is True
-
-
-def test_present_key_detected(tmp_path: Path) -> None:
-    env = tmp_path / ".env"
-    env.write_text("LLM_API_KEY=sk-abc\n", encoding="utf-8")
-    assert init_mod._llm_key_is_blank(env) is False
-
-
-def test_missing_key_counts_as_blank(tmp_path: Path) -> None:
-    env = tmp_path / ".env"
-    env.write_text("LLM_BASE_URL=https://x\n", encoding="utf-8")
-    assert init_mod._llm_key_is_blank(env) is True
-
-
-def test_missing_file_counts_as_blank(tmp_path: Path) -> None:
-    assert init_mod._llm_key_is_blank(tmp_path / "nope.env") is True
-
-
-def test_commented_key_does_not_count(tmp_path: Path) -> None:
-    """注释掉的 `# LLM_API_KEY=xxx` 不是配置 —— 这条防的是「模板里那行注释被当成已填」。"""
-    env = tmp_path / ".env"
-    env.write_text("# LLM_API_KEY=sk-abc\n", encoding="utf-8")
-    assert init_mod._llm_key_is_blank(env) is True
-
-
-def test_quoted_empty_value_counts_as_blank(tmp_path: Path) -> None:
-    env = tmp_path / ".env"
-    env.write_text('LLM_API_KEY=""\n', encoding="utf-8")
-    assert init_mod._llm_key_is_blank(env) is True
-
-
-def test_key_with_spaces_around_equals(tmp_path: Path) -> None:
-    """`LLM_API_KEY = sk-abc` 这种写法 pydantic-settings 也认，这里要跟上。"""
-    env = tmp_path / ".env"
-    env.write_text("LLM_API_KEY = sk-abc\n", encoding="utf-8")
-    assert init_mod._llm_key_is_blank(env) is False
-
-
-def test_lines_without_equals_are_skipped(tmp_path: Path) -> None:
-    env = tmp_path / ".env"
-    env.write_text("GARBAGE LINE\n\nLLM_API_KEY=sk-abc\n", encoding="utf-8")
-    assert init_mod._llm_key_is_blank(env) is False

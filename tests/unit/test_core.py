@@ -15,17 +15,33 @@ from lab.core.errors import (
 
 
 # ---------- config：环境变量优先于 .env，SecretStr 不明文 ----------
-def test_settings_loads_and_masks_secret(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("LLM_API_KEY", "sk-test-123")
-    monkeypatch.setenv("LLM_MODEL", "deepseek-flash")
+def test_settings_loads_without_any_llm_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    """W12：模型不再来自 `.env`，所以没有任何 LLM_* 变量时 `Settings()` 也必须能构造。
+
+    这条是回归护栏：把 `llm_api_key` 加回必填字段会立刻在这里炸。
+    """
+    for name in ("LLM_API_KEY", "LLM_MODEL", "LLM_BASE_URL"):
+        monkeypatch.delenv(name, raising=False)
     get_settings.cache_clear()
 
     settings = get_settings()
 
-    assert settings.llm_model == "deepseek-flash"
+    assert not hasattr(settings, "llm_api_key")
+    assert not hasattr(settings, "llm_model")
+
+    get_settings.cache_clear()
+
+
+def test_settings_loads_and_masks_secret(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("EMBEDDING_API_KEY", "sk-test-123")
+    get_settings.cache_clear()
+
+    settings = get_settings()
+
     # SecretStr 打印时应是掩码，不会泄露明文
-    assert "sk-test-123" not in str(settings.llm_api_key)
-    assert settings.llm_api_key.get_secret_value() == "sk-test-123"
+    assert settings.embedding_api_key is not None
+    assert "sk-test-123" not in str(settings.embedding_api_key)
+    assert settings.embedding_api_key.get_secret_value() == "sk-test-123"
 
     get_settings.cache_clear()
 

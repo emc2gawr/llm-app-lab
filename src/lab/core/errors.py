@@ -54,6 +54,19 @@ class RateLimitError(ProviderError):
     code = "rate_limit"
 
 
+class NoModelConfiguredError(AppError):
+    """一个模型都没配：`data/providers.json` 里没有任何 provider 或模型。
+
+    409 而不是 500：服务本身是健康的，只是**还没配**。前端拿到这个码应该
+    直接把人引到设置页，而不是显示一句「服务器错误」。
+
+    也不和 `ConfigError` 合并：`ConfigError` 是「配置写错了」，用户得去**改**；
+    这条是「配置还是空的」，用户得去**加**。两种引导完全不同。
+    """
+
+    code = "no_model_configured"
+
+
 class UnknownModelError(AppError):
     """客户端点名了一个不存在（或已被删除）的 `provider/model`。
 

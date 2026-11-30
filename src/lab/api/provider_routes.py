@@ -12,7 +12,7 @@
    清空」的做法：如果 PATCH 的密钥是必填，前端就必须先拿到原值才能提交，
    等于逼我们回传明文。
 3. **写操作后清 `get_client` 缓存**。`deps.get_client` 是 `lru_cache(maxsize=1)`，
-   `from_env()` 已经把自定义 provider 的模型展开成 deployment；不清缓存的话
+   `from_providers()` 已经把自定义 provider 的模型展开成 deployment；不清缓存的话
    「界面里新建了 provider，聊天还是说未知模型」，只能重启进程。
 4. **发现模型是代理，不是服务端代持**。`models:discover` 拿**已保存的**密钥去问上游
    `GET {base_url}/models`，把 id 列表原样返回、不落盘 —— 落盘的是用户点保存时提交的
@@ -40,7 +40,6 @@ from pydantic import BaseModel, Field
 
 from lab.api.auth import require_token
 from lab.api.deps import get_client
-from lab.core.config import get_settings
 from lab.core.cost import is_priced
 from lab.core.errors import AppError, ConfigError
 from lab.providers import store
@@ -259,15 +258,12 @@ def _require(provider_id: str) -> ProviderConfig:
 
 
 def _merged_models() -> list[ModelEntry]:
-    """内置 + 自定义的模型清单。
+    """已配置 provider 的模型清单（W12 起不再有 `.env` 那一条）。
 
-    内置那一条来自 `.env`（`LLM_MODEL`），补上 `deepseek/` 前缀 —— 与
-    `LLMClient.from_env()` 的补前缀逻辑一致，否则界面显示的名字和实际发出去的对不上。
+    空列表是**正常状态**：新装的应用一个 provider 都没有，前端据此显示
+    「去设置页添加模型提供商」的空态，而不是报错。
     """
-    settings = get_settings()
-    raw = settings.llm_model
-    builtin_model = raw if "/" in raw else f"deepseek/{raw}"
-    entries = [ModelEntry(id=builtin_model, owned_by="env", priced=is_priced(builtin_model))]
+    entries: list[ModelEntry] = []
     for config in store.load_all():
         for name in config.models:
             full = f"{config.id}/{name}"
@@ -282,7 +278,7 @@ def register_provider_routes(app: FastAPI) -> None:
         "/v1/models",
         response_model=ModelListResponse,
         tags=["chat"],
-        summary="可用模型列表（内置 + 自定义）",
+        summary="可用模型列表（设置页里配置的 provider）",
         dependencies=[Depends(require_token)],
     )
     def list_models() -> ModelListResponse:

@@ -89,7 +89,7 @@ class StreamUsage:
 
     为什么不复用 `LLMResponse`：流式没有"一条完整响应"，文本是逐块吐出去的，
     只有最后一帧才带 usage。`model` 故意保留 provider 前缀（如
-    `deepseek/deepseek-flash`），因为 `estimate_cost` 用这个键查价格表；
+    `acme/gpt-4o-mini`），因为 `estimate_cost` 用这个键查价格表；
     对外展示时由调用方自己 `_display_model`。
     """
 

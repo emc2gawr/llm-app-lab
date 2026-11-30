@@ -24,17 +24,19 @@ class OpenAICompatProvider(BaseProvider):
         self,
         settings: Settings | None = None,
         *,
-        base_url: str | None = None,
+        base_url: str,
         api_key: str | None = None,
     ) -> None:
         super().__init__(settings)
-        self.base_url = (base_url or self.settings.llm_base_url or self.default_base_url).rstrip(
-            "/"
-        )
-        self.api_key = api_key or self.settings.llm_api_key.get_secret_value()
+        # W12：`base_url` / `api_key` 变成**必填显式参数**，不再回落到 `.env`。
+        # 那条回落曾经是串号的来源（自定义 provider 漏传 api_key 就会把我们的 key
+        # 发到用户手填的地址上）。现在没有 `.env` 可回落，这个类的职责也变单纯了：
+        # 只负责把「一个地址 + 一个密钥」翻译成 HTTP 请求。
+        self.base_url = base_url.rstrip("/")
+        self.api_key = api_key or ""
 
     def build_request(self, req: LLMRequest) -> tuple[str, dict[str, str], dict[str, Any]]:
-        # model 字符串可能是 "deepseek/deepseek-flash"，发给厂商的只能是没有前缀的名字
+        # model 字符串可能是 "acme/gpt-4o-mini"，发给厂商的只能是没有前缀的名字
         model = req.model.split("/", 1)[1] if "/" in req.model else req.model
         body: dict[str, Any] = {
             "model": model,

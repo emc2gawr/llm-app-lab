@@ -35,9 +35,9 @@ class CustomProvider(OpenAICompatProvider):
         super().__init__(
             settings,
             base_url=config.base_url,
-            # 空串 = 不发密钥有意义的值；`api_key or ...` 在父类里会回落成
-            # `.env` 的 LLM_API_KEY，那是**绝对不能**发生的事（等于把我们的
-            # DeepSeek key 发给了用户手填的地址）。所以这里显式给一个占位符。
+            # 空密钥仍然发一个占位符：有些自部署网关要求这个头存在、但不看内容，
+            # 少发反而被拒。（W12 之前这个占位符还兼着「防止父类回落到 .env 里
+            # 的 LLM_API_KEY」的职责 —— 那条回落已经删了。）
             api_key=config.api_key or "not-required",
         )
         self.name = config.id
