@@ -100,7 +100,7 @@ SSE 里逐帧推工具轨迹，前端渲染成可折叠的步骤。
 
 **MCP**：把 MCP 服务器接进 Agent，stdio 和 Streamable HTTP 两种传输，服务器暴露的工具自动以 `mcp__{服务器}__{工具}` 进工具列表。
 
-**模型提供商**：模型**只**来自这里 —— 运行期在设置页登记任意 OpenAI Chat Completions 兼容的网关（自建 vLLM / Ollama / 厂商兼容层，或 one-api / new-api 这类中转站），地址 + 密钥 + 模型清单写进数据目录的 `providers.json`，下一个请求就生效。默认模型 = 文件里第一个 provider 的第一个模型。模型名必须写成 `provider id / 上游模型名`（裸名返回 422，不猜前缀）；一个都没配时服务正常启动，聊天接口返回 409 并把界面引到设置页。密钥存在服务端、只写不读，接口只回末四位。
+**模型提供商**：模型**只**来自这里 —— 运行期在设置页登记任意 OpenAI Chat Completions 兼容的网关（自建 vLLM / Ollama / 厂商兼容层，或 one-api / new-api 这类中转站），也支持 **Anthropic Messages** 协议（Claude 官方 API 及其兼容网关：地址填到域名或 `/v1` 为止，鉴权走 `x-api-key` + `anthropic-version`，工具调用、流式与用量统计都已适配），地址 + 密钥 + 模型清单写进数据目录的 `providers.json`，下一个请求就生效。默认模型 = 文件里第一个 provider 的第一个模型。模型名必须写成 `provider id / 上游模型名`（裸名返回 422，不猜前缀）；一个都没配时服务正常启动，聊天接口返回 409 并把界面引到设置页。密钥存在服务端、只写不读，接口只回末四位。
 
 **Web 控制台**：React 19 + Vite + Tailwind 4 + shadcn，构建产物挂在 `/app/`。四个页面：对话、知识库、检索、问答；模型提供商、向量与精排、MCP 服务器、使用量与账单全在设置弹窗里。可选 Token 鉴权，`API_TOKEN` 留空就完全不校验。
 
@@ -148,7 +148,7 @@ src/lab/
 ├── rag/                 # types / parsing / cleaning / structure / chunking
 │                        # embedding / indexing / search / upload
 │                        # lexical / hybrid / rerank / answer / conversation / rewrite
-├── providers/           # base / openai_compat / mock / registry / store / custom
+├── providers/           # base / openai_compat / anthropic / mock / registry / store / custom
 └── api/                 # main / auth / middleware / errors / sse / deps
                          # chat_routes / rag_routes / ask_routes / agent_routes
                          # provider_routes / mcp_routes / settings_routes
@@ -272,12 +272,12 @@ lab audit-stats                    # 按动作计数
 ## 测试
 
 ```bash
-uv run pytest                       # 2307 passed / 2 skipped（unit 1868 / api 419 / integration 20）
+uv run pytest                       # 2358 passed / 2 skipped（unit 1917 / api 421 / integration 20）
 uv run pytest --cov -q              # 带覆盖率，低于 60% 直接失败
 bash scripts/check.sh               # ruff check + ruff format --check + mypy + pytest --cov
 ```
 
-覆盖率现在 94.99%（`src/lab` 9957 语句 / 499 未覆盖）。门禁定 60 是防倒退的棘轮，不是质量刻度 —— 定 90 会逼出大量只调一行 getter 的假测试。
+覆盖率现在 95.10%（`src/lab` 10195 语句 / 500 未覆盖）。门禁定 60 是防倒退的棘轮，不是质量刻度 —— 定 90 会逼出大量只调一行 getter 的假测试。
 
 测试按层分目录：`tests/unit` 不碰 HTTP，`tests/api` 用 TestClient，`tests/integration` 走真实 httpx 传输层加 respx。HTTP 语义（超时映射、429/5xx 重试次数、SSE `[DONE]`、坏 JSON 修复）由 `tests/integration/test_http_semantics.py` 覆盖，断言的是真正发出去的请求体，不是 mock 收到了什么。
 

@@ -297,6 +297,19 @@ export function ProvidersSection() {
   )
 }
 
+/** 协议的展示名：技术 id 仍写进请求，界面给人看的是这行字。 */
+const PROTOCOL_OPENAI_CHAT = "openai-chat"
+const PROTOCOL_ANTHROPIC = "anthropic-messages"
+
+const PROTOCOL_LABELS: Record<string, string> = {
+  [PROTOCOL_OPENAI_CHAT]: "OpenAI 兼容",
+  [PROTOCOL_ANTHROPIC]: "Anthropic Messages",
+}
+
+function protocolLabel(protocol: string): string {
+  return PROTOCOL_LABELS[protocol] ?? protocol
+}
+
 function ProviderRow({
   provider,
   busy,
@@ -471,8 +484,13 @@ function ProviderForm({
   const [id, setId] = useState(editing?.id ?? "")
   const [label, setLabel] = useState(editing?.label ?? "")
   const [baseUrl, setBaseUrl] = useState(editing?.base_url ?? "")
+  // 默认协议固定成最常见的 `openai-chat`：`data.protocols` 是按 id 排序的，
+  // 直接取第一个会让「添加」表单默认停在 Anthropic 上（字母序在前）。
   const [protocol, setProtocol] = useState(
-    editing?.protocol ?? data.protocols[0] ?? "openai-chat"
+    editing?.protocol ??
+      (data.protocols.includes(PROTOCOL_OPENAI_CHAT)
+        ? PROTOCOL_OPENAI_CHAT
+        : (data.protocols[0] ?? PROTOCOL_OPENAI_CHAT))
   )
   // 密钥只写不读：编辑态初始为空，留空提交 = 不改。
   const [apiKey, setApiKey] = useState("")
@@ -630,7 +648,7 @@ function ProviderForm({
               disabled={!creating}
               autoComplete="off"
               spellCheck={false}
-              placeholder="deepseek"
+              placeholder="acme"
               className="font-mono text-[13px]"
             />
             <FieldDescription>
@@ -660,7 +678,7 @@ function ProviderForm({
                 setLabel(event.target.value)
               }}
               autoComplete="off"
-              placeholder="DeepSeek"
+              placeholder="Acme Claude"
             />
           </Field>
         </div>
@@ -677,12 +695,25 @@ function ProviderForm({
             }}
             autoComplete="off"
             spellCheck={false}
-            placeholder="https://api.deepseek.com/v1"
+            placeholder={
+              protocol === PROTOCOL_ANTHROPIC
+                ? "https://api.anthropic.com"
+                : "https://api.deepseek.com/v1"
+            }
             className="font-mono text-[13px]"
           />
           <FieldDescription>
-            到 <code className="font-mono">/v1</code> 为止，不要带
-            <code className="font-mono">/chat/completions</code>。
+            {protocol === PROTOCOL_ANTHROPIC ? (
+              <>
+                填到域名或 <code className="font-mono">/v1</code> 为止，不要带
+                <code className="font-mono">/v1/messages</code>。
+              </>
+            ) : (
+              <>
+                到 <code className="font-mono">/v1</code> 为止，不要带
+                <code className="font-mono">/chat/completions</code>。
+              </>
+            )}
           </FieldDescription>
         </Field>
 
@@ -705,7 +736,7 @@ function ProviderForm({
             <SelectContent>
               {data.protocols.map((item) => (
                 <SelectItem key={item} value={item}>
-                  {item}
+                  {protocolLabel(item)}（{item}）
                 </SelectItem>
               ))}
             </SelectContent>

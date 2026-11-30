@@ -344,3 +344,39 @@ def test_unmatched_model_uses_original_order() -> None:
     assert default_p.calls == 1
     assert target_p.calls == 0
     assert tail_p.calls == 0
+
+
+def test_build_provider_dispatches_by_protocol() -> None:
+    """协议是数据字段，分派必须按它走 —— 否则 Anthropic 的 provider 会被当成
+    OpenAI 兼容发出去（`/chat/completions` + Bearer），用户只会看到 404。"""
+    from lab.providers.anthropic import AnthropicProvider
+    from lab.providers.custom import CustomProvider
+    from lab.providers.registry import build_provider
+    from lab.providers.store import ProviderConfig
+
+    anthropic = build_provider(
+        ProviderConfig(
+            id="acme",
+            label="Acme",
+            base_url="https://api.anthropic.com",
+            protocol="anthropic-messages",
+            api_key="sk-ant",
+            models=["claude-sonnet-4-5"],
+            created_at=0,
+        )
+    )
+    openai = build_provider(
+        ProviderConfig(
+            id="beta",
+            label="Beta",
+            base_url="https://gw.example/v1",
+            protocol="openai-chat",
+            api_key="sk-x",
+            models=["m"],
+            created_at=0,
+        )
+    )
+
+    assert isinstance(anthropic, AnthropicProvider)
+    assert anthropic.protocol == "anthropic-messages"
+    assert isinstance(openai, CustomProvider)

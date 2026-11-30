@@ -347,3 +347,56 @@ def test_endpoint_requires_a_token_when_one_is_configured(
     finally:
         monkeypatch.delenv("API_TOKEN", raising=False)
         get_settings.cache_clear()
+
+
+def test_anthropic_draft_discovery_uses_v1_models_and_api_key_header(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Anthropic 的发现请求走 `/v1/models` + `x-api-key` + 版本头。
+
+    发成 `Authorization: Bearer` 会被上游当成没带凭据（401），界面上看起来像
+    「密钥填错了」—— 这条测试就是防止再退回去。
+    """
+    seen = _patch_transport(
+        monkeypatch,
+        lambda request: httpx.Response(
+            200,
+            json={"data": [{"id": "claude-sonnet-4-5"}, {"id": "claude-haiku-4-5"}]},
+        ),
+    )
+
+    response = client.post(
+        _URL,
+        json={
+            "base_url": "https://api.anthropic.com",
+            "protocol": "anthropic-messages",
+            "api_key": "sk-ant-draft",
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json()["models"] == ["claude-sonnet-4-5", "claude-haiku-4-5"]
+    assert seen[0].url.path == "/v1/models"
+    assert seen[0].headers["x-api-key"] == "sk-ant-draft"
+    assert seen[0].headers["anthropic-version"] == "2023-06-01"
+    assert "authorization" not in {name.lower() for name in seen[0].headers}
+
+
+def test_anthropic_draft_base_url_with_v1_suffix_is_not_doubled(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """用户照 OpenAI 那边的直觉填 `.../v1`，不能拼成 `/v1/v1/models`。"""
+    seen = _patch_transport(
+        monkeypatch, lambda request: httpx.Response(200, json={"data": [{"id": "claude"}]})
+    )
+
+    client.post(
+        _URL,
+        json={
+            "base_url": "https://gw.example/v1",
+            "protocol": "anthropic-messages",
+            "api_key": "sk-ant",
+        },
+    )
+
+    assert seen[0].url.path == "/v1/models"

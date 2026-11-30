@@ -92,16 +92,25 @@ def test_validate_rejects_bad_ids(bad_id: str) -> None:
 
 @pytest.mark.parametrize("reserved", sorted(RESERVED_IDS))
 def test_validate_rejects_reserved_ids(reserved: str) -> None:
-    """占用内置名 = 把 .env 的真实密钥发给别人，必须拒绝。"""
+    """占用内置名会让请求落到哪台服务器变得有歧义，必须拒绝。"""
     with pytest.raises(ConfigError) as exc_info:
         _config(id=reserved).validate()
     assert "内置 provider 冲突" in exc_info.value.message
 
 
 def test_validate_rejects_unknown_protocol() -> None:
+    """不认识的协议必须拒绝：存下来也会在请求时炸，不如保存时就报错。"""
     with pytest.raises(ConfigError) as exc_info:
-        _config(protocol="anthropic-messages").validate()
+        _config(protocol="gemini-generate").validate()
     assert "不支持的 API 协议" in exc_info.value.message
+
+
+def test_validate_accepts_anthropic_messages() -> None:
+    """W12 三期新增的第二种协议要和 openai-chat 平权，能存能改。"""
+    config = _config(protocol="anthropic-messages")
+
+    config.validate()
+    assert config.protocol == "anthropic-messages"
 
 
 @pytest.mark.parametrize("bad_url", ["gateway.example/v1", "ftp://x/v1", "", "https://a b/v1"])

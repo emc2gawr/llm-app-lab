@@ -41,9 +41,14 @@ _ID_RE = re.compile(r"^[a-z][a-z0-9-]{0,31}$")
 #: 一层歧义，而限制一个名字几乎零成本。
 RESERVED_IDS: frozenset[str] = frozenset({"mock"})
 
-#: 当前只支持 OpenAI Chat Completions 一种协议。
-#: 字段留着而不是省掉：将来加协议时，老文件里缺这个键，按默认值读就行。
-SUPPORTED_PROTOCOLS: frozenset[str] = frozenset({"openai-chat"})
+#: 协议名同时是「请求怎么拼」的开关（见 `lab.providers.registry.build_provider`）。
+#: - `openai-chat`：`POST {base}/chat/completions`，OpenAI / DeepSeek / vLLM / 中转站；
+#: - `anthropic-messages`：`POST {base}/v1/messages`，Anthropic 官方与兼容网关。
+#: 字段留着而不是省掉：老文件里缺这个键时按 `ProviderConfig.protocol` 的默认值读。
+PROTOCOL_OPENAI_CHAT = "openai-chat"
+PROTOCOL_ANTHROPIC = "anthropic-messages"
+
+SUPPORTED_PROTOCOLS: frozenset[str] = frozenset({PROTOCOL_OPENAI_CHAT, PROTOCOL_ANTHROPIC})
 
 #: 一个 provider 最多挂多少个模型（防手滑粘贴一整份大目录）。
 MAX_MODELS = 200
@@ -80,7 +85,7 @@ class ProviderConfig:
     id: str
     label: str
     base_url: str
-    protocol: str = "openai-chat"
+    protocol: str = PROTOCOL_OPENAI_CHAT
     api_key: str = ""
     models: list[str] = field(default_factory=list)
     created_at: int = 0
@@ -172,7 +177,7 @@ def _coerce(raw: object) -> ProviderConfig | None:
         id=provider_id,
         label=str(raw.get("label") or provider_id),
         base_url=str(raw.get("base_url") or ""),
-        protocol=str(raw.get("protocol") or "openai-chat"),
+        protocol=str(raw.get("protocol") or PROTOCOL_OPENAI_CHAT),
         api_key=str(raw.get("api_key") or ""),
         models=[str(m) for m in models] if isinstance(models, list) else [],
         created_at=int(raw.get("created_at") or 0),
@@ -273,6 +278,8 @@ def all_model_ids() -> list[str]:
 __all__ = [
     "MAX_MODELS",
     "RESERVED_IDS",
+    "PROTOCOL_ANTHROPIC",
+    "PROTOCOL_OPENAI_CHAT",
     "SUPPORTED_PROTOCOLS",
     "ProviderConfig",
     "all_model_ids",

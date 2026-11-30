@@ -14,10 +14,11 @@ from __future__ import annotations
 
 from lab.core.config import Settings
 from lab.core.errors import ConfigError
+from lab.providers.anthropic import AnthropicProvider
 from lab.providers.base import BaseProvider
 from lab.providers.custom import CustomProvider
 from lab.providers.mock import MockProvider
-from lab.providers.store import ProviderConfig
+from lab.providers.store import PROTOCOL_ANTHROPIC, ProviderConfig
 from lab.providers.store import get_one as _get_one
 from lab.providers.store import load_all as _load_all
 
@@ -81,6 +82,20 @@ def parse_model(model: str) -> tuple[str, str]:
     )
 
 
+def build_provider(config: ProviderConfig, settings: Settings | None = None) -> BaseProvider:
+    """按 `config.protocol` 选协议实现。
+
+    这是**唯一**一处「协议名 → 类」的映射：路由层、客户端、发现模型的接口都
+    不需要知道有哪些协议，只认 `store.SUPPORTED_PROTOCOLS` 这个白名单。
+    新增协议 = 加一个类 + 在这里加一行，别的地方一行都不用改。
+    """
+    if config.protocol == PROTOCOL_ANTHROPIC:
+        return AnthropicProvider(config, settings)
+    # 未知协议走 OpenAI 兼容：`ProviderConfig.validate()` 已经拦过不合法的值，
+    # 走到这里只剩「未来新增、旧代码还没更新」这一种可能，用兼容协议兜底比 500 好。
+    return CustomProvider(config, settings)
+
+
 def get_provider(model: str, settings: Settings | None = None) -> BaseProvider:
     """按模型字符串拿到对应的 provider 实例。"""
     provider_name, _ = parse_model(model)
@@ -90,10 +105,11 @@ def get_provider(model: str, settings: Settings | None = None) -> BaseProvider:
     config = custom_config(provider_name)
     if config is None:  # pragma: no cover - parse_model 已经拦过一次
         raise ConfigError(f"未知 provider: {provider_name}")
-    return CustomProvider(config, settings)
+    return build_provider(config, settings)
 
 
 __all__ = [
+    "build_provider",
     "builtin_ids",
     "custom_config",
     "get_provider",

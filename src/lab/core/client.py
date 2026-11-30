@@ -19,7 +19,7 @@ from lab.core.resilience import CircuitBreaker, ConcurrencyLimiter
 from lab.core.retry import RetryPolicy
 from lab.core.router import CooldownRegistry, Deployment, FallbackChain
 from lab.providers.base import LLMRequest, LLMResponse, UsageCallback
-from lab.providers.custom import CustomProvider
+from lab.providers.registry import build_provider
 from lab.providers.store import load_all as load_custom_providers
 
 
@@ -69,7 +69,7 @@ class LLMClient:
         settings = get_settings()
         deployments: list[Deployment] = []
         for config in load_custom_providers():
-            provider = CustomProvider(config, settings)
+            provider = build_provider(config, settings)
             deployments.extend(
                 Deployment(provider, f"{config.id}/{name}") for name in config.models
             )

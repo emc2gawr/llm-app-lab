@@ -72,7 +72,7 @@ def test_list_is_empty_initially(client: TestClient) -> None:
     assert body["providers"] == []
     # 前端拿这三个字段就地校验，不用把规则复制一份到 TS 里
     assert body["reserved_ids"] == ["mock"]
-    assert body["protocols"] == ["openai-chat"]
+    assert body["protocols"] == ["anthropic-messages", "openai-chat"]
     assert body["max_models"] == store.MAX_MODELS
 
 

@@ -113,6 +113,37 @@ def _is_metadata_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
     return ip in _METADATA_IPS
 
 
+def _discover_url(base_url: str, protocol: str) -> str:
+    """拼「列出模型」的地址。
+
+    - `openai-chat`：`GET {base}/models`（OpenAI 兼容，DeepSeek / vLLM / 中转站同款）
+    - `anthropic-messages`：`GET {base}/v1/models`，且 base 自带 `/v1` 时不能重复拼
+
+    与 `AnthropicProvider.messages_url()` 同样按结尾判断：用户填
+    `https://api.anthropic.com` 和 `https://api.anthropic.com/v1` 都该能用。
+    """
+    base = base_url.rstrip("/")
+    if protocol == store.PROTOCOL_ANTHROPIC:
+        if base.endswith("/v1"):
+            return f"{base}/models"
+        return f"{base}/v1/models"
+    return f"{base}/models"
+
+
+def _discover_headers(protocol: str, api_key: str | None) -> dict[str, str]:
+    """按协议选鉴权头。
+
+    Anthropic 只认 `x-api-key` + `anthropic-version`；发 `Authorization: Bearer`
+    会被当成没带凭据（401），排查时看起来像「密钥错了」。
+    """
+    if protocol == store.PROTOCOL_ANTHROPIC:
+        return {
+            "x-api-key": api_key or "not-required",
+            "anthropic-version": "2023-06-01",
+        }
+    return {"Authorization": f"Bearer {api_key or 'not-required'}"}
+
+
 def _validate_draft_base_url(raw: str) -> str:
     """校验「草稿态发现」用的 base_url，返回去掉尾部斜杠的规范形式。
 
@@ -185,7 +216,10 @@ class ProviderIn(BaseModel):
     id: str = Field(description="provider 标识，同时是模型前缀")
     label: str = Field(default="", description="显示名；留空用 id")
     base_url: str = Field(description="OpenAI 兼容基地址，例如 https://gateway.example/v1")
-    protocol: str = Field(default="openai-chat", description="API 协议，目前只有 openai-chat")
+    protocol: str = Field(
+        default="openai-chat",
+        description="API 协议：openai-chat（/chat/completions）或 anthropic-messages（/v1/messages）",
+    )
     api_key: str = Field(default="", description="API 密钥；PATCH 时留空表示不改")
     models: list[str] = Field(default_factory=list, description="模型 id 列表")
 
@@ -387,8 +421,8 @@ def register_provider_routes(app: FastAPI) -> None:
         而且响应不该被任何中间层缓存；用 POST 同时解决这两点。
         """
         config = _require(provider_id)
-        url = f"{config.base_url.rstrip('/')}/models"
-        headers = {"Authorization": f"Bearer {config.api_key or 'not-required'}"}
+        url = _discover_url(config.base_url, config.protocol)
+        headers = _discover_headers(config.protocol, config.api_key)
         try:
             # trust_env=False：WSL 里 http_proxy 会把发往内网/本地的请求也劫走
             # （见 `src/lab/rag/embedding/local.py` 模块 docstring 第 4 条）。
@@ -438,8 +472,8 @@ def register_provider_routes(app: FastAPI) -> None:
                 detail=f"目前只支持：{', '.join(sorted(store.SUPPORTED_PROTOCOLS))}",
             )
         base_url = _validate_draft_base_url(body.base_url)
-        url = f"{base_url}/models"
-        headers = {"Authorization": f"Bearer {body.api_key or 'not-required'}"}
+        url = _discover_url(base_url, body.protocol)
+        headers = _discover_headers(body.protocol, body.api_key)
         try:
             with httpx.Client(
                 timeout=_DISCOVER_TIMEOUT_S,

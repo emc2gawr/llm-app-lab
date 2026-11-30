@@ -237,6 +237,16 @@ class BaseProvider(ABC):
             cached_tokens=min(cached_tokens, prompt_tokens),
         )
 
+    def merge_stream_usage(self, accumulated: Usage | None, chunk: Usage) -> Usage:
+        """把一帧用量并进累计值；默认「后到的整帧覆盖前面的」。
+
+        OpenAI 兼容协议只在最后一帧给一次完整用量，覆盖就是正确行为。
+        协议把用量**拆成多帧**上报时（Anthropic 的 `message_start` 给输入、
+        `message_delta` 给输出），子类覆盖本方法做拼装 —— 这样「怎么拼」
+        留在协议层，「怎么读流」继续留在模板方法里。
+        """
+        return chunk
+
     def complete_stream(
         self, req: LLMRequest, *, on_usage: UsageCallback | None = None
     ) -> Iterator[str]:
@@ -278,7 +288,7 @@ class BaseProvider(ABC):
                             ) from exc
                         usage = self.parse_stream_usage(data, req)
                         if usage is not None:
-                            last_usage = usage
+                            last_usage = self.merge_stream_usage(last_usage, usage)
                             continue
                         text = self.parse_stream_chunk(data, req)
                         if text:
