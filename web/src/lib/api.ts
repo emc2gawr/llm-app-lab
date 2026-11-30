@@ -700,6 +700,27 @@ export function fetchResilience(
 }
 
 // ---------------------------------------------------------------------------
+// 审计日志（只读）
+// ---------------------------------------------------------------------------
+
+/**
+ * 审计统计：每个动作多少条，以及动作/结局的闭集。
+ *
+ * 闭集由后端给（`lab.audit.ACTIONS` / `OUTCOMES`），界面不硬编码：
+ * 后端加一个动作而这里忘了同步时，那个动作在筛选框里永远选不出来。
+ * `counts` 只出现「至少有一条」的动作，所以它不能当闭集用。
+ */
+export type AuditStats = {
+  counts: Record<string, number>
+  actions: string[]
+  outcomes: string[]
+}
+
+export function fetchAuditStats(signal?: AbortSignal): Promise<AuditStats> {
+  return request<AuditStats>("/admin/audit/stats", { signal })
+}
+
+// ---------------------------------------------------------------------------
 // 模型目录与自定义 provider
 // ---------------------------------------------------------------------------
 
