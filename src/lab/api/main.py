@@ -43,6 +43,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, create_model
 from starlette.concurrency import run_in_threadpool
 from starlette.types import Receive, Scope, Send
 
+from lab import usage_store
 from lab.agent import compaction
 from lab.agent.compaction import (
     DEFAULT_CHAT_CONTEXT_TOKENS,
@@ -758,22 +759,60 @@ def create_app(
     @app.get(
         "/admin/usage",
         tags=["admin"],
-        summary="查看进程内累计用量与成本",
+        summary="查看用量：进程内累计 + 落盘的历史明细",
         dependencies=[Depends(require_token)],
     )
     def admin_usage(
         ledger: UsageLedgerDep,
         recent: Annotated[int, Query(ge=0, le=1000)] = 20,
+        limit: Annotated[int, Query(ge=1, le=usage_store.MAX_LIMIT)] = (usage_store.DEFAULT_LIMIT),
+        before_id: Annotated[int | None, Query(ge=1)] = None,
+        route: Annotated[str | None, Query(max_length=80)] = None,
+        model: Annotated[str | None, Query(max_length=200)] = None,
+        provider: Annotated[str | None, Query(max_length=80)] = None,
+        since: Annotated[float | None, Query(ge=0)] = None,
     ) -> dict[str, Any]:
-        """返回本进程启动以来的累计 token、成本与最近调用明细。
+        """返回两组数字：进程内累计 + 落盘的历史明细（可分页、可筛选）。
 
-        `recent` 控制明细条数（默认 20，0 表示不要明细，上限 1000 —— 与
-        `lab.core.usage.UsageLedger` 的环形缓冲容量一致，要更多得改那个容量，
-        不在这一层假装能拿）。累计值不受它影响。
+        `recent` 是**进程内**账本的最近 N 条（默认 20，上限 1000 = 环形缓冲容量），
+        给仪表盘/账单那些「这一段时间在干什么」的视角用；
+        `events` 是**落盘历史**（D1），给日志页用：游标分页（`before_id`）、
+        可按 route / model / provider / since 过滤，`history_total` 是满足筛选的
+        总条数，用来显示「总计」和判断有没有下一页。
 
-        注意：这是内存账本，进程重启归零；生产要接 Postgres/Prometheus。
+        为什么要两套：进程内账本重启归零、只存 1000 条，答不了「上周三那次
+        超时是哪家渠道」；而历史表每次查询都要过磁盘，不适合仪表盘每 5 秒轮询。
         """
-        return ledger.snapshot(recent=recent)
+        snapshot = ledger.snapshot(recent=recent)
+        events = usage_store.query(
+            route=route,
+            model=model,
+            provider=provider,
+            since=since,
+            limit=limit,
+            before_id=before_id,
+        )
+        last_id = events[-1].id if events else None
+        snapshot["events"] = [event.to_public() for event in events]
+        snapshot["history_total"] = usage_store.total(
+            route=route, model=model, provider=provider, since=since
+        )
+        snapshot["has_more"] = (
+            last_id is not None
+            and len(events) == limit
+            and bool(
+                usage_store.query(
+                    route=route,
+                    model=model,
+                    provider=provider,
+                    since=since,
+                    limit=1,
+                    before_id=last_id,
+                )
+            )
+        )
+        snapshot["next_before_id"] = last_id if snapshot["has_more"] else None
+        return snapshot
 
     @app.get(
         "/admin/resilience",

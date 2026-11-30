@@ -77,3 +77,26 @@ except Exception:  # pragma: no cover - 只有 lab 装不上时才会走到
     # 装不上 `lab` 的环境本来就跑不了任何用例；不要因为这个 import 让收集阶段
     # 崩掉 —— 那会把"依赖没装"报成"conftest 出错"，排查方向完全错。
     pass
+
+
+# ---------------------------------------------------------------- 用量库隔离
+#
+# 与上面的审计库同一个问题、同一套解法：`UsageLedger.record()` 现在会旁路写
+# `data/usage.sqlite3`，测试不隔离就会把假调用写进开发机的真实历史里。
+# 同样在 import 期替换，因为 `create_app()` 可能在 import 期就初始化存储。
+
+_USAGE_TMP = tempfile.mkdtemp(prefix="lab-usage-test-")
+atexit.register(shutil.rmtree, _USAGE_TMP, ignore_errors=True)
+
+
+def _isolated_usage_path() -> Path:
+    """测试期所有用量历史都落进这个进程专属的临时目录。"""
+    return Path(_USAGE_TMP) / "usage.sqlite3"
+
+
+try:
+    from lab import usage_store as _usage_store_module
+
+    _usage_store_module.database_path = _isolated_usage_path
+except Exception:  # pragma: no cover - 只有 lab 装不上时才会走到
+    pass

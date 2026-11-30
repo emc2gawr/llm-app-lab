@@ -23,6 +23,7 @@ from collections import deque
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
+from lab import usage_store
 from lab.core.cost import is_priced
 from lab.core.logging import get_logger
 
@@ -154,6 +155,11 @@ class UsageLedger:
                 "latency_ms": record.latency_ms,
             },
         )
+
+        # 落盘（D1）：进程内账本只回答「这个进程现在干了多少活」，
+        # 重启就归零；日志页要的是跨重启的历史，所以这里旁路写 SQLite。
+        # `usage_store.record` 自己吞异常 —— 历史写不进去不能让聊天失败。
+        usage_store.record(record)
 
     def snapshot(self, *, recent: int = 20) -> dict[str, Any]:
         """返回累计值 + 最近 N 条明细；`recent=0` 时不返回明细。"""
