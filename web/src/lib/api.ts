@@ -292,6 +292,11 @@ export type ModelUsage = {
   completion_tokens: number
   cached_tokens: number
   cost_usd: number
+  /**
+   * 成本从哪来：`price_table` = 价格表里查到了；`none` = 没收录。
+   * 旧后端没有这个字段，所以是可选的 —— 缺省时退回按金额判断。
+   */
+  cost_source?: "price_table" | "none"
 }
 
 export type RecentUsage = {
@@ -708,6 +713,70 @@ export type ProviderPublic = {
   key_hint: string
   models: string[]
   created_at: number
+  /** 余额查询配置；`null` = 这家不查询（请求前后都不会打外部接口）。 */
+  balance: BalanceConfigPublic | null
+}
+
+/**
+ * 余额查询配置（W13）。
+ *
+ * `preset` 决定账单接口的形状（one-api 类中转站 / DeepSeek 官方 / 自定义），
+ * `per_unit` 负责最小单位换算（分 → 美元是 100）。它挂在 provider 上而不是
+ * 全局：余额是**每把 key** 的属性，换一家中转站就换一个账号。
+ */
+export type BalanceConfigPublic = {
+  preset: string
+  unit: string
+  /** 仅 custom：余额接口地址；`/` 开头的相对路径会拼 `base_url`。 */
+  url: string
+  /** 仅 custom：JSON 点路径，例如 `data.balance`。 */
+  path: string
+  per_unit: number
+}
+
+/** 「查询余额」的结果。`ok:false` 不是错误码，是旁路功能没读到数。 */
+export type ProviderBalanceReading = {
+  provider_id: string
+  configured: boolean
+  ok: boolean
+  amount?: number
+  unit?: string
+  at?: number
+  detail?: string
+}
+
+export type BalanceWindow = {
+  first: number | null
+  last: number | null
+  spent: number | null
+  samples: number
+  /** 窗口内充值过：`spent` 是负数，不能当花费读。 */
+  recharged: boolean
+}
+
+export type ProviderBalanceOverview = {
+  provider_id: string
+  label: string
+  unit: string
+  latest_amount: number | null
+  latest_at: number | null
+  window: BalanceWindow
+}
+
+/** 单次调用的余额差 —— **近似**：并发请求会互相污染（见后端 `lab.balance`）。 */
+export type BalancePair = {
+  request_id: string
+  provider_id: string
+  unit: string
+  spent: number
+  at: number
+  approximate: boolean
+}
+
+export type BalanceOverview = {
+  window_hours: number
+  providers: ProviderBalanceOverview[]
+  recent: BalancePair[]
 }
 
 export type ProviderListResponse = {
@@ -725,6 +794,8 @@ export type ProviderInput = {
   protocol: string
   api_key: string
   models: string[]
+  /** 不传 = 不查询；PATCH 里传 `null` 才是「关掉」（区别于「没提到」）。 */
+  balance?: BalanceConfigPublic | null
 }
 
 /** PATCH 的语义：字段为 undefined 表示不改；api_key 留空也等于不改。 */
@@ -796,6 +867,29 @@ export function deleteProvider(
     `/admin/providers/${encodeURIComponent(providerId)}`,
     { method: "DELETE", signal }
   )
+}
+
+/**
+ * 查一次余额。
+ *
+ * 这是**唯一会现打账单接口**的调用：设置页里点一下才发，页面上不会自动轮询 ——
+ * 一次查询最长 8 秒，给它配一个自动触发就是把界面卡在别人的服务上。
+ */
+export function fetchProviderBalance(
+  providerId: string,
+  signal?: AbortSignal
+): Promise<ProviderBalanceReading> {
+  return request<ProviderBalanceReading>(
+    `/admin/providers/${encodeURIComponent(providerId)}/balance`,
+    { signal }
+  )
+}
+
+/** 余额概览：只读本地快照（`data/balance.sqlite3`），不打外部接口。 */
+export function fetchBalanceOverview(
+  signal?: AbortSignal
+): Promise<BalanceOverview> {
+  return request<BalanceOverview>("/admin/balance", { signal })
 }
 
 /**

@@ -9,18 +9,26 @@
 
 from __future__ import annotations
 
+import logging
+import threading
 from collections.abc import Iterator
 from typing import Any
 
+from lab import balance as balance_store
+from lab.core import request_scope
 from lab.core.config import Settings, get_settings
 from lab.core.cost import format_cost
 from lab.core.errors import NoModelConfiguredError, UnknownModelError
 from lab.core.resilience import CircuitBreaker, ConcurrencyLimiter
 from lab.core.retry import RetryPolicy
 from lab.core.router import CooldownRegistry, Deployment, FallbackChain
+from lab.providers import balance as balance_probe
 from lab.providers.base import LLMRequest, LLMResponse, UsageCallback
 from lab.providers.registry import build_provider
+from lab.providers.store import ProviderConfig
 from lab.providers.store import load_all as load_custom_providers
+
+logger = logging.getLogger(__name__)
 
 
 class LLMClient:
@@ -34,6 +42,7 @@ class LLMClient:
         policy: RetryPolicy | None = None,
         cooldown: CircuitBreaker | None = None,
         limiter: ConcurrencyLimiter | None = None,
+        balances: dict[str, ProviderConfig] | None = None,
     ) -> None:
         # 空部署是**合法状态**（W12）：没配模型时客户端仍要能构造出来，
         # 好让 `/v1/models`、设置页、体检这些不需要模型的接口继续工作。
@@ -49,6 +58,9 @@ class LLMClient:
         self.chain = FallbackChain(deployments, self.policy, self.cooldown, self.limiter)
         self.total_cost_usd = 0.0
         self.call_count = 0
+        # 只有配了余额查询的 provider 才进这张表（W13）：没配的用户在请求
+        # 路径上零额外开销 —— 不是「查一次算一次」，而是连字典都不查。
+        self.balances: dict[str, ProviderConfig] = dict(balances or {})
 
     @classmethod
     def from_providers(cls) -> LLMClient:
@@ -68,12 +80,15 @@ class LLMClient:
         """
         settings = get_settings()
         deployments: list[Deployment] = []
+        balances: dict[str, ProviderConfig] = {}
         for config in load_custom_providers():
             provider = build_provider(config, settings)
             deployments.extend(
                 Deployment(provider, f"{config.id}/{name}") for name in config.models
             )
-        return cls(deployments, settings=settings)
+            if config.balance is not None:
+                balances[config.id] = config
+        return cls(deployments, settings=settings, balances=balances)
 
     @property
     def has_model(self) -> bool:
@@ -159,7 +174,16 @@ class LLMClient:
             response_format=response_format,
             tools=tools,
         )
-        response = self.chain.complete(request)
+        provider_id = self._provider_of(request.model)
+        before = self._balance_before(provider_id)
+        served_by: str | None = None
+        try:
+            response = self.chain.complete(request)
+            served_by = response.provider
+        finally:
+            if before is not None:
+                # 失败也记：429/超时之后上游可能已经计过费。
+                self._balance_after(before, served_by=served_by)
         self.total_cost_usd += response.cost_usd
         self.call_count += 1
         return response
@@ -187,7 +211,73 @@ class LLMClient:
             max_tokens=max_tokens,
             stream=True,
         )
-        yield from self.chain.complete_stream(request, on_usage=on_usage)
+        provider_id = self._provider_of(request.model)
+        before = self._balance_before(provider_id)
+        try:
+            yield from self.chain.complete_stream(request, on_usage=on_usage)
+        finally:
+            # 客户端中途断开也会走到这里；流式时拿不到 `response.provider`，
+            # 只能按「请求的 provider」记 —— 发生 fallback 时会记到别家账上，
+            # 已知近似（非流式那条路径会用真实 provider 校验）。
+            if before is not None:
+                self._balance_after(before, served_by=None)
+
+    # ---------------------------------------------------------- 余额快照
+    @staticmethod
+    def _provider_of(model_name: str) -> str:
+        """`acme/gpt-4o-mini` -> `acme`。没有 `/` 的名字（理论上到不了这里）原样返回。"""
+        return model_name.split("/", 1)[0]
+
+    def _balance_before(self, provider_id: str) -> balance_probe.BalanceReading | None:
+        """请求前读一次余额；没配查询或查询失败返回 None（整条路径短路）。"""
+        config = self.balances.get(provider_id)
+        if config is None:
+            return None
+        reading = balance_probe.cached(config)
+        if reading is not None:
+            balance_store.record_safely(
+                provider_id,
+                unit=reading.unit,
+                kind="before",
+                amount=reading.amount,
+                request_id=request_scope.current(),
+            )
+        return reading
+
+    def _balance_after(
+        self,
+        before: balance_probe.BalanceReading,
+        *,
+        served_by: str | None,
+    ) -> None:
+        """请求后**在后台线程**再读一次并落库。
+
+        为什么丢线程：这是一次外部 HTTP（8 秒超时），放进响应路径上就是把
+        聊天的尾延迟交给另一个无关的服务。线程是 daemon，进程退出时不等它；
+        丢掉的采样点会被窗口首尾差补上，不影响花钱总额。
+        """
+        config = self.balances.get(before.provider_id)
+        if config is None:
+            return
+        # fallback 换到了别家：这一对 before/after 量的是另一台服务器上的钱，
+        # 记下来只会让「单次花费」看起来忽大忽小。
+        if served_by is not None and served_by != before.provider_id:
+            return
+        request_id = request_scope.current()
+
+        def work() -> None:
+            reading = balance_probe.probe(config)
+            if reading is None:
+                return
+            balance_store.record_safely(
+                before.provider_id,
+                unit=reading.unit,
+                kind="after",
+                amount=reading.amount,
+                request_id=request_id,
+            )
+
+        threading.Thread(target=work, name="balance-probe", daemon=True).start()
 
     def summary(self) -> str:
         """CLI 退出时打印：调用次数 + 累计成本。"""

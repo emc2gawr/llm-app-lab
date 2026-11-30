@@ -26,8 +26,10 @@ import { useCallback, useEffect, useState } from "react"
 
 import {
   ApiError,
+  fetchBalanceOverview,
   fetchResilience,
   fetchUsage,
+  type BalanceOverview,
   type ResilienceSnapshot,
   type UsageSnapshot,
 } from "@/lib/api"
@@ -38,6 +40,13 @@ export type UsageData = {
   usage: UsageSnapshot
   /** 熔断器 / 并发 / 超时，来自 `/admin/resilience`。 */
   resilience: ResilienceSnapshot
+  /**
+   * 余额概览（`/admin/balance`，读本地快照）。
+   *
+   * `null` = 这次没拉到。它是旁路信息：拉不到就不显示余额块，而不是把整块
+   * 用量面板打成错误态 —— 与「模型清单失败不影响发消息」同一条取舍。
+   */
+  balance: BalanceOverview | null
 }
 
 export type UsageState =
@@ -67,14 +76,16 @@ export function useUsageData() {
     Promise.all([
       fetchUsage(controller.signal, RECENT_LIMIT),
       fetchResilience(controller.signal),
+      // 余额是旁路：失败降级成 `null`，不参与「后端是否健康」的判断。
+      fetchBalanceOverview(controller.signal).catch(() => null),
     ])
-      .then(([usage, resilience]) => {
+      .then(([usage, resilience, balance]) => {
         if (cancelled) {
           return
         }
         setState({
           phase: "ready",
-          data: { usage, resilience },
+          data: { usage, resilience, balance },
           fetchedAt: Date.now(),
         })
         reportHealth({ ok: true })
@@ -123,7 +134,15 @@ export function useUsageData() {
  * 导出组件（`react-refresh/only-export-components`，基线 10 warnings 不许加）；
  * 这一分区也只有五个文件可用，不为一个 3 行的纯函数再开一个。
  */
-export function costText(costUsd: number, tokens: number): string {
+export function costText(
+  costUsd: number,
+  tokens: number,
+  costSource?: "price_table" | "none"
+): string {
+  // 后端能明确说出「没有价格」时用更准的文案；旧快照没有这个字段，退回按金额判断。
+  if (costSource === "none") {
+    return "未收录价格"
+  }
   if (costUsd === 0 && tokens > 0) {
     return "未计价"
   }

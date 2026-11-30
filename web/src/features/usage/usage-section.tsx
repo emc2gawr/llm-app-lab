@@ -35,7 +35,7 @@ import { cn } from "cn"
 import { collapsePanel } from "@/components/assistant-ui/elements/surfaces"
 import { UsageCharts } from "@/features/usage/usage-charts"
 import { UsageKpiStrip } from "@/features/usage/usage-kpi-strip"
-import { UsageTables } from "@/features/usage/usage-tables"
+import { UsageBalance, UsageTables } from "@/features/usage/usage-tables"
 import { useUsageData } from "@/features/usage/use-usage-data"
 
 /**
@@ -189,6 +189,7 @@ export function UsageSection() {
         <>
           <UsageCharts usage={state.data.usage} />
           <UsageTables usage={state.data.usage} />
+          <UsageBalance balance={state.data.balance} />
           <HealthBlock resilience={state.data.resilience} />
         </>
       )}

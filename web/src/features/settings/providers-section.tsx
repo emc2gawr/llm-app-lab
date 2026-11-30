@@ -75,7 +75,9 @@ import {
   ApiError,
   createProvider,
   deleteProvider,
+  fetchProviderBalance,
   updateProvider,
+  type BalanceConfigPublic,
   type ProviderListResponse,
   type ProviderPublic,
 } from "@/lib/api"
@@ -122,6 +124,13 @@ type Discovery =
   | { phase: "idle" }
   | { phase: "loading" }
   | { phase: "ready"; models: string[] }
+  | { phase: "failed"; message: string }
+
+/** 一次「查余额」的结果。只在行内显示，不缓存也不上报。 */
+type BalanceProbe =
+  | { phase: "idle" }
+  | { phase: "loading" }
+  | { phase: "ready"; amount: number; unit: string }
   | { phase: "failed"; message: string }
 
 /** 422 时 `detail` 是后端给的人话（哪个字段、什么规则），比 message 有用。 */
@@ -310,6 +319,21 @@ function protocolLabel(protocol: string): string {
   return PROTOCOL_LABELS[protocol] ?? protocol
 }
 
+const BALANCE_PRESET_LABELS: Record<string, string> = {
+  "openai-billing": "one-api 类中转站",
+  deepseek: "DeepSeek 官方",
+  custom: "自定义接口",
+}
+
+function balancePresetLabel(preset: string): string {
+  return BALANCE_PRESET_LABELS[preset] ?? preset
+}
+
+/** `87.5` + `usd` → `$87.50`。不换算汇率，只标单位。 */
+function moneyText(amount: number, unit: string): string {
+  return `${unit === "cny" ? "¥" : "$"}${amount.toFixed(2)}`
+}
+
 function ProviderRow({
   provider,
   busy,
@@ -323,6 +347,26 @@ function ProviderRow({
 }) {
   const [confirming, setConfirming] = useState(false)
   const [expanded, setExpanded] = useState(false)
+  // 余额是「点一下才查」的：页面打开时不打 N 个外部账单接口。
+  const [balance, setBalance] = useState<BalanceProbe>({ phase: "idle" })
+
+  async function probeBalance() {
+    setBalance({ phase: "loading" })
+    try {
+      const reading = await fetchProviderBalance(provider.id)
+      if (
+        reading.ok &&
+        reading.amount !== undefined &&
+        reading.unit !== undefined
+      ) {
+        setBalance({ phase: "ready", amount: reading.amount, unit: reading.unit })
+        return
+      }
+      setBalance({ phase: "failed", message: reading.detail ?? "没有读到余额" })
+    } catch (error: unknown) {
+      setBalance({ phase: "failed", message: messageOf(error) })
+    }
+  }
 
   const visible = expanded
     ? provider.models
@@ -398,6 +442,22 @@ function ProviderRow({
             模型目录为空
           </p>
         )}
+
+        {provider.balance ? (
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] leading-relaxed text-muted-foreground">
+            <span>余额查询：{balancePresetLabel(provider.balance.preset)}</span>
+            {balance.phase === "ready" ? (
+              <span className="font-mono tabular-nums text-foreground">
+                {moneyText(balance.amount, balance.unit)}
+              </span>
+            ) : null}
+            {balance.phase === "failed" ? (
+              <span className="text-red-600 dark:text-red-400">
+                {balance.message}
+              </span>
+            ) : null}
+          </div>
+        ) : null}
       </div>
 
       <div className="flex shrink-0 items-center gap-1">
@@ -428,6 +488,21 @@ function ProviderRow({
           </>
         ) : (
           <>
+            {provider.balance ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="h-7 px-2 text-[11px] text-muted-foreground"
+                disabled={balance.phase === "loading"}
+                onClick={() => void probeBalance()}
+              >
+                {balance.phase === "loading" ? (
+                  <LoaderCircleIcon className="animate-spin" />
+                ) : null}
+                余额
+              </Button>
+            ) : null}
             <Button
               type="button"
               variant="ghost"
@@ -498,6 +573,20 @@ function ProviderForm({
   const [models, setModels] = useState<string[]>(editing?.models ?? [])
   const [manualText, setManualText] = useState("")
   const [manualOpen, setManualOpen] = useState(false)
+
+  // 余额查询（可选）：默认收起。`balanceOn=false` 时提交 `null` ——
+  // 对后端来说「null = 关掉」，对用户来说就是「我不需要这个功能」。
+  const [balanceOpen, setBalanceOpen] = useState(false)
+  const [balanceOn, setBalanceOn] = useState(editing?.balance != null)
+  const [balancePreset, setBalancePreset] = useState(
+    editing?.balance?.preset ?? "openai-billing"
+  )
+  const [balanceUnit, setBalanceUnit] = useState(editing?.balance?.unit ?? "usd")
+  const [balanceUrl, setBalanceUrl] = useState(editing?.balance?.url ?? "")
+  const [balancePath, setBalancePath] = useState(editing?.balance?.path ?? "")
+  const [balancePerUnit, setBalancePerUnit] = useState(
+    String(editing?.balance?.per_unit ?? 1)
+  )
 
   const [discovery, setDiscovery] = useState<Discovery>({ phase: "idle" })
   const [picked, setPicked] = useState<string[]>([])
@@ -581,6 +670,21 @@ function ProviderForm({
     }
   }
 
+  /** 表单 → 请求体。关闭时必须是 `null`（PATCH 语义：null = 关掉）。 */
+  function balancePayload(): BalanceConfigPublic | null {
+    if (!balanceOn) {
+      return null
+    }
+    const perUnit = Number(balancePerUnit)
+    return {
+      preset: balancePreset,
+      unit: balanceUnit,
+      url: balanceUrl.trim(),
+      path: balancePath.trim(),
+      per_unit: Number.isFinite(perUnit) && perUnit > 0 ? perUnit : 1,
+    }
+  }
+
   async function handleSave() {
     if (!canSave) {
       return
@@ -596,6 +700,7 @@ function ProviderForm({
           protocol,
           api_key: apiKey.trim(),
           models: mergedModels,
+          balance: balancePayload(),
         })
         toast.success("已创建提供商")
       } else if (editing) {
@@ -605,11 +710,13 @@ function ProviderForm({
           protocol?: string
           models?: string[]
           api_key?: string
+          balance?: BalanceConfigPublic | null
         } = {
           label: label.trim() === "" ? editing.label : label.trim(),
           base_url: trimmedBaseUrl,
           protocol,
           models: mergedModels,
+          balance: balancePayload(),
         }
         // 留空 = 不改密钥。空串不是"清空密钥"（后端也没有这个语义）。
         if (apiKey.trim() !== "") {
@@ -987,6 +1094,163 @@ function ProviderForm({
                 <p className="text-[11px] leading-relaxed text-muted-foreground">
                   目录外的 ID 也能用（已解析 {manualIds.length} 个）。
                 </p>
+              </div>
+            </CollapsibleContent>
+          </Collapsible>
+
+          <Collapsible open={balanceOpen} onOpenChange={setBalanceOpen}>
+            <CollapsibleTrigger
+              type="button"
+              className="inline-flex w-fit items-center gap-1 rounded-full px-1.5 py-0.5 text-[11px] text-muted-foreground transition-colors duration-200 hover:bg-foreground/[0.04] hover:text-foreground motion-reduce:transition-none"
+            >
+              <ChevronRightIcon
+                className={cn(
+                  "size-3 transition-transform duration-200 motion-reduce:transition-none",
+                  balanceOpen && "rotate-90"
+                )}
+              />
+              余额查询（可选）{balanceOn ? "· 已开启" : ""}
+            </CollapsibleTrigger>
+            <CollapsibleContent className={collapsePanel}>
+              <div className="flex flex-col gap-3 pt-2">
+                <label className="flex items-start gap-2 text-[11px] leading-relaxed text-muted-foreground">
+                  <Checkbox
+                    checked={balanceOn}
+                    onCheckedChange={() => {
+                      setBalanceOn((current) => !current)
+                    }}
+                  />
+                  每次模型调用前后各读一次余额，用差值估算这次花了多少
+                </label>
+
+                {balanceOn ? (
+                  <>
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <Field className="gap-1.5">
+                        <FieldLabel className={formLabel} htmlFor="balance-preset">
+                          查询方式
+                        </FieldLabel>
+                        <Select
+                          value={balancePreset}
+                          onValueChange={setBalancePreset}
+                        >
+                          <SelectTrigger id="balance-preset">
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="openai-billing">
+                              one-api 类中转站
+                            </SelectItem>
+                            <SelectItem value="deepseek">DeepSeek 官方</SelectItem>
+                            <SelectItem value="custom">自定义接口</SelectItem>
+                          </SelectContent>
+                        </Select>
+                        <FieldDescription>
+                          {balancePreset === "openai-billing"
+                            ? "走 /dashboard/billing/subscription 与 usage，额度减已用"
+                            : balancePreset === "deepseek"
+                              ? "走 /user/balance，取 total_balance"
+                              : "自己填地址与 JSON 路径，按 per_unit 换算"}
+                        </FieldDescription>
+                      </Field>
+
+                      <Field className="gap-1.5">
+                        <FieldLabel className={formLabel} htmlFor="balance-unit">
+                          余额单位
+                        </FieldLabel>
+                        <Select value={balanceUnit} onValueChange={setBalanceUnit}>
+                          <SelectTrigger id="balance-unit">
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="usd">美元（USD）</SelectItem>
+                            <SelectItem value="cny">人民币（CNY）</SelectItem>
+                          </SelectContent>
+                        </Select>
+                        <FieldDescription>
+                          不换算汇率：人民币与美元分开显示
+                        </FieldDescription>
+                      </Field>
+                    </div>
+
+                    {balancePreset === "custom" ? (
+                      <>
+                        <Field className="gap-1.5">
+                          <FieldLabel
+                            className={formLabel}
+                            htmlFor="balance-url"
+                          >
+                            余额接口地址
+                          </FieldLabel>
+                          <Input
+                            id="balance-url"
+                            value={balanceUrl}
+                            onChange={(event) => {
+                              setBalanceUrl(event.target.value)
+                            }}
+                            spellCheck={false}
+                            placeholder="/api/credits 或 https://gw.example/credits"
+                            className="font-mono text-[12px]"
+                          />
+                          <FieldDescription>
+                            以 / 开头则拼在 API 地址后面
+                          </FieldDescription>
+                        </Field>
+
+                        <div className="grid gap-3 sm:grid-cols-2">
+                          <Field className="gap-1.5">
+                            <FieldLabel
+                              className={formLabel}
+                              htmlFor="balance-path"
+                            >
+                              JSON 路径
+                            </FieldLabel>
+                            <Input
+                              id="balance-path"
+                              value={balancePath}
+                              onChange={(event) => {
+                                setBalancePath(event.target.value)
+                              }}
+                              spellCheck={false}
+                              placeholder="data.balance"
+                              className="font-mono text-[12px]"
+                            />
+                            <FieldDescription>
+                              留空表示响应本身就是数字
+                            </FieldDescription>
+                          </Field>
+
+                          <Field className="gap-1.5">
+                            <FieldLabel
+                              className={formLabel}
+                              htmlFor="balance-per-unit"
+                            >
+                              换算比例
+                            </FieldLabel>
+                            <Input
+                              id="balance-per-unit"
+                              value={balancePerUnit}
+                              onChange={(event) => {
+                                setBalancePerUnit(event.target.value)
+                              }}
+                              inputMode="decimal"
+                              placeholder="100"
+                              className="font-mono text-[12px]"
+                            />
+                            <FieldDescription>
+                              返回值 ÷ 这个数 = 金额（分 → 美元填 100）
+                            </FieldDescription>
+                          </Field>
+                        </div>
+                      </>
+                    ) : null}
+
+                    <p className="text-[11px] leading-relaxed text-muted-foreground">
+                      采集在后台线程里做，查询失败不影响聊天；余额快照存
+                      data/balance.sqlite3。
+                    </p>
+                  </>
+                ) : null}
               </div>
             </CollapsibleContent>
           </Collapsible>

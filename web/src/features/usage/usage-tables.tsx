@@ -23,7 +23,12 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table"
-import type { ModelUsage, RecentUsage, UsageSnapshot } from "@/lib/api"
+import type {
+  BalanceOverview,
+  ModelUsage,
+  RecentUsage,
+  UsageSnapshot,
+} from "@/lib/api"
 import { formatInt, formatMs, formatUnixTime } from "@/lib/format"
 
 import { costText } from "@/features/usage/use-usage-data"
@@ -111,7 +116,11 @@ function ModelRows({ byModel }: { byModel: Record<string, ModelUsage> }) {
               {formatInt(row.prompt_tokens)} / {formatInt(row.completion_tokens)}
             </TableCell>
             <TableCell className="py-1.5 text-right tabular-nums">
-              {costText(row.cost_usd, row.prompt_tokens + row.completion_tokens)}
+              {costText(
+                row.cost_usd,
+                row.prompt_tokens + row.completion_tokens,
+                row.cost_source
+              )}
             </TableCell>
           </TableRow>
         ))}
@@ -176,6 +185,96 @@ function RecentRows({ recent }: { recent: RecentUsage[] }) {
         ))}
       </TableBody>
     </Table>
+  )
+}
+
+/** `87.5` + `usd` → `$87.50`；与设置页那个同名函数一致，不换算汇率。 */
+function money(amount: number, unit: string): string {
+  return `${unit === "cny" ? "¥" : "$"}${amount.toFixed(2)}`
+}
+
+/**
+ * 余额块（W13）。
+ *
+ * 数据来自 `data/balance.sqlite3` 的快照，**不打外部接口**：页面加载时现查
+ * N 家就是 N 个 8 秒超时，想刷新余额去设置页点「余额」。
+ *
+ * 两个精度必须分开写，否则会给出一个看起来精确、其实混了别的请求的数：
+ * 「近 N 小时」用窗口首尾差（把并发合计进去，可信）；单次 before/after 在并发
+ * 时互相污染，只标 `≈`。
+ */
+export function UsageBalance({
+  balance,
+}: {
+  balance: BalanceOverview | null
+}) {
+  if (balance === null) {
+    return null
+  }
+
+  const rows = balance.providers
+  if (rows.length === 0) {
+    return (
+      <section className="min-w-0">
+        <h3 className="mb-1 text-[13.5px] font-medium tracking-tight">余额</h3>
+        <p className="text-[11px] leading-relaxed text-muted-foreground">
+          还没有配置余额查询：设置 → 模型提供商 → 编辑 → 余额查询（可选）
+        </p>
+      </section>
+    )
+  }
+
+  return (
+    <section className="min-w-0">
+      <h3 className="mb-1 text-[13.5px] font-medium tracking-tight">余额</h3>
+      <Table className="text-[12.5px]">
+        <TableHeader>
+          <TableRow>
+            <TableHead className="h-7">提供商</TableHead>
+            <TableHead className="h-7 text-right">余额</TableHead>
+            <TableHead className="h-7 text-right">
+              近 {formatInt(balance.window_hours)} 小时
+            </TableHead>
+            <TableHead className="hidden h-7 text-right sm:table-cell">
+              采样
+            </TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody className="divide-y divide-border/60">
+          {rows.map((row) => (
+            <TableRow key={row.provider_id}>
+              <TableCell className="py-1.5">
+                <span className="block max-w-[15rem] truncate text-[12px]">
+                  {row.label}
+                </span>
+                <span className="font-mono text-[11px] text-muted-foreground">
+                  {row.provider_id}
+                </span>
+              </TableCell>
+              <TableCell className="py-1.5 text-right tabular-nums">
+                {row.latest_amount === null
+                  ? "未采集"
+                  : money(row.latest_amount, row.unit)}
+              </TableCell>
+              <TableCell className="py-1.5 text-right tabular-nums">
+                {row.window.spent === null
+                  ? "—"
+                  : row.window.recharged
+                    ? "窗口内充值过"
+                    : money(row.window.spent, row.unit)}
+              </TableCell>
+              <TableCell className="hidden py-1.5 text-right tabular-nums text-muted-foreground sm:table-cell">
+                {formatInt(row.window.samples)}
+              </TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
+      <p className="mt-1.5 text-[11px] leading-relaxed text-muted-foreground">
+        窗口值是首尾差（并发请求已合计进去）；逐请求的 before/after 差值是近似，
+        并发时会互相污染。
+      </p>
+    </section>
   )
 }
 

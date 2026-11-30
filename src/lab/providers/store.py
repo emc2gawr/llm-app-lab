@@ -50,6 +50,103 @@ PROTOCOL_ANTHROPIC = "anthropic-messages"
 
 SUPPORTED_PROTOCOLS: frozenset[str] = frozenset({PROTOCOL_OPENAI_CHAT, PROTOCOL_ANTHROPIC})
 
+#: 余额查询的预设。每家的账单接口形状不同，用户只需要选一个名字：
+#: - `openai-billing`：one-api / new-api 这类中转站（`/dashboard/billing/*`）；
+#: - `deepseek`：DeepSeek 官方（`/user/balance`）；
+#: - `custom`：自己填 URL 与 JSON 点路径。
+BALANCE_PRESETS: frozenset[str] = frozenset({"openai-billing", "deepseek", "custom"})
+
+#: 余额单位。只认美元和人民币：换算要汇率，而汇率是一个会变的、我们不负责任的
+#: 数字；分开记、分开显示，界面上一目了然。
+BALANCE_UNITS: frozenset[str] = frozenset({"usd", "cny"})
+
+
+@dataclass
+class BalanceConfig:
+    """`ProviderConfig.balance`：这家 provider 的余额从哪查、怎么换算。
+
+    为什么挂在 provider 上而不是全局配置：余额是**每把 key** 的属性（换一家
+    中转站就换一个账号），而且删 provider 时它的余额配置自然跟着走，不会留下
+    一条指向已删除账号的孤儿设置。
+
+    `per_unit` 的语义是「接口返回值 ÷ per_unit = 金额」：中转站习惯用「分」，
+    于是 `per_unit=100`；有些网关直接给元，就用默认的 1.0。
+    """
+
+    preset: str = "openai-billing"
+    unit: str = "usd"
+    #: 仅 `custom` 用：留空表示直接请求 `base_url`；相对路径会拼在后面。
+    url: str = ""
+    #: 仅 `custom` 用：JSON 点路径，例如 `data.balance`；留空表示顶层就是数字。
+    path: str = ""
+    #: 返回值 ÷ per_unit = 金额（见类 docstring）。
+    per_unit: float = 1.0
+
+    def validate(self) -> None:
+        if self.preset not in BALANCE_PRESETS:
+            raise ConfigError(
+                f"不支持的余额查询方式: {self.preset}",
+                detail=f"支持：{', '.join(sorted(BALANCE_PRESETS))}",
+            )
+        if self.unit not in BALANCE_UNITS:
+            raise ConfigError(
+                f"不支持的余额单位: {self.unit}",
+                detail=f"支持：{', '.join(sorted(BALANCE_UNITS))}",
+            )
+        self.url = (self.url or "").strip()
+        # 允许相对路径（`/credits`）：账单接口挂在网关根上，用户已经填了
+        # `base_url`，再强迫他写一遍完整地址只会多一个出错的地方。
+        if self.url and not self.url.startswith(("http://", "https://", "/")):
+            raise ConfigError(
+                "余额接口地址要么是完整 URL，要么以 / 开头（相对 base_url）",
+                detail=self.url,
+            )
+        self.path = (self.path or "").strip()
+        try:
+            self.per_unit = float(self.per_unit)
+        except (TypeError, ValueError) as exc:
+            raise ConfigError("余额换算比例必须是数字", detail=str(self.per_unit)) from exc
+        if self.per_unit <= 0:
+            raise ConfigError("余额换算比例必须大于 0", detail=str(self.per_unit))
+
+    def to_public(self) -> dict[str, Any]:
+        """给浏览器的形态。这里面没有密钥，所以和落盘形态可以完全一样。"""
+        return self.to_file()
+
+    def to_file(self) -> dict[str, Any]:
+        return {
+            "preset": self.preset,
+            "unit": self.unit,
+            "url": self.url,
+            "path": self.path,
+            "per_unit": self.per_unit,
+        }
+
+
+def _coerce_balance(raw: object) -> BalanceConfig | None:
+    """`balance` 是可选子对象；缺键 / 不是对象 / 写坏了都按「没配」处理。
+
+    为什么不抛：`provider` 整体已经能用（模型照常调），只是查不了余额。
+    为一个旁路功能让整条 provider 记录读不出来，是拿主功能换附属功能。
+    """
+    if not isinstance(raw, dict):
+        return None
+    raw_per_unit = raw.get("per_unit")
+    per_unit = float(raw_per_unit) if isinstance(raw_per_unit, (int, float)) else 1.0
+    budget = BalanceConfig(
+        preset=str(raw.get("preset") or "openai-billing"),
+        unit=str(raw.get("unit") or "usd"),
+        url=str(raw.get("url") or ""),
+        path=str(raw.get("path") or ""),
+        per_unit=per_unit,
+    )
+    if budget.preset not in BALANCE_PRESETS or budget.unit not in BALANCE_UNITS:
+        return None
+    if budget.url and not budget.url.startswith(("http://", "https://", "/")):
+        return None
+    return budget
+
+
 #: 一个 provider 最多挂多少个模型（防手滑粘贴一整份大目录）。
 MAX_MODELS = 200
 
@@ -89,6 +186,8 @@ class ProviderConfig:
     api_key: str = ""
     models: list[str] = field(default_factory=list)
     created_at: int = 0
+    #: 可选的余额查询配置（W13）。`None` = 不查询，nothing else changes。
+    balance: BalanceConfig | None = None
 
     def validate(self) -> None:
         """校验并规范化；不合法就抛 `ConfigError`（路由层会翻成 400）。"""
@@ -134,6 +233,8 @@ class ProviderConfig:
         self.models = cleaned
         if not self.created_at:
             self.created_at = int(time.time())
+        if self.balance is not None:
+            self.balance.validate()
 
     def to_public(self) -> dict[str, Any]:
         """给浏览器的形态：**没有 api_key**，只有一个末四位提示。"""
@@ -146,6 +247,7 @@ class ProviderConfig:
             "key_hint": key_hint(self.api_key),
             "models": list(self.models),
             "created_at": self.created_at,
+            "balance": self.balance.to_public() if self.balance is not None else None,
         }
 
     def to_file(self) -> dict[str, Any]:
@@ -158,6 +260,7 @@ class ProviderConfig:
             "api_key": self.api_key,
             "models": list(self.models),
             "created_at": self.created_at,
+            "balance": self.balance.to_file() if self.balance is not None else None,
         }
 
 
@@ -181,6 +284,7 @@ def _coerce(raw: object) -> ProviderConfig | None:
         api_key=str(raw.get("api_key") or ""),
         models=[str(m) for m in models] if isinstance(models, list) else [],
         created_at=int(raw.get("created_at") or 0),
+        balance=_coerce_balance(raw.get("balance")),
     )
 
 
@@ -276,7 +380,10 @@ def all_model_ids() -> list[str]:
 
 
 __all__ = [
+    "BALANCE_PRESETS",
+    "BALANCE_UNITS",
     "MAX_MODELS",
+    "BalanceConfig",
     "RESERVED_IDS",
     "PROTOCOL_ANTHROPIC",
     "PROTOCOL_OPENAI_CHAT",

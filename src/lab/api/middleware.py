@@ -19,6 +19,7 @@ from typing import Any
 from starlette.datastructures import Headers, MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from lab.core import request_scope
 from lab.core.logging import get_logger
 from lab.core.metrics import MetricsRegistry
 
@@ -70,7 +71,11 @@ class RequestIdMiddleware:
                 response_headers.append(REQUEST_ID_HEADER, request_id)
             await send(message)
 
-        await self.app(scope, receive, send_with_request_id)
+        # 同时绑到 ContextVar：路由之外（例如 `to_thread` 里跑的模型调用）
+        # 读不到 `request.state`，但读得到这个 —— 余额快照靠它把
+        # before/after 配对成「同一请求花了多少」。
+        with request_scope.bound(request_id):
+            await self.app(scope, receive, send_with_request_id)
 
 
 class AccessLogMiddleware:

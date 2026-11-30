@@ -152,6 +152,11 @@ class UsageLedger:
                 model: {
                     **bucket,
                     "cost_usd": round(float(bucket["cost_usd"]), 10),
+                    # 成本从哪来：`price_table` = 价格表里有这个模型；`none` = 没收录，
+                    # 界面必须显示「未收录价格」而不是一个看起来确定的 $0.000000。
+                    # 判断依据是累计成本 > 0：为 0 只可能是「没价格」或「真的一分没花」，
+                    # 而两者在界面上都该按「未知」处理，这比多存一个字段更省。
+                    "cost_source": "price_table" if float(bucket["cost_usd"]) > 0 else "none",
                 }
                 for model, bucket in self._by_model.items()
             }

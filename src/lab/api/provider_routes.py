@@ -31,6 +31,7 @@
 from __future__ import annotations
 
 import ipaddress
+import time
 from typing import Annotated, Any, Final
 from urllib.parse import urlsplit
 
@@ -38,12 +39,14 @@ import httpx
 from fastapi import Depends, FastAPI, Path, status
 from pydantic import BaseModel, Field
 
+from lab import balance as balance_store
 from lab.api.auth import require_token
 from lab.api.deps import get_client
 from lab.core.cost import is_priced
 from lab.core.errors import AppError, ConfigError
+from lab.providers import balance as balance_probe
 from lab.providers import store
-from lab.providers.store import ProviderConfig
+from lab.providers.store import BalanceConfig, ProviderConfig
 
 #: 问上游 `/models` 的超时。给 10 秒：这个动作是「用户点了按钮在等」，
 #: 太长会让界面看起来卡死，太短则对慢的中转站不公平。
@@ -210,6 +213,36 @@ class ProviderNotFoundError(AppError):
     code = "provider_not_found"
 
 
+class BalanceIn(BaseModel):
+    """余额查询配置（可选子对象）。
+
+    为什么单独建模型而不是 `dict[str, Any]`：用户在表单里填 `per_unit` 时
+    可能提交 `"abc"`，Pydantic 会直接 422 并指出是哪个字段 —— 比在
+    `store.validate()` 里手工 `float()` 再抛 422 少一层翻译。
+    """
+
+    preset: str = Field(
+        default="openai-billing",
+        description="余额查询方式：openai-billing（one-api / new-api 类中转站）、"
+        "deepseek（官方 /user/balance）、custom（自填 URL 与 JSON 点路径）",
+    )
+    unit: str = Field(default="usd", description="余额单位：usd 或 cny（不换算汇率）")
+    url: str = Field(default="", description="仅 custom：余额接口地址；相对路径会拼 base_url")
+    path: str = Field(default="", description="仅 custom：JSON 点路径，例如 data.balance")
+    per_unit: float = Field(
+        default=1.0, gt=0, description="返回值 ÷ per_unit = 金额（分→美元用 100）"
+    )
+
+    def to_config(self) -> BalanceConfig:
+        return BalanceConfig(
+            preset=self.preset,
+            unit=self.unit,
+            url=self.url,
+            path=self.path,
+            per_unit=self.per_unit,
+        )
+
+
 class ProviderIn(BaseModel):
     """新建 provider 的请求体。"""
 
@@ -222,6 +255,10 @@ class ProviderIn(BaseModel):
     )
     api_key: str = Field(default="", description="API 密钥；PATCH 时留空表示不改")
     models: list[str] = Field(default_factory=list, description="模型 id 列表")
+    balance: BalanceIn | None = Field(
+        default=None,
+        description="可选的余额查询配置；不传 = 不查询（请求前后都不会打外部接口）",
+    )
 
 
 class ProviderPatch(BaseModel):
@@ -232,6 +269,9 @@ class ProviderPatch(BaseModel):
     protocol: str | None = None
     api_key: str | None = None
     models: list[str] | None = None
+    #: `None` 与「没传」语义不同：没传 = 保持原值，传 null = 关掉余额查询。
+    #: 区分靠 `model_fields_set`（见 `update_provider`）。
+    balance: BalanceIn | None = None
 
 
 class ModelEntry(BaseModel):
@@ -349,6 +389,7 @@ def register_provider_routes(app: FastAPI) -> None:
             protocol=payload.protocol,
             api_key=payload.api_key.strip(),
             models=list(payload.models),
+            balance=payload.balance.to_config() if payload.balance is not None else None,
         )
         _validate(config)
         # 先校验再查重：id 格式错时报「格式不对」比报「已存在」更有用。
@@ -385,6 +426,13 @@ def register_provider_routes(app: FastAPI) -> None:
             api_key=new_key or existing.api_key,
             models=list(payload.models) if payload.models is not None else existing.models,
             created_at=existing.created_at,
+            # 用 `model_fields_set` 区分「键没出现」与「键为 null」：
+            # 前者保持原配置，后者才是「关掉余额查询」。
+            balance=(
+                (payload.balance.to_config() if payload.balance is not None else None)
+                if "balance" in payload.model_fields_set
+                else existing.balance
+            ),
         )
         _validate(merged)
         store.upsert(merged)
@@ -404,6 +452,91 @@ def register_provider_routes(app: FastAPI) -> None:
             raise ProviderNotFoundError(f"provider 不存在: {provider_id}")
         get_client.cache_clear()
         return {"deleted": provider_id}
+
+    @app.get(
+        "/admin/providers/{provider_id}/balance",
+        tags=["admin"],
+        summary="查一次该 provider 的余额（不打缓存，按钮点一次问一次）",
+        dependencies=[Depends(require_token)],
+    )
+    def get_provider_balance(
+        provider_id: Annotated[str, Path(description="provider id")],
+    ) -> dict[str, Any]:
+        """读一次余额并把读数落进快照表。
+
+        **读操作落库**是有意的：界面上的曲线/窗口差值都由快照表支撑，
+        用户手动点「查询余额」得到的那个点当然也该进曲线 —— 否则他刚查过
+        的钱数在别处看不到，只会以为查询没生效。
+
+        失败不是 5xx，而是 `ok: false` + 一句人话：余额查询是旁路，
+        地址写错不该让设置页弹「服务器错误」。代价是错误原因无法细分
+        （见 `providers.balance.probe` 的取舍说明）。
+        """
+        config = _require(provider_id)
+        if config.balance is None:
+            return {
+                "provider_id": provider_id,
+                "configured": False,
+                "ok": False,
+                "detail": "这个 provider 还没配置余额查询",
+            }
+        reading = balance_probe.probe(config)
+        if reading is None:
+            return {
+                "provider_id": provider_id,
+                "configured": True,
+                "ok": False,
+                "detail": "余额接口没有返回可解析的数值（地址、密钥或 JSON 路径不对）",
+            }
+        balance_store.record_safely(
+            provider_id,
+            unit=reading.unit,
+            kind="manual",
+            amount=reading.amount,
+        )
+        return {
+            "provider_id": provider_id,
+            "configured": True,
+            "ok": True,
+            "amount": round(reading.amount, 6),
+            "unit": reading.unit,
+            "at": reading.at,
+        }
+
+    @app.get(
+        "/admin/balance",
+        tags=["admin"],
+        summary="配置了余额查询的 provider 的余额概览（读快照，不打外部接口）",
+        dependencies=[Depends(require_token)],
+    )
+    def get_balance(
+        window_hours: Annotated[int, Field(ge=1, le=720, description="统计窗口（小时）")] = 24,
+    ) -> dict[str, Any]:
+        """只读本地快照。**故意不现查**：这个端点会在页面加载时被调，
+        一次现查就是 N 个 8 秒超时；想要新鲜读数去点单家的「查询余额」。
+        """
+        since = time.time() - window_hours * 3600
+        providers: list[dict[str, Any]] = []
+        for config in store.load_all():
+            if config.balance is None:
+                continue
+            last = balance_store.latest(config.id)
+            spend = balance_store.window(config.id, since=since)
+            providers.append(
+                {
+                    "provider_id": config.id,
+                    "label": config.label,
+                    "unit": config.balance.unit,
+                    "latest_amount": last["amount"] if last else None,
+                    "latest_at": last["at"] if last else None,
+                    "window": spend,
+                }
+            )
+        return {
+            "window_hours": window_hours,
+            "providers": providers,
+            "recent": balance_store.paired(limit=20),
+        }
 
     @app.post(
         "/admin/providers/{provider_id}/models:discover",
