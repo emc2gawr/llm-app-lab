@@ -161,9 +161,14 @@ class ChatCompletionResponse(BaseModel):
 
 
 class DeltaMessage(BaseModel):
-    """SSE 增量消息：只带本次新生成的一小段文本。"""
+    """SSE 增量消息：本次新生成的一小段正文，或一小段思考过程。
 
-    content: str
+    `content` 允许为空、`reasoning_content` 允许缺席：思考期间只有后者，
+    不转发思考的协议只有前者。只认 `content` 的老客户端照旧能工作。
+    """
+
+    content: str | None = None
+    reasoning_content: str | None = None
 
 
 class ChunkChoice(BaseModel):

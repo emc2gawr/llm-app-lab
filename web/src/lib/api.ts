@@ -128,7 +128,12 @@ export type ChatCompletionChunk = {
   model: string
   choices: Array<{
     index: number
-    delta: { content?: string | null }
+    /**
+     * 推理模型（DeepSeek 的 flash / pro 这类）会先在 `reasoning_content` 里
+     * 吐几十片"心里话"，此时 `content` 是 null。两者必须分开看：把它当正文
+     * 拼进去，回答里就会混进模型的自我嘀咕。
+     */
+    delta: { content?: string | null; reasoning_content?: string | null }
     finish_reason: string | null
   }>
   /** 只有收尾那一帧带（此时 `choices` 是空数组），其余帧为 null。 */
@@ -1697,8 +1702,16 @@ type StreamChatOptions = ChatRequest & {
    * 这个号是唯一能把界面上的这次调用和日志里那两行记录对上的东西。
    */
   onStart?: (requestId: string | null) => void
-  /** 每收到一段增量文本回调一次。 */
+  /** 每收到一段增量正文回调一次。 */
   onDelta: (text: string) => void
+  /**
+   * 推理模型的思考过程（`delta.reasoning_content`）。**不是正文**，不要拼进
+   * 回答里；只在正文还没到达的那几秒给界面一点东西可显示。
+   *
+   * 推理模型从请求发出到吐出第一个正文字要 0.8–2.0 秒，这期间如果不显示
+   * 思考内容，界面就是一片空白 —— 用户会觉得"卡住了"。
+   */
+  onReasoning?: (text: string) => void
   /**
    * 实际服务的模型名（后端每个 chunk 的 `model` 字段，已去掉 provider 前缀）。
    * 只回调一次 —— 同一个流里每个 chunk 的 model 都一样。
@@ -1878,6 +1891,7 @@ export async function streamChat(options: StreamChatOptions): Promise<string> {
   const {
     onStart,
     onDelta,
+    onReasoning,
     onModel,
     onUsage,
     onCompacted,
@@ -1909,6 +1923,11 @@ export async function streamChat(options: StreamChatOptions): Promise<string> {
       // 收尾帧只带 usage、`choices` 是空数组，先取用量再取文本。
       if (chunk.usage) {
         onUsage?.(chunk.usage)
+      }
+      // 思考帧与正文帧可能同帧到达（上游偶尔这样），两个分支都要走一遍。
+      const reasoning = chunk.choices?.[0]?.delta?.reasoning_content
+      if (typeof reasoning === "string" && reasoning.length > 0) {
+        onReasoning?.(reasoning)
       }
       const text = chunk.choices?.[0]?.delta?.content
       if (typeof text === "string" && text.length > 0) {

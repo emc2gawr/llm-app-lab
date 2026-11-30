@@ -1096,6 +1096,10 @@ async def run_agent(
                 chunk = await asyncio.to_thread(_next_or_none, iterator)
                 if chunk is None:
                     break
+                # 思考过程不进正文：Agent 这条路径的"过程"已经由工具轨迹承担，
+                # 再把心里话混进 TextDelta，摘要里就会出现模型的自我嘀咕。
+                if not chunk:
+                    continue
                 answer_parts.append(chunk)
                 yield TextDelta(text=chunk)
         finally:

@@ -65,6 +65,7 @@
 import { useEffect, useRef, useState } from "react"
 import {
   ArrowUpIcon,
+  BrainIcon,
   CheckIcon,
   CopyIcon,
   EllipsisIcon,
@@ -100,6 +101,8 @@ import { ApprovalCard } from "@/features/chat/approval-card"
 import { useChatWorkspace } from "@/features/chat/chat-workspace-context"
 import { MarkdownText } from "@/features/chat/markdown-text"
 import { ModelPicker } from "@/features/chat/model-picker"
+import { ThinkingBlock } from "@/features/chat/thinking-block"
+import { toggleShowReasoning, useShowReasoning } from "@/features/chat/use-show-reasoning"
 import { TodoPanel } from "@/features/chat/todo-panel"
 import { ToolSteps } from "@/features/chat/tool-steps"
 import { WorkspacePicker } from "@/features/chat/workspace-picker"
@@ -119,6 +122,8 @@ import { cn } from "cn"
 
 export function ChatPage() {
   const { openSettings } = useAppState()
+  // 「显示思考过程」开关：输入区那颗按钮与每条回答的折叠块读同一份值。
+  const showReasoning = useShowReasoning()
   const {
     state,
     turns,
@@ -340,6 +345,24 @@ export function ChatPage() {
                   </DropdownMenuItem>
                 </DropdownMenuContent>
               </DropdownMenu>
+
+              {/* 「显示思考过程」开关：推理模型的思考默认不显示，想看再打开。
+                  放在⋯旁边而不是设置里 —— 它是"这次对话怎么看"的即时选择。 */}
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                className={cn(
+                  "text-muted-foreground",
+                  showReasoning && "bg-foreground/[0.08] text-foreground"
+                )}
+                aria-pressed={showReasoning}
+                aria-label="显示思考过程"
+                title={showReasoning ? "隐藏思考过程" : "显示思考过程"}
+                onClick={toggleShowReasoning}
+              >
+                <BrainIcon className="size-4" />
+              </Button>
             </div>
 
             {/* 模型选择贴在发送键左边（参考图的位置），用 `chip` 档：
@@ -645,6 +668,10 @@ function TurnRow({
   onRetry: () => void
   previousUser: string | null
 }) {
+  // Hook 必须在任何早退之前调用：用户消息那条分支会 `return`，
+  // 把 useShowReasoning() 放在后面就成了条件调用 Hook。
+  const showReasoning = useShowReasoning()
+
   if (turn.role === "user") {
     // 用户消息：右对齐淡底气泡。宽度上限 85% —— 再宽就和助手正文一样长了，
     // 读起来分不清"我说的"和"它说的"。
@@ -664,6 +691,10 @@ function TurnRow({
   // 元信息行里，时间对「刚发的一条」也没有判断价值。参考图是给多智能体
   // 场景设计的（每条消息可能来自不同 agent），这里没有那个问题。
   const awaitingFirstToken = turn.content.length === 0
+  // 推理模型先吐几十片思考、正文要等 0.8–2.0 秒才出现。这段时间把思考内容
+  // 显示出来：内容本身不重要，重要的是「它在动」 —— 否则屏幕上只有一句
+  // "正在输入"，看起来就像卡住了。
+  const thinking = turn.reasoning?.trim() ?? ""
   // 轨迹只来自 Agent 路径。`steps` 为空（或不在 agent 模式下）时组件本身
   // 返回 null，所以这里不必再判断 mode。
   const steps = turn.meta?.steps ?? []
@@ -672,14 +703,19 @@ function TurnRow({
       {/* 轨迹在正文**上方**：过程发生在答案之前，顺序上更自然；而收起时只有
           一行，不会把正文推下去。展开后才占版面 —— 那是用户的主动选择。 */}
       <ToolSteps steps={steps} stopReason={turn.meta?.stopReason} />
+      {showReasoning && thinking.length > 0 ? (
+        <ThinkingBlock text={thinking} streaming={isLast && awaitingFirstToken} />
+      ) : null}
       {awaitingFirstToken ? (
-        // 等第一个字：不打裸 Spinner，改成一串会走动的光（`shimmer`）。
-        // 转圈在这里是错的信息 —— 请求已经回来了，正在长的是文字。
-        <p className="text-muted-foreground flex items-center gap-2 text-[13.5px]">
-          <ShimmerLabel active className="relative inline-block leading-none">
-            正在输入
-          </ShimmerLabel>
-        </p>
+        showReasoning && thinking.length > 0 ? null : (
+          // 等第一个字：不打裸 Spinner，改成一串会走动的光（`shimmer`）。
+          // 转圈在这里是错的信息 —— 请求已经回来了，正在长的是文字。
+          <p className="text-muted-foreground flex items-center gap-2 text-[13.5px]">
+            <ShimmerLabel active className="relative inline-block leading-none">
+              正在输入
+            </ShimmerLabel>
+          </p>
+        )
       ) : (
         // 助手正文**不套气泡**：直排、可选中、可换行。行高 1.8 是中文的
         // 舒适值（1.5 会显得挤，2.0 又太散）—— 这些排版参数搬进了

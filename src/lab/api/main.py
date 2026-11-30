@@ -487,7 +487,8 @@ async def _sse_stream(
                         request_id=request_id,
                         created=created,
                         model=model,
-                        text=pending,
+                        text=str(pending) or None,
+                        reasoning=getattr(pending, "reasoning", "") or None,
                     )
                 )
 

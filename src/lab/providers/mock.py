@@ -11,6 +11,7 @@ from lab.providers.base import (
     BaseProvider,
     LLMRequest,
     LLMResponse,
+    StreamPiece,
     StreamUsage,
     ToolCall,
     UsageCallback,
@@ -82,7 +83,8 @@ class MockProvider(BaseProvider):
         """
         if self._error is not None:
             raise self._error
-        yield from self._content
+        for piece in self._content:
+            yield StreamPiece(text=piece)
         if on_usage is not None:
             on_usage(
                 StreamUsage(usage=self._usage, model=req.model, provider=self.name, cost_usd=0.0)

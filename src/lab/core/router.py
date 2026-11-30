@@ -17,7 +17,12 @@ from dataclasses import dataclass, field, replace
 from lab.core.errors import ContextWindowExceeded, ProviderError
 from lab.core.resilience import CircuitBreaker, ConcurrencyLimiter
 from lab.core.retry import RetryPolicy, call_with_retry
-from lab.providers.base import BaseProvider, LLMRequest, LLMResponse, UsageCallback
+from lab.providers.base import (
+    BaseProvider,
+    LLMRequest,
+    LLMResponse,
+    UsageCallback,
+)
 
 
 @dataclass

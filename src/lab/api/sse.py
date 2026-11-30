@@ -31,15 +31,34 @@ def sse_data(payload: dict[str, Any]) -> str:
     return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
 
 
-def chunk_payload(*, request_id: str, created: int, model: str, text: str) -> dict[str, Any]:
-    """构造 OpenAI 兼容的 `chat.completion.chunk`（带一段正文增量）。"""
+def chunk_payload(
+    *,
+    request_id: str,
+    created: int,
+    model: str,
+    text: str | None = None,
+    reasoning: str | None = None,
+) -> dict[str, Any]:
+    """构造 OpenAI 兼容的 `chat.completion.chunk`（一段正文，或一段思考）。
+
+    `reasoning` 就是 DeepSeek 那套 `delta.reasoning_content`：推理模型在正文
+    之前会先吐几十片，转发出去客户端才能「一边想一边显示」。两个参数互斥，
+    一次调用只带一种；都没有时不带 `delta` 里的任何键（不该发生）。
+    """
+    delta = DeltaMessage(content=text, reasoning_content=reasoning)
     chunk = ChatCompletionChunk(
         id=request_id,
         created=created,
         model=model,
-        choices=[ChunkChoice(delta=DeltaMessage(content=text))],
+        choices=[ChunkChoice(delta=delta)],
     )
-    return chunk.model_dump()
+    payload = chunk.model_dump()
+    # 不要把 `null` 也发出去：老客户端读到 `"content": null` 会当成空串，
+    # 于是思考帧被渲染成空行，正文看起来多了一堆换行。
+    payload["choices"][0]["delta"] = {
+        key: value for key, value in payload["choices"][0]["delta"].items() if value is not None
+    }
+    return payload
 
 
 def usage_chunk_payload(

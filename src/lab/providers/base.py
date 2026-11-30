@@ -50,6 +50,28 @@ class LLMRequest:
     tools: list[dict[str, Any]] | None = None
 
 
+class StreamPiece(str):
+    """流式输出的一片内容：本体是正文（空串表示"这一片只有思考"）。
+
+    为什么继承 `str` 而不是写个 dataclass：`complete_stream()` 原来的契约就是
+    `Iterator[str]`，调用方有 `"".join(...)`、`== ["你", "好"]` 这类用法，写单测
+    也拿字符串断言。继承之后 `piece == "你"`、`"".join(stream)` 照旧成立，
+    只有需要区分「这是正文还是思考」的地方才读 `.reasoning`。
+
+    推理模型（DeepSeek 的 flash / pro 这类）会先在 `delta.reasoning_content`
+    里吐几十上百片"心里话"，`delta.content` 一直是 null，直到思考结束才出正文。
+    两者分开传，客户端才能在思考期就显示点东西 —— 早先只转发正文，思考期整段
+    静默，看起来就是"首字延迟特别长"。
+    """
+
+    reasoning: str
+
+    def __new__(cls, text: str = "", reasoning: str = "") -> StreamPiece:
+        piece = super().__new__(cls, text)
+        piece.reasoning = reasoning
+        return piece
+
+
 @dataclass(frozen=True)
 class ToolCall:
     """模型请求的一次工具调用。
@@ -181,6 +203,19 @@ class BaseProvider(ABC):
         content = delta.get("content")
         return content if isinstance(content, str) else None
 
+    def parse_stream_reasoning(self, data: dict[str, Any], req: LLMRequest) -> str | None:
+        """从一块 SSE 数据里取出思考过程增量；没有就返回 None。
+
+        默认按 OpenAI 兼容的 `delta.reasoning_content` 读（DeepSeek 用的就是
+        这个名字）。不认识的协议自然返回 None，行为与转发思考之前完全一致。
+        """
+        choices = data.get("choices") or []
+        if not choices:
+            return None
+        delta = choices[0].get("delta") or {}
+        reasoning = delta.get("reasoning_content")
+        return reasoning if isinstance(reasoning, str) and reasoning else None
+
     def complete(self, req: LLMRequest) -> LLMResponse:
         """模板方法：子类只填翻译，发请求/计时/异常/成本都在这里统一处理。"""
         url, headers, body = self.build_request(req)
@@ -290,9 +325,14 @@ class BaseProvider(ABC):
                         if usage is not None:
                             last_usage = self.merge_stream_usage(last_usage, usage)
                             continue
+                        # 思考过程先转发：推理模型在正文之前可能安静好几秒，
+                        # 这期间界面必须能显示"它在想"，否则就是"首字很慢"。
+                        reasoning = self.parse_stream_reasoning(data, req)
+                        if reasoning:
+                            yield StreamPiece(reasoning=reasoning)
                         text = self.parse_stream_chunk(data, req)
                         if text:
-                            yield text
+                            yield StreamPiece(text=text)
         # 与 complete 相同的异常映射顺序：TimeoutException 是 RequestError 的子类
         except httpx.TimeoutException as exc:
             raise ProviderTimeoutError("上游流式请求超时", detail=str(exc)) from exc

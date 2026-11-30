@@ -142,6 +142,8 @@ type TurnDraft = {
   started: number
   firedAt: number
   accumulated: string
+  /** 这一轮的思考过程（推理模型才有），正文到达后丢弃。 */
+  reasoning?: string
   requestId: string | null
   model?: string
   usage?: Usage
@@ -170,6 +172,12 @@ export type ChatTurn = {
   id: string
   role: "user" | "assistant"
   content: string
+  /**
+   * 这一轮模型说出的思考过程（推理模型才有）。**只在流式过程中有意义**：
+   * 正文一到就不再显示，也不写进会话历史 —— 后端不存它，下一次读会话也
+   * 拿不回来，所以它不是消息的一部分，只是"正在等正文"时的临时内容。
+   */
+  reasoning?: string
   meta?: TurnMeta
 }
 
@@ -463,6 +471,13 @@ export function useChat() {
           onDelta: (delta) => {
             draft.accumulated += delta
             patch(assistantId, { content: draft.accumulated })
+          },
+          onReasoning: (text) => {
+            // 思考内容**保留**在这条消息上：折叠块随时可以展开回看。
+            // 只留最后两万字 —— 思考偶尔会很长，长对话里逐条累积起来是几十 MB
+            // 级别的内存，而回看时没人会翻到最早那几句。
+            draft.reasoning = ((draft.reasoning ?? "") + text).slice(-20000)
+            patch(assistantId, { reasoning: draft.reasoning })
           },
           onModel: (next) => {
             draft.model = next
