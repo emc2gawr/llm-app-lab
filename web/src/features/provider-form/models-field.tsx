@@ -138,6 +138,12 @@ export function ModelsField({
             )}
           </div>
 
+          {form.discovered.length >= form.data.max_models ? (
+            <p className="text-[11px] leading-relaxed text-muted-foreground">
+              {`上游返回的模型达到上限 ${form.data.max_models} 个，这里只列出前 ${form.data.max_models} 个；其余的请用下方「手填模型 ID」补上。`}
+            </p>
+          ) : null}
+
           <div className="flex items-center justify-between gap-2">
             <span className="text-[11px] text-muted-foreground">
               已选 {form.picked.length} / {form.discovered.length} 个
