@@ -143,7 +143,7 @@ export function ModelsPage() {
               <StatPill label="未收录价格" value={formatInt(unpriced)} />
             </StatPillRow>
 
-            <div className="flex min-w-0 flex-col gap-6">
+            <div className="flex min-w-0 flex-col gap-5">
               {groups.map(([owner, entries]) => (
                 <section key={owner} className="min-w-0">
                   <div className="mb-2 flex items-baseline justify-between gap-3">
@@ -154,7 +154,7 @@ export function ModelsPage() {
                       {formatInt(entries.length)} 个
                     </p>
                   </div>
-                  <ul className="flex min-w-0 flex-col">
+                  <ul className="flex min-w-0 flex-col overflow-hidden rounded-xl border border-border/60">
                     {entries.map((model) => (
                       <li
                         key={model.id}

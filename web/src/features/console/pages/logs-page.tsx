@@ -233,7 +233,9 @@ export function LogsPage() {
               title="最近调用"
               hint={`显示最近 ${formatInt(recent.length)} 条`}
             >
-              <RecentTable recent={recent} />
+              <div className="min-w-0 overflow-hidden rounded-xl border border-border/60">
+                <RecentTable recent={recent} />
+              </div>
             </ConsoleSection>
           </>
         )}

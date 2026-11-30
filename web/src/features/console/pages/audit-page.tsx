@@ -380,7 +380,7 @@ export function AuditPage() {
             hint={`本页 ${formatInt(state.events.length)} 条`}
             divided={false}
           >
-            <div className="min-w-0 overflow-x-auto">
+            <div className="min-w-0 overflow-x-auto overflow-hidden rounded-xl border border-border/60">
               <Table className="text-[12.5px]">
                 <TableHeader>
                   <TableRow>

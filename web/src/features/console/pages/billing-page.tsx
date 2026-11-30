@@ -169,7 +169,7 @@ export function BillingPage() {
                   本进程还没有产生成本。发一条消息后这里会按模型分行。
                 </p>
               ) : (
-                <div className="min-w-0 overflow-x-auto">
+                <div className="min-w-0 overflow-x-auto overflow-hidden rounded-xl border border-border/60">
                   <Table className="text-[12.5px]">
                     <TableHeader>
                       <TableRow>

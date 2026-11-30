@@ -402,7 +402,7 @@ export function ProvidersPage() {
               hint="写操作会落一条 config.change 审计；余额要点菜单里的「查询余额」才去问一次上游"
               divided={false}
             >
-              <div className="-mx-3 flex min-w-0 flex-col">
+              <div className="flex min-w-0 flex-col overflow-hidden rounded-xl border border-border/60">
                 {providers.map((provider) => (
                   <ProviderRow
                     key={provider.id}
