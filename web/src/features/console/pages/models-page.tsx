@@ -108,7 +108,6 @@ export function ModelsPage() {
     <div className="flex min-w-0 flex-col gap-4">
       <PageHeader
         title="模型"
-        description="聊天页可以选择的全部模型。"
         actions={
           <>
             {fetchedAt === null ? null : (
@@ -137,28 +136,25 @@ export function ModelsPage() {
       ) : (
         <>
           <StatCardRow>
-            <StatCard label="模型" value={formatInt(models.length)} hint="可被选择的数量" />
-            <StatCard label="来源" value={formatInt(sources)} hint="按服务商去重" />
+            <StatCard label="模型" value={formatInt(models.length)} />
+            <StatCard label="来源" value={formatInt(sources)} />
             <StatCard
               label="未收录价格"
               value={formatInt(unpriced)}
-              hint="成本记为 0，不代表免费"
               danger={unpriced > 0}
             />
             <StatCard
               label="已收录价格"
               value={formatInt(models.length - unpriced)}
-              hint="价格表由维护者更新"
             />
           </StatCardRow>
 
-          <Panel title="模型清单" description="按模型名称排序" flush>
+          <Panel title="模型清单" flush>
             {rows.length === 0 ? (
               <div className="px-4 py-10">
                 <EmptyState
                   icon={<BoxesIcon className="size-4" />}
                   title="还没有可用模型"
-                  description="先在「渠道」里添加一家服务并填上模型，这里就会出现。"
                 />
               </div>
             ) : (
@@ -195,9 +191,6 @@ export function ModelsPage() {
             )}
           </Panel>
 
-          <p className="text-[11px] leading-relaxed text-muted-foreground">
-            价格表里没有的模型，成本记为 0，但不代表免费。
-          </p>
         </>
       )}
     </div>

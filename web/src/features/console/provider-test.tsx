@@ -114,23 +114,21 @@ export function ProviderTestSheet({
         <SheetHeader>
           <SheetTitle>测试渠道 · {provider.label}</SheetTitle>
           <SheetDescription>
-            {apiModel === ""
-              ? "这家还没有模型，先补上模型才能测。"
-              : `会真实发送一次请求（模型 ${apiModel}），并计入用量。`}
+            {apiModel === "" ? "还没有模型" : "会真实发送一次请求，并计入用量。"}
           </SheetDescription>
         </SheetHeader>
 
         <div className="flex min-w-0 flex-1 flex-col gap-4 overflow-y-auto px-4 pb-4">
           {apiModel === "" ? (
             <SettingsNote tone="warning">
-              没有可用模型：先在「模型目录」里获取或手填至少一个模型，再回来测。
+              没有可用模型
             </SettingsNote>
           ) : null}
 
           {state.phase === "running" ? (
             <p className="flex items-center gap-2 text-[13px] text-muted-foreground">
               <LoaderCircleIcon className="size-3.5 animate-spin" />
-              正在请求上游…（最长等 30 秒）
+              正在请求…
             </p>
           ) : null}
 
@@ -159,8 +157,7 @@ export function ProviderTestSheet({
 
               {fellBack ? (
                 <Notice tone="warning" title="这家本身没有应答">
-                  这次是 {answeredBy} 应答的：这家没有回话，
-                  请求自动换到了别家，这条渠道目前用不了。
+                  这次由 {answeredBy} 应答，这家没有回话。
                 </Notice>
               ) : (
                 <p className="text-[11px] text-muted-foreground">
@@ -170,7 +167,7 @@ export function ProviderTestSheet({
 
               <div className="flex min-w-0 flex-col gap-1.5 rounded-lg border border-border/60 p-3">
                 <p className="text-[11px] text-muted-foreground">
-                  上游返回的正文（截取前 {REPLY_PREVIEW} 字）
+                  返回内容
                 </p>
                 <pre className="m-0 max-w-full whitespace-pre-wrap break-words font-mono text-[11px] leading-relaxed text-muted-foreground">
                   {replyPreview(state.response)}
@@ -179,10 +176,6 @@ export function ProviderTestSheet({
             </>
           ) : null}
 
-          <p className="mt-auto text-[11px] leading-relaxed text-muted-foreground">
-            只测这家的第一个模型，不改配置，失败也不影响渠道。
-            （401 一般是密钥不对，404 是模型不存在，超时是网络太慢。）
-          </p>
         </div>
 
         <SheetFooter className="flex-row items-center justify-end gap-2 border-t border-border/60 px-5 py-3">
@@ -218,7 +211,7 @@ export function ProviderTestSheet({
 function replyPreview(response: ChatCompletionResponse): string {
   const text = response.choices[0]?.message.content.trim() ?? ""
   if (text === "") {
-    return "（上游返回了空正文）"
+    return "（空）"
   }
   return text.length > REPLY_PREVIEW ? `${text.slice(0, REPLY_PREVIEW)}…` : text
 }

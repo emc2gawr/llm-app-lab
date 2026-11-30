@@ -59,15 +59,9 @@ export function MoreSection() {
 
         <SettingsGroup
           title="网关管理台"
-          description="渠道、模型、日志、账单、审计与系统设置，单独一个页面。"
         >
           <SettingsRow
             label="地址"
-            description={
-              import.meta.env.DEV
-                ? "开发期是 5174 的独立 Vite 入口（聊天页跑在 5173）。"
-                : "生产环境由服务自己提供，和聊天页同一个地址。"
-            }
           >
             <div className="flex min-w-0 items-center gap-2">
               <span className="truncate font-mono text-muted-foreground text-xs">
@@ -90,7 +84,6 @@ export function MoreSection() {
 
           <SettingsRow
             label="打开"
-            description="新开一个标签页，当前对话不会丢。"
           >
             <Button
               className="bg-foreground text-background hover:bg-foreground/90"
@@ -109,18 +102,12 @@ export function MoreSection() {
 
         <SettingsGroup
           title="后端"
-          description="确认管理台连的是哪个服务、要不要输入令牌。"
         >
           <SettingsRow label="版本">
             <SettingsNote>{backendVersion ?? "—"}</SettingsNote>
           </SettingsRow>
           <SettingsRow
             label="鉴权"
-            description={
-              authRequired
-                ? "打开管理台时会先要一次令牌，和聊天页共用。"
-                : "没有设置访问令牌，打开就能用。"
-            }
           >
             <SettingsNote>{authRequired ? "需要令牌" : "未开启"}</SettingsNote>
           </SettingsRow>

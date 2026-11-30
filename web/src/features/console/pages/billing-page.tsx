@@ -127,7 +127,6 @@ export function BillingPage() {
     <div className="flex min-w-0 flex-col gap-4">
       <PageHeader
         title="账单"
-        description="各模型的成本与渠道余额。重启服务后清零，明细在「日志」。"
         actions={
           <>
             {fetchedAt === null ? null : (
@@ -159,32 +158,26 @@ export function BillingPage() {
             <StatCard
               label="累计成本"
               value={costText(usage.cost_usd, usage.total_tokens)}
-              hint="按价格表估算"
             />
             <StatCard
               label="调用次数"
               value={formatInt(usage.requests)}
-              hint="本次运行以来"
             />
             <StatCard
               label="Token 总量"
               value={formatInt(usage.total_tokens)}
-              hint={`入 ${formatInt(usage.prompt_tokens)} / 出 ${formatInt(
-                usage.completion_tokens
-              )}`}
             />
             <StatCard
               label="未收录价格"
               value={formatInt(unpriced)}
-              hint={`有 ${formatInt(models.length)} 个模型产生了费用`}
               danger={unpriced > 0}
             />
           </StatCardRow>
 
-          <Panel title="按模型" description="成本从高到低" flush>
+          <Panel title="按模型" flush>
             {models.length === 0 ? (
               <p className="px-4 py-8 text-[11px] leading-relaxed text-muted-foreground">
-                还没有产生费用。发一条消息后这里会按模型显示。
+                还没有产生费用
               </p>
             ) : (
               <div className="min-w-0 overflow-x-auto">
@@ -231,19 +224,14 @@ export function BillingPage() {
           </Panel>
 
           {/* 余额块不写标题：`UsageBalance` 自带一个「余额」小标题。 */}
-          <Panel description="各渠道余额；读不到时显示「未知」，不会当成 0">
+          <Panel>
             {balance === null ? (
-              <p className="text-[11px] leading-relaxed text-muted-foreground">
-                余额读不到时显示「未知」，不会当成 0。
-              </p>
+              <p className="text-[11px] text-muted-foreground">未配置</p>
             ) : (
               <UsageBalance balance={balance} />
             )}
           </Panel>
 
-          <p className="text-[11px] leading-relaxed text-muted-foreground">
-            成本按价格表估算；显示「未收录」的模型是价格表里没有，不是不收费。
-          </p>
         </>
       )}
     </div>

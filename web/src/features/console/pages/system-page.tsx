@@ -61,19 +61,30 @@ const DIRECTORY_LABELS: Record<WorkingDirectoryResponse["state"], string> = {
   unset: "从未配置",
 }
 
+/**
+ * 熔断器状态的两种写法都认。
+ *
+ * 后端字段是 `half_open`，早期的示意写法是 `half-open`；两者都归到 `half_open`，
+ * 免得界面上漏出一个下划线英文单词。
+ */
+function normalizeBreakerState(state: string): string {
+  return state.replace("-", "_")
+}
+
 /** 熔断器状态 → 文案。未知状态原样显示，不装作认识。 */
 const BREAKER_LABELS: Record<string, string> = {
   closed: "正常",
-  "half-open": "半开（试探中）",
+  half_open: "试探中",
   open: "已熔断",
 }
 
-/** 熔断器状态 → 色点。`closed` 绿、`half-open` 琥珀、其余（`open`）红。 */
+/** 熔断器状态 → 色点。`closed` 绿、`half_open` 琥珀、其余（`open`）红。 */
 function breakerDotClass(state: string): string {
-  if (state === "closed") {
+  const normalized = normalizeBreakerState(state)
+  if (normalized === "closed") {
     return "bg-emerald-500"
   }
-  if (state === "half-open") {
+  if (normalized === "half_open") {
     return "bg-amber-500"
   }
   return "bg-red-500"
@@ -165,7 +176,6 @@ export function SystemPage() {
     <div className="flex min-w-0 flex-col gap-4">
       <PageHeader
         title="系统"
-        description="运行状态与关键设置。只能查看，修改请回聊天页的设置。"
         actions={
           <>
             {fetchedAt === null ? null : (
@@ -194,22 +204,20 @@ export function SystemPage() {
       ) : data === null ? null : (
         <>
           <StatCardRow>
-            <StatCard label="版本" value={data.health.version} hint="程序版本" />
-            <StatCard label="服务" value={data.health.service} hint="服务名称" />
+            <StatCard label="版本" value={data.health.version} />
+            <StatCard label="服务" value={data.health.service} />
             <StatCard
               label="鉴权"
               value={data.health.auth_required ? "需要令牌" : "未开启"}
-              hint="打开管理台时是否需要输入令牌"
             />
             <StatCard
               label="异常渠道"
               value={`${formatInt(dangerBreakers)} / ${formatInt(breakers.length)}`}
-              hint="出问题、被跳过的渠道数"
               danger={dangerBreakers > 0}
             />
           </StatCardRow>
 
-          <Panel title="运行状态" description="服务自己上报的状态">
+          <Panel title="运行状态">
             <div className="grid min-w-0 gap-x-8 gap-y-4 sm:grid-cols-2">
               <Field label="健康检查">
                 <span className="font-mono">
@@ -218,11 +226,6 @@ export function SystemPage() {
               </Field>
               <Field
                 label="工作目录"
-                hint={
-                  data.directory.state === "ok"
-                    ? undefined
-                    : "之前配过，但那个目录已经不存在了"
-                }
               >
                 <span className="font-mono text-[12px]">
                   {data.directory.working_directory ?? "—"}
@@ -245,7 +248,7 @@ export function SystemPage() {
                   </span>
                 </Field>
               )}
-              <Field label="并发上限" hint="同时发给服务商的最大请求数">
+              <Field label="并发上限">
                 <span className="font-mono tabular-nums">
                   {formatInt(data.resilience.concurrency.max_concurrency)}
                 </span>
@@ -260,7 +263,7 @@ export function SystemPage() {
                   {data.resilience.concurrency.queue_timeout_s} s
                 </span>
               </Field>
-              <Field label="连接与超时" hint="回答较长时等待时间会自动放宽">
+              <Field label="连接与超时">
                 <span className="font-mono tabular-nums">
                   {data.resilience.timeouts.connect_s} s / {data.resilience.timeouts.read_s} s
                 </span>
@@ -270,13 +273,10 @@ export function SystemPage() {
 
           <Panel
             title="渠道状态"
-            description="出问题的渠道会出现在这里，并暂时被跳过"
             flush
           >
             {breakers.length === 0 ? (
-              <p className="px-4 py-8 text-[11px] leading-relaxed text-muted-foreground">
-                还没有数据。发一次消息之后就会有。
-              </p>
+              <p className="px-4 py-8 text-[11px] text-muted-foreground">还没有数据</p>
             ) : (
               <ul className="divide-y divide-border/60">
                 {breakers.map(([name, value]) => (
@@ -292,17 +292,13 @@ export function SystemPage() {
                       <span className="font-mono text-[12px]">{name}</span>
                     </span>
                     <span className="shrink-0 text-[11px] text-muted-foreground">
-                      {BREAKER_LABELS[value] ?? value}
+                      {BREAKER_LABELS[normalizeBreakerState(value)] ?? value}
                     </span>
                   </li>
                 ))}
               </ul>
             )}
           </Panel>
-
-          <p className="text-[11px] leading-relaxed text-muted-foreground">
-            这些数字来自当前运行的服务，重启后清零。
-          </p>
         </>
       )}
     </div>

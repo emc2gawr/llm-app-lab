@@ -99,10 +99,6 @@ export function UsageKpiStrip({ state }: { state: UsageState }) {
   const hasData = ready !== null
   const breakers = Object.values(ready?.resilience.circuit_breakers ?? {})
   const openBreakers = breakers.filter((value) => value === "open").length
-  const closedBreakers = breakers.filter((value) => value === "closed").length
-  const halfOpenBreakers = breakers.filter(
-    (value) => value === "half_open"
-  ).length
 
   // 平均延迟取自最近明细；没有明细（新进程、还没调用过）时无可平均。
   const latencies = (usage?.recent ?? []).map((row) => row.latency_ms)
@@ -129,47 +125,21 @@ export function UsageKpiStrip({ state }: { state: UsageState }) {
         value={
           usage ? costText(usage.cost_usd, usage.total_tokens) : "—"
         }
-        note={
-          !hasData
-            ? undefined
-            : usage && usage.cost_usd === 0 && usage.total_tokens > 0
-              ? "价格表未收录这些模型"
-              : undefined
-        }
       />
       <KpiCell
         label="Token 总量"
         loading={loading}
         value={usage ? formatInt(usage.total_tokens) : "—"}
-        note={
-          usage
-            ? `入 ${formatInt(usage.prompt_tokens)} · 出 ${formatInt(usage.completion_tokens)}`
-            : undefined
-        }
       />
       <KpiCell
         label="缓存命中"
         loading={loading}
         value={cacheRate === null ? "—" : formatPct(cacheRate)}
-        note={
-          !hasData
-            ? undefined
-            : cachedTokens > 0
-              ? `${formatInt(cachedTokens)} 个 token 走缓存`
-              : undefined
-        }
       />
       <KpiCell
         label="平均延迟"
         loading={loading}
         value={averageLatency === null ? "—" : formatMs(averageLatency)}
-        note={
-          !hasData
-            ? undefined
-            : latencies.length > 0
-              ? `最近 ${formatInt(latencies.length)} 次`
-              : undefined
-        }
       />
       <KpiCell
         label="故障渠道"
@@ -178,13 +148,6 @@ export function UsageKpiStrip({ state }: { state: UsageState }) {
           hasData
             ? `${formatInt(openBreakers)} / ${formatInt(breakers.length)}`
             : "—"
-        }
-        note={
-          !hasData
-            ? undefined
-            : breakers.length === 0
-              ? undefined
-              : `正常 ${formatInt(closedBreakers)} · 试探 ${formatInt(halfOpenBreakers)}`
         }
         // 颜色只标状态：有熔断才是红，全关着就用默认前景色。
         danger={openBreakers > 0}

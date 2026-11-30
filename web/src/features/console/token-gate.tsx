@@ -153,10 +153,6 @@ export function TokenGate({ children }: { children: ReactNode }) {
             <Button className="mt-3 w-full" disabled={submitting} size="sm" type="submit">
               {submitting ? "验证中…" : "进入控制台"}
             </Button>
-            <p className="pt-2.5 text-[11px] text-muted-foreground leading-relaxed">
-              令牌只保存在这台浏览器，和聊天页共用。
-              服务端比对的是它启动时读到的 `.env` 里的 `API_TOKEN`。
-            </p>
           </form>
         )}
       </section>

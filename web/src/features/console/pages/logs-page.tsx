@@ -170,7 +170,6 @@ export function LogsPage() {
     <div className="flex min-w-0 flex-col gap-4">
       <PageHeader
         title="日志"
-        description="每次成功调用一行，保留 30 天，重启服务也不会丢。"
         actions={
           <Button
             type="button"
@@ -241,7 +240,7 @@ export function LogsPage() {
             <StatPill label="本页 token" value={pagedTokens.toLocaleString()} />
             <StatPill
               label="本页成本"
-              value={priced ? `$${pagedCost.toFixed(6)}` : "未收录价格"}
+              value={priced ? `$${pagedCost.toFixed(6)}` : "未收录"}
             />
           </StatPillRow>
           <div className="flex items-center gap-2">
@@ -289,7 +288,6 @@ export function LogsPage() {
               <EmptyState
                 icon={<ScrollTextIcon className="size-4" />}
                 title="没有符合条件的调用"
-                description="换个时间范围或条件试试；刚开始用的话，先去聊天页发一条消息。"
               />
             ) : undefined
           }
@@ -369,9 +367,6 @@ export function LogsPage() {
         </TableShell>
       )}
 
-      <p className="text-[11px] leading-relaxed text-muted-foreground">
-        这里保留 30 天。仪表盘和账单显示的是本次运行以来的累计，重启后清零。
-      </p>
     </div>
   )
 }

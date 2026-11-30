@@ -176,7 +176,6 @@ export function ProvidersPage() {
     <div className="flex min-w-0 flex-col gap-4">
       <PageHeader
         title="渠道"
-        description="接入的模型服务。密钥保存后只显示末四位。"
         actions={
           <>
             {fetchedAt === null ? null : (
@@ -206,28 +205,24 @@ export function ProvidersPage() {
       ) : (
         <>
           <StatCardRow>
-            <StatCard label="渠道" value={formatInt(providers.length)} hint="已接入的服务" />
+            <StatCard label="渠道" value={formatInt(providers.length)} />
             <StatCard
               label="已配置密钥"
               value={formatInt(withKey)}
-              hint={`共 ${formatInt(providers.length)} 家`}
               danger={withKey < providers.length}
             />
             <StatCard
               label="可查余额"
               value={formatInt(withBalance)}
-              hint="需要先设置余额查询"
             />
             <StatCard
               label="模型总数"
               value={formatInt(totalModels)}
-              hint="各家已配模型数量合计"
             />
           </StatCardRow>
 
           <Panel
             title="渠道清单"
-            description="改动立即生效；余额要点「查询余额」才会去问"
             flush
           >
             {providers.length === 0 ? (
@@ -235,7 +230,6 @@ export function ProvidersPage() {
                 <EmptyState
                   icon={<PlusIcon className="size-4" />}
                   title="还没有配置任何渠道"
-                  description="没有渠道时聊天页发不出消息。点右上角「新建渠道」添加第一家。"
                 />
               </div>
             ) : (

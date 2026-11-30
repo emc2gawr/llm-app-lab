@@ -204,7 +204,7 @@ export function EmptyState({
 }: {
   icon: ReactNode
   title: string
-  description: ReactNode
+  description?: ReactNode
 }) {
   return (
     <div className="flex flex-col items-center gap-2">
@@ -212,9 +212,11 @@ export function EmptyState({
         {icon}
       </span>
       <p className="text-[13px] font-medium">{title}</p>
-      <p className="max-w-sm text-[11px] leading-relaxed text-muted-foreground">
-        {description}
-      </p>
+      {description === undefined ? null : (
+        <p className="max-w-sm text-[11px] leading-relaxed text-muted-foreground">
+          {description}
+        </p>
+      )}
     </div>
   )
 }

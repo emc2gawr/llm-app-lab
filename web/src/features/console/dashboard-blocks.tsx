@@ -80,13 +80,11 @@ export function HttpOverview({
       <Cell
         label="错误率"
         value={formatPct(errorRate, 2)}
-        note={`4xx ${formatInt(http.clientErrors)} · 5xx ${formatInt(http.serverErrors)}`}
         danger={http.serverErrors > 0}
       />
       <Cell
         label="平均耗时"
         value={formatMs(http.avgDurationMs)}
-        note="所有接口都算在内"
       />
       <Cell
         label="当前并发"
@@ -95,7 +93,6 @@ export function HttpOverview({
             ? formatInt(http.inFlight)
             : `${formatInt(http.inFlight)} / ${formatInt(maxConcurrency)}`
         }
-        note={maxConcurrency === undefined ? undefined : "包括这次刷新"}
       />
     </div>
   )

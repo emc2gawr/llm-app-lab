@@ -246,7 +246,6 @@ export function AuditPage() {
     <div className="flex min-w-0 flex-col gap-4">
       <PageHeader
         title="审计"
-        description="配置改动、工具调用、审批等动作都会记下来，只能查看，不能修改。"
         actions={
           <>
             {state.fetchedAt === null ? null : (
@@ -272,22 +271,18 @@ export function AuditPage() {
         <StatCard
           label="总记录"
           value={formatInt(total)}
-          hint={stats === null ? "统计暂不可用" : `共 ${formatInt(stats.actions.length)} 类`}
         />
         <StatCard
           label="已加载"
           value={formatInt(state.events.length)}
-          hint={state.hasMore ? "还有更早的记录" : "已经到最早一条"}
         />
         <StatCard
           label="其中成功"
           value={formatInt(pageOutcomes.ok ?? 0)}
-          hint="只统计已经加载的"
         />
         <StatCard
           label="被拒 / 失败"
           value={`${formatInt(pageOutcomes.denied ?? 0)} / ${formatInt(pageOutcomes.failed ?? 0)}`}
-          hint="被拒是没通过审批，失败是执行出错"
           danger={(pageOutcomes.failed ?? 0) > 0}
         />
       </StatCardRow>
@@ -376,7 +371,6 @@ export function AuditPage() {
       ) : (
         <Panel
           title="记录"
-          description="最新的在最上面；点底部按钮继续往前看"
           flush
         >
           {state.events.length === 0 ? (
@@ -384,11 +378,6 @@ export function AuditPage() {
               <EmptyState
                 icon={<ShieldCheckIcon className="size-4" />}
                 title={hasFilter ? "这个筛选条件下没有记录" : "还没有审计记录"}
-                description={
-                  hasFilter
-                    ? "换个动作或结局试试，或者清空筛选。"
-                    : "工具调用、配置变更这类动作发生后才会出现。"
-                }
               />
             </div>
           ) : (

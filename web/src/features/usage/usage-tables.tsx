@@ -218,7 +218,7 @@ export function UsageBalance({
       <section className="min-w-0">
         <h3 className="mb-1 text-[13.5px] font-medium tracking-tight">余额</h3>
         <p className="text-[11px] leading-relaxed text-muted-foreground">
-          还没有配置余额查询：设置 → 模型提供商 → 编辑 → 余额查询（可选）
+          未配置
         </p>
       </section>
     )
@@ -270,10 +270,6 @@ export function UsageBalance({
           ))}
         </TableBody>
       </Table>
-      <p className="mt-1.5 text-[11px] leading-relaxed text-muted-foreground">
-        窗口值是首尾差（并发请求已合计进去）；逐请求的 before/after 差值是近似，
-        并发时会互相污染。
-      </p>
     </section>
   )
 }
