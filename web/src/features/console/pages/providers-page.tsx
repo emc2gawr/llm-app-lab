@@ -72,6 +72,12 @@ const ProviderWriteSheet = lazy(async () => {
   return { default: module.ProviderWriteSheet }
 })
 
+/** 测试面板同理：只有点了「测试连通性」才下载。 */
+const ProviderTestSheet = lazy(async () => {
+  const module = await import("@/features/console/provider-test")
+  return { default: module.ProviderTestSheet }
+})
+
 /** 行里先露几个模型，其余的折成「+N」。与设置里的取值一致。 */
 const VISIBLE_MODELS = 5
 
@@ -94,12 +100,14 @@ function ProviderRow({
   overview,
   onEdit,
   onDelete,
+  onTest,
   deleting,
 }: {
   provider: ProviderPublic
   overview: ProviderBalanceOverview | null
   onEdit: (provider: ProviderPublic) => void
   onDelete: (provider: ProviderPublic) => Promise<void>
+  onTest: (provider: ProviderPublic) => void
   /** 这一行正在被删（点过「确定删除」之后的等待）。 */
   deleting: boolean
 }) {
@@ -239,6 +247,19 @@ function ProviderRow({
                 {probe.phase === "loading" ? "查询余额中…" : "查询余额"}
               </DropdownMenuItem>
             )}
+            <DropdownMenuItem
+              disabled={provider.models.length === 0}
+              title={
+                provider.models.length === 0
+                  ? "这家还没有模型，先补模型目录"
+                  : "真调一次 /v1/chat/completions，会计入用量"
+              }
+              onSelect={() => {
+                onTest(provider)
+              }}
+            >
+              测试连通性
+            </DropdownMenuItem>
             <DropdownMenuSeparator />
             <DropdownMenuItem
               variant="destructive"
@@ -318,6 +339,7 @@ export function ProvidersPage() {
     { mode: "create" } | { mode: "edit"; provider: ProviderPublic } | null
   >(null)
   const [deletingId, setDeletingId] = useState<string | null>(null)
+  const [testing, setTesting] = useState<ProviderPublic | null>(null)
 
   const busy = state.phase === "loading"
   const fetchedAt = state.phase === "ready" ? state.fetchedAt : null
@@ -413,6 +435,9 @@ export function ProvidersPage() {
                       setWriting({ mode: "edit", provider: target })
                     }}
                     onDelete={remove}
+                    onTest={(target) => {
+                      setTesting(target)
+                    }}
                   />
                 ))}
               </div>
@@ -442,6 +467,20 @@ export function ProvidersPage() {
             onSaved={() => {
               setWriting(null)
               refresh()
+            }}
+          />
+        </Suspense>
+      )}
+
+      {testing === null ? null : (
+        <Suspense fallback={null}>
+          <ProviderTestSheet
+            key={testing.id}
+            provider={testing}
+            onOpenChange={(open) => {
+              if (!open) {
+                setTesting(null)
+              }
             }}
           />
         </Suspense>
