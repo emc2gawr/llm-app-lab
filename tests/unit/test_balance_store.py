@@ -143,3 +143,46 @@ def test_record_raises_for_scripts_that_want_to_know(
 
     with pytest.raises(OSError):
         bal.record("acme", unit="usd", kind="manual", amount=1.0)
+
+
+def test_prune_runs_once_every_batch_of_writes(db: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """清理挂在写路径上、按批节流：攒够 `_PRUNE_EVERY` 次才真的 DELETE。
+
+    不在每次写入时清：删零行也要开一条写事务，会让并发请求在写锁上排队。
+    """
+    calls: list[float] = []
+
+    def spy_prune(*, older_than_days: float = 30.0) -> int:
+        calls.append(older_than_days)
+        return 0
+
+    monkeypatch.setattr(bal, "prune", spy_prune)
+    bal.reset()
+
+    for _ in range(bal._PRUNE_EVERY - 1):
+        assert bal.record_safely("acme", unit="usd", kind="before", amount=10.0) is True
+    assert calls == []
+
+    assert bal.record_safely("acme", unit="usd", kind="after", amount=9.0) is True
+    assert calls == [bal.RETENTION_DAYS]
+
+    # 下一批还没攒够，不会再来一次。
+    assert bal.record_safely("acme", unit="usd", kind="before", amount=9.0) is True
+    assert len(calls) == 1
+
+
+def test_reset_restarts_the_prune_counter(db: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[float] = []
+
+    def spy_prune(*, older_than_days: float = 30.0) -> int:
+        calls.append(older_than_days)
+        return 0
+
+    monkeypatch.setattr(bal, "prune", spy_prune)
+    bal.reset()
+
+    for _ in range(bal._PRUNE_EVERY - 1):
+        bal.record_safely("acme", unit="usd", kind="before", amount=10.0)
+    bal.reset()
+    bal.record_safely("acme", unit="usd", kind="before", amount=10.0)
+    assert calls == []

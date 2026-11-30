@@ -102,7 +102,7 @@ SSE 里逐帧推工具轨迹，前端渲染成可折叠的步骤。
 
 **模型提供商**：模型**只**来自这里 —— 运行期在设置页登记任意 OpenAI Chat Completions 兼容的网关（自建 vLLM / Ollama / 厂商兼容层，或 one-api / new-api 这类中转站），也支持 **Anthropic Messages** 协议（Claude 官方 API 及其兼容网关：地址填到域名或 `/v1` 为止，鉴权走 `x-api-key` + `anthropic-version`，工具调用、流式与用量统计都已适配），地址 + 密钥 + 模型清单写进数据目录的 `providers.json`，下一个请求就生效。默认模型 = 文件里第一个 provider 的第一个模型。模型名必须写成 `provider id / 上游模型名`（裸名返回 422，不猜前缀）；一个都没配时服务正常启动，聊天接口返回 409 并把界面引到设置页。密钥存在服务端、只写不读，接口只回末四位。
 
-**余额查询**（W13，可选）：给某个 provider 配上余额接口后，每次模型调用前后各读一次余额，用差值估算这次花了多少。快照落数据目录的 `data/balance.sqlite3`，使用量页显示「余额 / 近 N 小时花费」，设置页的 provider 行上点「余额」可现查一次。三种预设：`openai-billing`（one-api / new-api 类中转站：额度减已用）、`deepseek`（官方 `/user/balance`）、`custom`（自己填地址 + JSON 点路径 + 换算比例；以 `/` 开头的地址拼在 provider 的 API 地址后面）。单位只标 `usd` / `cny`，**不换算汇率**。查询失败静默降级（不影响聊天），页面加载时也不会去轮询别人的账单服务 —— 只有请求路径上的采样和手动点的那一下会打外部接口。
+**余额查询**（W13，可选）：给某个 provider 配上余额接口后，每次模型调用前后各读一次余额，用差值估算这次花了多少。快照落数据目录的 `data/balance.sqlite3`，使用量页显示「余额 / 近 N 小时花费」，设置页的 provider 行上点「余额」可现查一次。三种预设：`openai-billing`（one-api / new-api 类中转站：额度减已用）、`deepseek`（官方 `/user/balance`）、`custom`（自己填地址 + JSON 点路径 + 换算比例；以 `/` 开头的地址拼在 provider 的 API 地址后面）。单位只标 `usd` / `cny`，**不换算汇率**。查询失败静默降级（不影响聊天），页面加载时也不会去轮询别人的账单服务 —— 只有请求路径上的采样和手动点的那一下会打外部接口。快照保留 30 天，每 200 次写入顺带清一次过期行（不放在每次写入里，是为了别让并发请求在写锁上排队）。
 
 单次差值是**近似**的：余额 100 时 A、B 同时开始（两个 before 都读到 100），结束后 A 记 10、B 记 20，加起来 30，实际只花了 20。所以逐请求值标 `≈`，而「近 N 小时」用窗口首尾差，把并发合计进去才是准的；窗口内充过值时首尾差为负，界面显示「窗口内充值过」而不是负花费。
 
@@ -276,12 +276,12 @@ lab audit-stats                    # 按动作计数
 ## 测试
 
 ```bash
-uv run pytest                       # 2400 passed / 2 skipped（unit 1949 / api 431 / integration 20）
+uv run pytest                       # 2402 passed / 2 skipped（unit 1951 / api 431 / integration 20）
 uv run pytest --cov -q              # 带覆盖率，低于 60% 直接失败
 bash scripts/check.sh               # ruff check + ruff format --check + mypy + pytest --cov
 ```
 
-覆盖率现在 95.06%（`src/lab` 10528 语句 / 520 未覆盖）。门禁定 60 是防倒退的棘轮，不是质量刻度 —— 定 90 会逼出大量只调一行 getter 的假测试。
+覆盖率现在 95.08%（`src/lab` 10542 语句 / 519 未覆盖）。门禁定 60 是防倒退的棘轮，不是质量刻度 —— 定 90 会逼出大量只调一行 getter 的假测试。
 
 测试按层分目录：`tests/unit` 不碰 HTTP，`tests/api` 用 TestClient，`tests/integration` 走真实 httpx 传输层加 respx。HTTP 语义（超时映射、429/5xx 重试次数、SSE `[DONE]`、坏 JSON 修复）由 `tests/integration/test_http_semantics.py` 覆盖，断言的是真正发出去的请求体，不是 mock 收到了什么。
 

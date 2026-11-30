@@ -58,6 +58,12 @@ CREATE INDEX IF NOT EXISTS idx_balance_request
 #: `SQLITE_BUSY`；串行化本进程的写入几乎零成本，换来的是不丢采样点。
 _write_lock = threading.Lock()
 
+# 保留期与清理频率。表按请求数增长（一次调用两条），不清会一直涨；但每次都
+# DELETE 等于让并发请求在写锁上排队，所以攒够一批再清。
+RETENTION_DAYS = 30.0
+_PRUNE_EVERY = 200
+_writes_since_prune = 0
+
 
 def database_path() -> Path:
     """`data/balance.sqlite3`。和 `audit.sqlite3` 一样是运行期产物（.gitignore）。"""
@@ -125,7 +131,21 @@ def record_safely(
         # 目录时抛的是它，不是 sqlite3.Error。
         logger.debug("写余额快照失败: %s", exc)
         return False
+    _maybe_prune()
     return True
+
+
+def _maybe_prune() -> None:
+    """每 `_PRUNE_EVERY` 次成功写入清一次过期快照。永不抛。"""
+    global _writes_since_prune
+    _writes_since_prune += 1
+    if _writes_since_prune < _PRUNE_EVERY:
+        return
+    _writes_since_prune = 0
+    try:
+        prune(older_than_days=RETENTION_DAYS)
+    except (sqlite3.Error, OSError) as exc:
+        logger.debug("清理余额快照失败: %s", exc)
 
 
 def recent(*, provider_id: str | None = None, limit: int = 50) -> list[dict[str, Any]]:
@@ -221,8 +241,8 @@ def paired(*, limit: int = 20) -> list[dict[str, Any]]:
     ]
 
 
-def prune(*, older_than_days: float = 30.0) -> int:
-    """删掉太老的快照，返回删除条数。默认 30 天：一天的对话也就几百条。"""
+def prune(*, older_than_days: float = RETENTION_DAYS) -> int:
+    """删掉太老的快照，返回删除条数。被 `record_safely` 每 200 次调用一次。"""
     cutoff = time.time() - older_than_days * 86400
     with _write_lock, _connect() as conn:
         cursor = conn.execute("DELETE FROM balance_snapshots WHERE at < ?", (cutoff,))
@@ -232,12 +252,15 @@ def prune(*, older_than_days: float = 30.0) -> int:
 
 def reset() -> None:
     """清空表；测试用。"""
+    global _writes_since_prune
+    _writes_since_prune = 0
     with _write_lock, _connect() as conn:
         conn.execute("DELETE FROM balance_snapshots")
         conn.commit()
 
 
 __all__ = [
+    "RETENTION_DAYS",
     "database_path",
     "latest",
     "paired",
