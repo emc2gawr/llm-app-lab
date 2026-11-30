@@ -158,6 +158,28 @@ def test_installed_layout_uses_bundled_web_assets(monkeypatch: pytest.MonkeyPatc
     assert got.name == "web_dist"
 
 
+def test_checkout_console_assets_dir_is_web_dist_console(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """检出版走 `web/dist-console`：`vite.console.config.ts` 的 outDir。
+
+    这里同时断言它和 `web_assets_dir()` **不是同一个目录** —— 两个前端是两份独立
+    产物，复制粘贴时最容易犯的错就是把 `dist` 写成同一处。
+    """
+    monkeypatch.setattr(paths, "repo_root", lambda: tmp_path)
+    got = paths.console_assets_dir()
+    assert got == tmp_path / "web" / "dist-console"
+    assert got != paths.web_assets_dir()
+
+
+def test_installed_layout_uses_bundled_console_assets(monkeypatch: pytest.MonkeyPatch) -> None:
+    """安装版的控制台产物在包里（`lab/web_dist_console`），不在 `web/dist-console`。"""
+    monkeypatch.setattr(paths, "repo_root", lambda: None)
+    got = paths.console_assets_dir()
+    assert got == Path(paths.__file__).resolve().parent / paths.CONSOLE_ASSETS_DIRNAME
+    assert got.name == "web_dist_console"
+
+
 def test_installed_layout_puts_env_file_in_data_dir(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

@@ -50,6 +50,11 @@ ENV_FILE_ENV = "LAB_ENV_FILE"
 #: 打进 wheel 的前端产物目录名（A2 把 `web/dist` 拷到这里再打包）。
 WEB_ASSETS_DIRNAME = "web_dist"
 
+#: 控制台（网关管理台）的前端产物目录名。和 `WEB_ASSETS_DIRNAME` 同款：
+#: 检出走 `web/dist-console`，安装版走打进 wheel 的 `lab/web_dist_console`。
+#: 单独一个常量而不是复用上面那个：两个前端各有各的产物，可以只装一个。
+CONSOLE_ASSETS_DIRNAME = "web_dist_console"
+
 #: W8-A4：随包分发的部署资产目录名（`compose.yaml` + `migrations/`）。
 #: `scripts/build_wheel.sh` 在打包前把仓库根的 `compose.yaml` 和 `alembic/`
 #: 拷进来，规则和 `web_dist` 完全一样：**构建期拷贝，不进版本库**。
@@ -130,6 +135,20 @@ def web_assets_dir() -> Path:
     if root is not None:
         return root / "web" / "dist"
     return Path(__file__).resolve().parent / WEB_ASSETS_DIRNAME
+
+
+def console_assets_dir() -> Path:
+    """控制台（网关管理台）的前端产物目录。
+
+    和 `web_assets_dir()` 同款三级思路，只是目录不同：检出走仓库
+    `web/dist-console`（`vite.console.config.ts` 的 outDir），安装版走打进
+    wheel 的 `lab/web_dist_console`。**检出优先**的理由也一样：本地跑过
+    `uv build` 之后包里那份构建快照不该盖住刚 build 出来的产物。
+    """
+    root = repo_root()
+    if root is not None:
+        return root / "web" / "dist-console"
+    return Path(__file__).resolve().parent / CONSOLE_ASSETS_DIRNAME
 
 
 def env_file() -> Path:

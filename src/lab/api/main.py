@@ -85,7 +85,7 @@ from lab.core.errors import AppError, ContextWindowExceeded
 from lab.core.logging import setup_logging
 from lab.core.metrics import MetricsRegistry
 from lab.core.usage import UsageLedger, UsageRecord
-from lab.paths import web_assets_dir
+from lab.paths import console_assets_dir, web_assets_dir
 from lab.providers.base import LLMResponse, StreamUsage
 
 logger = logging.getLogger(__name__)
@@ -632,6 +632,7 @@ def create_app(
     log_json: bool = True,
     metrics: MetricsRegistry | None = None,
     web_dist: Path | None = None,
+    console_dist: Path | None = None,
 ) -> FastAPI:
     """创建 FastAPI 应用：W2 的路由会逐步注册到这个工厂里。
 
@@ -648,6 +649,11 @@ def create_app(
     的顺序回退；目录不存在就静默跳过挂载，这样 CI（没有前端产物）和
     `pytest` 都不需要为先建 `dist` 而多一步。做成参数而不是在工厂里直接
     `get_settings()`，是为了测试能用 `tmp_path` 造一个假 dist，不必去改环境变量。
+
+    `console_dist` 是控制台（网关管理台，`web/console.html`）的构建产物目录，
+    回退顺序同 `web_dist`：参数 → `CONSOLE_DIST` → `lab.paths.console_assets_dir()`。
+    目录不存在或没有 `index.html` 就静默不挂，`/console/` 退化成普通 404；
+    控制台是 hash 路由，所以只需要这一个入口，没有 SPA fallback 路由。
     """
     if not logging.getLogger().handlers:
         # 本地直接跑 / uvicorn 启动时配置统一日志；pytest 已装 handler 时不要重置。
@@ -712,6 +718,12 @@ def create_app(
         # 两个条件都要：`StaticFiles` 在目录不存在时构造即抛 RuntimeError；
         # 而目录存在但没有 index.html 说明构建中断，挂上去只会 404，不如当它没构建。
         app.mount("/app", StaticFiles(directory=dist, html=True), name="web")
+
+    console = console_dist or get_settings().console_dist or console_assets_dir()
+    if console.is_dir() and (console / "index.html").is_file():
+        # 两个条件的原因同上面 `/app`：`StaticFiles` 在目录不存在时构造即抛
+        # RuntimeError；目录在但没有 index.html 说明构建中断，挂上去只会 404。
+        app.mount("/console", StaticFiles(directory=console, html=True), name="console")
 
     @app.get("/healthz", tags=["ops"], summary="健康检查")
     def healthz() -> dict[str, Any]:

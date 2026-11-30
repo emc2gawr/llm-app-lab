@@ -124,9 +124,14 @@ def test_falls_back_to_paths_web_assets_dir(
     """
     dist = _make_dist(tmp_path)
     monkeypatch.setattr(
-        main_module, "get_settings", lambda: SimpleNamespace(web_dist=None, api_token=None)
+        main_module,
+        "get_settings",
+        lambda: SimpleNamespace(web_dist=None, console_dist=None, api_token=None),
     )
     monkeypatch.setattr(main_module, "web_assets_dir", lambda: dist)
+    # 控制台那条回退链也指到不存在的目录：这条用例只验 `/app`，不该因为本地
+    # 「控制台构建了没有」而红绿翻转（`console_assets_dir()` 会看仓库 `web/dist-console`）。
+    monkeypatch.setattr(main_module, "console_assets_dir", lambda: dist / "no-console")
 
     client = TestClient(create_app(web_dist=None))
 

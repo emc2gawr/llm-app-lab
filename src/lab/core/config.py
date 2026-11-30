@@ -164,6 +164,10 @@ class Settings(BaseSettings):
     # 指向仓库根。容器里 `uv sync --no-editable` 把包装进 site-packages，
     # parents[3] 会变成 /app/.venv/lib/python3.12，静态目录就找不到。
     web_dist: Path | None = Field(None, alias="WEB_DIST")
+    # 控制台（网关管理台）的构建产物目录。容器里由 ENV CONSOLE_DIST 指定；
+    # 回退链和 `web_dist` 完全同款（见 main.py 的 create_app）。单独一个字段
+    # 而不是塞进 web_dist：两个前端的产物目录不同，也可能只装其中一个。
+    console_dist: Path | None = Field(None, alias="CONSOLE_DIST")
 
     # 运行期数据目录（W8-A1）。真正决定路径的是 `lab.paths.app_data_dir()`，
     # 这里只做「可见 + 校验」：`lab doctor` 要能把它打出来，用户也要能在一个
@@ -181,6 +185,7 @@ class Settings(BaseSettings):
         "rerank_api_key",
         "api_token",
         "web_dist",
+        "console_dist",
         "lab_data_dir",
         mode="before",
     )
