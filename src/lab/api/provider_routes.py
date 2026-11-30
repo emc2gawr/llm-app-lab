@@ -39,6 +39,7 @@ import httpx
 from fastapi import Depends, FastAPI, Path, status
 from pydantic import BaseModel, Field
 
+from lab import audit
 from lab import balance as balance_store
 from lab.api.auth import require_token
 from lab.api.deps import get_client
@@ -402,6 +403,20 @@ def register_provider_routes(app: FastAPI) -> None:
             )
         store.upsert(config)
         get_client.cache_clear()
+        fields = sorted(payload.model_fields_set)
+        audit.record(
+            "config.change",
+            outcome="ok",
+            target=config.id,
+            detail=(
+                f"新建渠道 {config.id}（字段：{'、'.join(fields)}）"
+                if fields
+                else f"新建渠道 {config.id}（无字段）"
+            )
+            + ("" if config.api_key else "；未设置密钥"),
+            # 只记字段名与密钥「有没有设置」，绝不记值（红线：审计不许记密钥）。
+            data={"fields": fields, "api_key": "set" if config.api_key else "unchanged"},
+        )
         return {"provider": config.to_public()}
 
     @app.patch(
@@ -437,6 +452,20 @@ def register_provider_routes(app: FastAPI) -> None:
         _validate(merged)
         store.upsert(merged)
         get_client.cache_clear()
+        fields = sorted(payload.model_fields_set)
+        audit.record(
+            "config.change",
+            outcome="ok",
+            target=merged.id,
+            detail=(
+                f"修改渠道 {merged.id}（字段：{'、'.join(fields)}）"
+                if fields
+                else f"修改渠道 {merged.id}（空提交）"
+            ),
+            # api_key 留空 = 不改（`provider_routes` 的既有语义），
+            # 这里如实区分「这次提交换了密钥」与「没动密钥」。
+            data={"fields": fields, "api_key": "set" if new_key else "unchanged"},
+        )
         return {"provider": merged.to_public()}
 
     @app.delete(
@@ -448,9 +477,18 @@ def register_provider_routes(app: FastAPI) -> None:
     def delete_provider(
         provider_id: Annotated[str, Path(description="provider id")],
     ) -> dict[str, Any]:
+        existing = store.get_one(provider_id)
         if not store.delete(provider_id):
             raise ProviderNotFoundError(f"provider 不存在: {provider_id}")
         get_client.cache_clear()
+        audit.record(
+            "config.change",
+            outcome="ok",
+            target=provider_id,
+            detail=f"删除渠道 {provider_id}"
+            + (f"（原有 {len(existing.models)} 个模型）" if existing is not None else ""),
+            data={"fields": []},
+        )
         return {"deleted": provider_id}
 
     @app.get(

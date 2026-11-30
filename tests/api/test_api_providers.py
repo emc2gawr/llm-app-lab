@@ -27,6 +27,7 @@ import pytest
 import respx
 from fastapi.testclient import TestClient
 
+from lab import audit
 from lab.api.deps import get_client
 from lab.api.main import create_app
 from lab.providers import store
@@ -45,6 +46,9 @@ _BASE_PAYLOAD: dict[str, Any] = {
 def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
     target = tmp_path / "data" / "providers.json"
     monkeypatch.setattr(store, "providers_path", lambda: target)
+    # 审计同样隔离：写操作现在会落 config.change，不能让这些行写进
+    # 会话级共享的临时库里（那会让「本轮新增了几条」这类断言互相干扰）。
+    monkeypatch.setattr(audit, "database_path", lambda: tmp_path / "data" / "audit.sqlite3")
     # 每个用例前后都清一次：`get_client` 是进程级 lru_cache，
     # 不清会让「写操作后缓存失效」这条断言失去意义（它本来就已失效）。
     get_client.cache_clear()
@@ -392,3 +396,102 @@ def test_discover_missing_provider_is_404(client: TestClient) -> None:
 
     assert response.status_code == 404
     assert response.json()["error"]["code"] == "provider_not_found"
+
+
+# --------------------------------------------------------------------------
+# J1：写操作必须落 config.change 审计（只记字段名与「密钥是否设置」，不记值）
+# --------------------------------------------------------------------------
+
+
+def _config_changes(client: TestClient, target: str) -> list[dict[str, Any]]:
+    """取某个 target 的全部 config.change 事件（新的在前）。"""
+    body = client.get(
+        "/admin/audit",
+        params={"action": "config.change", "target": target, "limit": 50},
+    ).json()
+    events: list[dict[str, Any]] = body["events"]
+    return events
+
+
+def test_create_records_config_change_without_values(client: TestClient) -> None:
+    _create(client)
+
+    events = _config_changes(client, "acme")
+
+    assert len(events) == 1
+    event = events[0]
+    assert event["action"] == "config.change"
+    assert event["outcome"] == "ok"
+    assert "新建渠道 acme" in event["detail"]
+    # 字段名可见，顺序稳定（排序后），便于人读也便于断言
+    assert event["data"]["fields"] == ["api_key", "base_url", "id", "label", "models", "protocol"]
+    assert event["data"]["api_key"] == "set"
+    # 红线：审计里绝不出现密钥明文，也不出现任何字段值
+    dumped = json.dumps(event, ensure_ascii=False)
+    assert "sk-acme-1234567890" not in dumped
+    assert "gateway.example" not in dumped
+    assert "Acme 网关" not in dumped
+
+
+def test_create_without_key_says_so(client: TestClient) -> None:
+    _create(client, api_key="")
+
+    (event,) = _config_changes(client, "acme")
+
+    assert event["data"]["api_key"] == "unchanged"
+    assert "未设置密钥" in event["detail"]
+
+
+def test_update_records_only_the_touched_fields(client: TestClient) -> None:
+    _create(client)
+
+    patched = client.patch("/admin/providers/acme", json={"label": "改名了"})
+    assert patched.status_code == 200
+
+    # 新的在前
+    events = _config_changes(client, "acme")
+    assert len(events) == 2
+    latest, created = events
+    assert "修改渠道 acme" in latest["detail"]
+    assert latest["data"]["fields"] == ["label"]
+    # 没传 api_key 就不该声称换了密钥
+    assert latest["data"]["api_key"] == "unchanged"
+    assert created["data"]["fields"][0] == "api_key"  # 新建那条还在
+
+    # 传了密钥才记 set
+    with_key = client.patch("/admin/providers/acme", json={"api_key": "sk-new-key-abcdef"})
+    assert with_key.status_code == 200
+    latest = _config_changes(client, "acme")[0]
+    assert latest["data"]["api_key"] == "set"
+    assert latest["data"]["fields"] == ["api_key"]
+    assert "sk-new-key-abcdef" not in json.dumps(latest, ensure_ascii=False)
+
+
+def test_delete_records_config_change(client: TestClient) -> None:
+    _create(client, models=["gpt-4o-mini", "gpt-4o"])
+
+    assert client.delete("/admin/providers/acme").status_code == 200
+
+    latest = _config_changes(client, "acme")[0]
+    assert "删除渠道 acme" in latest["detail"]
+    assert "2 个模型" in latest["detail"]
+    assert latest["data"]["fields"] == []
+
+
+def test_rejected_writes_do_not_record_audit(client: TestClient) -> None:
+    _create(client)
+    before = len(_config_changes(client, "acme"))
+
+    # 409：重名
+    duplicate = client.post("/admin/providers", json=_BASE_PAYLOAD)
+    assert duplicate.status_code == 409
+    # 404：改一个不存在
+    missing = client.patch("/admin/providers/nope", json={"label": "x"})
+    assert missing.status_code == 404
+    # 422：地址不合法
+    invalid = client.post(
+        "/admin/providers", json=dict(_BASE_PAYLOAD, id="bad", base_url="not-a-url")
+    )
+    assert invalid.status_code == 422
+
+    assert len(_config_changes(client, "acme")) == before
