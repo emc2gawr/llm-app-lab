@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>网关管理台</title>
+    <!--
+      主题预置脚本：与 `index.html` 里那一段**逐字节一致**，改主题逻辑时两处必须同步。
+
+      为什么必须写在 HTML 里而不是 React 组件里：React 渲染出来的 `<script>` 浏览器
+      不会执行（React 19 还会在控制台警告），首屏防闪只能在 HTML 解析阶段完成。
+      favicon 用相对路径 `./favicon.svg` 而不是 `/favicon.svg`：控制台 `base` 是
+      `"./"`，要能在任意子路径下打开。
+    -->
+    <script>
+      (function () {
+        try {
+          var stored = localStorage.getItem("theme");
+          var dark =
+            stored === "dark" ||
+            ((!stored || stored === "system") &&
+              window.matchMedia("(prefers-color-scheme: dark)").matches);
+          var root = document.documentElement;
+          root.classList.toggle("dark", dark);
+          root.style.colorScheme = dark ? "dark" : "light";
+        } catch (e) {
+          /* 隐私模式下 localStorage 可能抛异常：退化成浅色，不阻断渲染。 */
+        }
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/console/main.tsx"></script>
+  </body>
+</html>

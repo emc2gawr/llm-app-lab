@@ -24,6 +24,12 @@ src/lab/web_dist/
 # 于是构建一次就多出一个 `?? dist/` —— 补这条让「工作区干净」依旧可判断。
 dist/
 
+# 控制台（网关管理台）的独立构建产物：`vite build --config vite.console.config.ts`
+# 输出到 `web/dist-console/`，发布前被拷进包内的 `lab/web_dist_console/`。
+# 两条都是构建期产物，理由同上（不进版本库）。
+dist-console/
+src/lab/web_dist_console/
+
 # 构建期从 compose.yaml / alembic 拷进来的部署资产（不进版本库）
 src/lab/deploy/
 
