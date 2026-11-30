@@ -127,7 +127,7 @@ export function BillingPage() {
     <div className="flex min-w-0 flex-col gap-4">
       <PageHeader
         title="账单"
-        description="按模型汇总的成本与各渠道余额。数字来自本进程的内存账本，重启归零；长期明细看「日志」页。"
+        description="各模型的成本与渠道余额。重启服务后清零，明细在「日志」。"
         actions={
           <>
             {fetchedAt === null ? null : (
@@ -159,12 +159,12 @@ export function BillingPage() {
             <StatCard
               label="累计成本"
               value={costText(usage.cost_usd, usage.total_tokens)}
-              hint="价格表算出来的估算值"
+              hint="按价格表估算"
             />
             <StatCard
               label="调用次数"
               value={formatInt(usage.requests)}
-              hint="本进程累计"
+              hint="本次运行以来"
             />
             <StatCard
               label="Token 总量"
@@ -176,7 +176,7 @@ export function BillingPage() {
             <StatCard
               label="未收录价格"
               value={formatInt(unpriced)}
-              hint={`共 ${formatInt(models.length)} 个模型有调用`}
+              hint={`有 ${formatInt(models.length)} 个模型产生了费用`}
               danger={unpriced > 0}
             />
           </StatCardRow>
@@ -184,7 +184,7 @@ export function BillingPage() {
           <Panel title="按模型" description="成本从高到低" flush>
             {models.length === 0 ? (
               <p className="px-4 py-8 text-[11px] leading-relaxed text-muted-foreground">
-                本进程还没有产生成本。发一条消息后这里会按模型分行。
+                还没有产生费用。发一条消息后这里会按模型显示。
               </p>
             ) : (
               <div className="min-w-0 overflow-x-auto">
@@ -231,24 +231,19 @@ export function BillingPage() {
           </Panel>
 
           {/* 余额块不写标题：`UsageBalance` 自带一个「余额」小标题。 */}
-          <Panel description="各渠道账单接口的最新样本；拉不到就写「未知」，不落成 0">
+          <Panel description="各渠道余额；读不到时显示「未知」，不会当成 0">
             {balance === null ? (
               <p className="text-[11px] leading-relaxed text-muted-foreground">
-                拉不到余额概览。余额是旁路信息：拉不到就显示「未知」，
-                不会落成 0 —— 0 是一个会让人误判「余额耗尽」的数字。
+                余额读不到时显示「未知」，不会当成 0。
               </p>
             ) : (
               <UsageBalance balance={balance} />
             )}
           </Panel>
 
-          <Panel title="关于成本">
-            <p className="text-[11px] leading-relaxed text-muted-foreground">
-              成本按 <span className="font-mono">src/lab/data/pricing.json</span>
-              的单价在服务端算好；界面只读（决策 B1）。「未收录」的模型成本会落 0，
-              那是算不出来，不是不要钱。
-            </p>
-          </Panel>
+          <p className="text-[11px] leading-relaxed text-muted-foreground">
+            成本按价格表估算；显示「未收录」的模型是价格表里没有，不是不收费。
+          </p>
         </>
       )}
     </div>

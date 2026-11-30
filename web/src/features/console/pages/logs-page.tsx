@@ -24,7 +24,6 @@ import {
   FilterBar,
   PageHeader,
   Pager,
-  Panel,
   TD_CLASS,
   TH_CLASS,
   TableShell,
@@ -171,7 +170,7 @@ export function LogsPage() {
     <div className="flex min-w-0 flex-col gap-4">
       <PageHeader
         title="日志"
-        description="每一次成功调用一行，落盘保留 30 天；进程重启不影响历史。"
+        description="每次成功调用一行，保留 30 天，重启服务也不会丢。"
         actions={
           <Button
             type="button"
@@ -210,7 +209,7 @@ export function LogsPage() {
             }}
             className="h-7 rounded-md border border-border/60 bg-transparent px-2 text-[11px]"
           >
-            <option value="">全部路由</option>
+            <option value="">全部接口</option>
             {Object.entries(ROUTE_LABELS).map(([value, label]) => (
               <option key={value} value={value}>
                 {label}
@@ -276,7 +275,7 @@ export function LogsPage() {
           head={
             <tr>
               <th className={TH_CLASS}>时间</th>
-              <th className={TH_CLASS}>路由</th>
+              <th className={TH_CLASS}>接口</th>
               <th className={TH_CLASS}>模型</th>
               <th className={TH_CLASS}>渠道</th>
               <th className={cn(TH_CLASS, "text-right")}>Token 入 / 出</th>
@@ -290,7 +289,7 @@ export function LogsPage() {
               <EmptyState
                 icon={<ScrollTextIcon className="size-4" />}
                 title="没有符合条件的调用"
-                description="换一个时间范围或筛选条件试试；如果这是刚起的新环境，先去聊天页发一条消息，这里就会有记录。"
+                description="换个时间范围或条件试试；刚开始用的话，先去聊天页发一条消息。"
               />
             ) : undefined
           }
@@ -370,15 +369,9 @@ export function LogsPage() {
         </TableShell>
       )}
 
-      <Panel title="这些数字从哪来">
-        <p className="text-[11px] leading-relaxed text-muted-foreground">
-          表格读的是后端落盘的历史（<span className="font-mono">data/usage.sqlite3</span>
-          ，保留 30 天，每次成功调用一行）；仪表盘与账单页的「进程内」累计则是内存账本，
-          进程重启归零 —— 两套数字口径不同，所以分开显示。成本按价格表计算，价格表里没有
-          的模型显示「未收录」而不是 <span className="font-mono">$0.000000</span>
-          （决策 B1：价格只读）。
-        </p>
-      </Panel>
+      <p className="text-[11px] leading-relaxed text-muted-foreground">
+        这里保留 30 天。仪表盘和账单显示的是本次运行以来的累计，重启后清零。
+      </p>
     </div>
   )
 }

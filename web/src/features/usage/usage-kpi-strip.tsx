@@ -138,7 +138,7 @@ export function UsageKpiStrip({ state }: { state: UsageState }) {
         }
       />
       <KpiCell
-        label="总 token"
+        label="Token 总量"
         loading={loading}
         value={usage ? formatInt(usage.total_tokens) : "—"}
         note={
@@ -172,11 +172,11 @@ export function UsageKpiStrip({ state }: { state: UsageState }) {
         }
       />
       <KpiCell
-        label="熔断器"
+        label="故障渠道"
         loading={loading}
         value={
           hasData
-            ? `${formatInt(openBreakers)} 开 / ${formatInt(breakers.length)} 个`
+            ? `${formatInt(openBreakers)} / ${formatInt(breakers.length)}`
             : "—"
         }
         note={

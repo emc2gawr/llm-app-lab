@@ -136,15 +136,12 @@ export function useUsageData() {
  */
 export function costText(
   costUsd: number,
-  tokens: number,
+  _tokens: number,
   costSource?: "price_table" | "none"
 ): string {
   // 后端能明确说出「没有价格」时用更准的文案；旧快照没有这个字段，退回按金额判断。
   if (costSource === "none") {
-    return "未收录价格"
-  }
-  if (costUsd === 0 && tokens > 0) {
-    return "未计价"
+    return "未收录"
   }
   return formatUsd(costUsd)
 }

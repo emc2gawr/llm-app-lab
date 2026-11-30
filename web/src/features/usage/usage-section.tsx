@@ -87,7 +87,7 @@ function HealthBlock({ resilience }: { resilience: ResilienceSnapshot }) {
         />
         <span className="text-[13.5px] font-medium tracking-tight">运行健康</span>
         <span className="text-xs text-muted-foreground">
-          并发 / 超时 / 熔断
+          并发、超时与故障渠道
         </span>
       </CollapsibleTrigger>
       <CollapsibleContent className={collapsePanel}>
@@ -135,7 +135,7 @@ function HealthBlock({ resilience }: { resilience: ResilienceSnapshot }) {
             </div>
           ) : (
             <p className="text-xs text-muted-foreground">
-              后端没有注册熔断器。
+              暂时还没有故障记录。
             </p>
           )}
         </div>

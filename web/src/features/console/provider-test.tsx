@@ -115,8 +115,8 @@ export function ProviderTestSheet({
           <SheetTitle>测试渠道 · {provider.label}</SheetTitle>
           <SheetDescription>
             {apiModel === ""
-              ? "这家还没有模型目录，先补上模型才能测。"
-              : `真实调用 POST /v1/chat/completions，模型 ${apiModel}。这次调用会计入用量。`}
+              ? "这家还没有模型，先补上模型才能测。"
+              : `会真实发送一次请求（模型 ${apiModel}），并计入用量。`}
           </SheetDescription>
         </SheetHeader>
 
@@ -138,7 +138,7 @@ export function ProviderTestSheet({
             <Notice tone="danger" title="这次没测通">
               {state.message}
               <br />
-              先确认这家上游在跑、地址带没带 <code>/v1</code>、密钥对不对；点「重新测试」再试一次。
+              先确认地址和密钥是否正确，再点「重新测试」。
             </Notice>
           ) : null}
 
@@ -159,8 +159,8 @@ export function ProviderTestSheet({
 
               {fellBack ? (
                 <Notice tone="warning" title="这家本身没有应答">
-                  请求被降级到了别家（实际应答 {answeredBy}）。聊天链路因为有
-                  fallback 才没失败，但这条渠道现在用不了。
+                  这次是 {answeredBy} 应答的：这家没有回话，
+                  请求自动换到了别家，这条渠道目前用不了。
                 </Notice>
               ) : (
                 <p className="text-[11px] text-muted-foreground">
@@ -180,8 +180,8 @@ export function ProviderTestSheet({
           ) : null}
 
           <p className="mt-auto text-[11px] leading-relaxed text-muted-foreground">
-            只测这一家的第一个模型；不批量、不改配置。测试失败不影响渠道本身，
-            失败原因照常量显示（401 = 密钥不对，404 = 模型不存在，超时 = 网络或上游太慢）。
+            只测这家的第一个模型，不改配置，失败也不影响渠道。
+            （401 一般是密钥不对，404 是模型不存在，超时是网络太慢。）
           </p>
         </div>
 

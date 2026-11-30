@@ -38,7 +38,7 @@ export function DashboardPage() {
     <div className="flex min-w-0 flex-col gap-4">
       <PageHeader
         title="仪表盘"
-        description="这一进程启动以来的累计用量。重启归零，长期历史看「日志」页。"
+        description="这台网关最近的使用情况。重启服务后清零，历史记录在「日志」。"
         actions={
           <>
             {fetchedAt === null ? null : (
@@ -71,7 +71,7 @@ export function DashboardPage() {
             <StatCard
               label="请求数"
               value={formatInt(state.data.usage.requests)}
-              hint={`崩溃前累计 · 最近 ${formatInt(state.data.usage.recent.length)} 条在环里`}
+              hint={`本次运行以来 · 最近 ${formatInt(state.data.usage.recent.length)} 条`}
             />
             <StatCard
               label="Token 总量"
@@ -83,25 +83,25 @@ export function DashboardPage() {
             <StatCard
               label="缓存命中"
               value={formatCompact(state.data.usage.cached_tokens)}
-              hint="上游回了 cached_tokens 的调用才算"
+              hint="服务商回报了缓存命中的调用才算"
             />
             <StatCard
               label="成本合计"
               value={formatUsd(state.data.usage.cost_usd)}
-              hint="价格表里没收录的模型按 0 计"
+              hint="价格表里没有的模型按 0 计"
             />
           </StatCardRow>
 
           <div className="grid min-w-0 gap-4 lg:grid-cols-3">
             <Panel
               title="调用走势"
-              description="最近 200 次调用的 token 与延迟"
+              description="最近 200 次调用的用量与耗时"
               className="lg:col-span-2"
             >
               <UsageCharts usage={state.data.usage} />
             </Panel>
             <div className="flex min-w-0 flex-col gap-4">
-              <Panel title="HTTP 层" description="来自 /metrics 的累计口径">
+              <Panel title="请求统计" description="服务启动以来的请求数与耗时">
                 <HttpOverview
                   http={state.data.http}
                   maxConcurrency={state.data.resilience.concurrency.max_concurrency}
@@ -109,7 +109,7 @@ export function DashboardPage() {
               </Panel>
               <Panel
                 title="审计概览"
-                description="按动作分类，不数全表"
+                description="最近发生的事情"
                 actions={
                   <span className="text-[11px] text-muted-foreground">
                     {state.data.audit === null ? "暂不可用" : "最近统计"}
@@ -123,7 +123,7 @@ export function DashboardPage() {
 
           {/* 余额块不写标题：`UsageBalance` 自己带一个「余额」小标题，
               两个叠在一起就是屏幕上两个「余额」（P2 账单页踩过一次）。 */}
-          <Panel description="账单接口的最新样本；失败一次不代表账户异常">
+          <Panel description="各渠道余额；读不到时显示「未知」">
             <UsageBalance balance={state.data.balance} />
           </Panel>
         </>

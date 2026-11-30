@@ -59,14 +59,14 @@ export function MoreSection() {
 
         <SettingsGroup
           title="网关管理台"
-          description="独立于聊天页的第二个前端：渠道、模型、日志、账单、审计与系统设置。P0 阶段七页都是骨架，数据在 P1 接入。"
+          description="渠道、模型、日志、账单、审计与系统设置，单独一个页面。"
         >
           <SettingsRow
             label="地址"
             description={
               import.meta.env.DEV
                 ? "开发期是 5174 的独立 Vite 入口（聊天页跑在 5173）。"
-                : "安装版由后端挂在 /console/，与聊天页同源。"
+                : "生产环境由服务自己提供，和聊天页同一个地址。"
             }
           >
             <div className="flex min-w-0 items-center gap-2">
@@ -109,7 +109,7 @@ export function MoreSection() {
 
         <SettingsGroup
           title="后端"
-          description="这一节只读，用来确认控制台要连的是哪个服务、需不需要令牌。"
+          description="确认管理台连的是哪个服务、要不要输入令牌。"
         >
           <SettingsRow label="版本">
             <SettingsNote>{backendVersion ?? "—"}</SettingsNote>
@@ -118,8 +118,8 @@ export function MoreSection() {
             label="鉴权"
             description={
               authRequired
-                ? "控制台会先问一次令牌；输入后与聊天页共用同一个。"
-                : "后端没配 API_TOKEN，控制台打开就能用。"
+                ? "打开管理台时会先要一次令牌，和聊天页共用。"
+                : "没有设置访问令牌，打开就能用。"
             }
           >
             <SettingsNote>{authRequired ? "需要令牌" : "未开启"}</SettingsNote>

@@ -92,7 +92,7 @@ function ModelRows({ byModel }: { byModel: Record<string, ModelUsage> }) {
           <TableHead className="h-7">模型</TableHead>
           <TableHead className="h-7 text-right">次数</TableHead>
           <TableHead className="hidden h-7 text-right sm:table-cell">
-            token 入 / 出
+            Token 入 / 出
           </TableHead>
           <TableHead className="h-7 text-right">成本</TableHead>
         </TableRow>
@@ -146,10 +146,10 @@ function RecentRows({ recent }: { recent: RecentUsage[] }) {
       <TableHeader>
         <TableRow>
           <TableHead className="h-7">时间</TableHead>
-          <TableHead className="h-7">路由</TableHead>
+          <TableHead className="h-7">接口</TableHead>
           <TableHead className="hidden h-7 sm:table-cell">模型</TableHead>
           <TableHead className="hidden h-7 text-right md:table-cell">
-            token 入 / 出
+            Token 入 / 出
           </TableHead>
           <TableHead className="h-7 text-right">延迟</TableHead>
           <TableHead className="h-7 text-right">成本</TableHead>
@@ -230,7 +230,7 @@ export function UsageBalance({
       <Table className="text-[12.5px]">
         <TableHeader>
           <TableRow>
-            <TableHead className="h-7">提供商</TableHead>
+            <TableHead className="h-7">渠道</TableHead>
             <TableHead className="h-7 text-right">余额</TableHead>
             <TableHead className="h-7 text-right">
               近 {formatInt(balance.window_hours)} 小时

@@ -165,7 +165,7 @@ export function SystemPage() {
     <div className="flex min-w-0 flex-col gap-4">
       <PageHeader
         title="系统"
-        description="健康检查、鉴权开关、工作目录与韧性预算。只读：改配置要回聊天页的设置弹窗。"
+        description="运行状态与关键设置。只能查看，修改请回聊天页的设置。"
         actions={
           <>
             {fetchedAt === null ? null : (
@@ -194,32 +194,34 @@ export function SystemPage() {
       ) : data === null ? null : (
         <>
           <StatCardRow>
-            <StatCard label="版本" value={data.health.version} hint="lab 包版本" />
-            <StatCard label="服务" value={data.health.service} hint="进程标识" />
+            <StatCard label="版本" value={data.health.version} hint="程序版本" />
+            <StatCard label="服务" value={data.health.service} hint="服务名称" />
             <StatCard
               label="鉴权"
               value={data.health.auth_required ? "需要令牌" : "未开启"}
-              hint="决定控制台是否弹令牌门"
+              hint="打开管理台时是否需要输入令牌"
             />
             <StatCard
-              label="熔断中"
+              label="异常渠道"
               value={`${formatInt(dangerBreakers)} / ${formatInt(breakers.length)}`}
-              hint="非 closed 的渠道数"
+              hint="出问题、被跳过的渠道数"
               danger={dangerBreakers > 0}
             />
           </StatCardRow>
 
-          <Panel title="运行状态" description="进程自己报的读数">
+          <Panel title="运行状态" description="服务自己上报的状态">
             <div className="grid min-w-0 gap-x-8 gap-y-4 sm:grid-cols-2">
               <Field label="健康检查">
-                <span className="font-mono">{data.health.status}</span>
+                <span className="font-mono">
+                  {data.health.status === "ok" ? "正常" : data.health.status}
+                </span>
               </Field>
               <Field
                 label="工作目录"
                 hint={
                   data.directory.state === "ok"
                     ? undefined
-                    : "配过但目录不在了要重配；从未配置是另一回事"
+                    : "之前配过，但那个目录已经不存在了"
                 }
               >
                 <span className="font-mono text-[12px]">
@@ -243,12 +245,12 @@ export function SystemPage() {
                   </span>
                 </Field>
               )}
-              <Field label="并发上限" hint="同时打到上游的请求数">
+              <Field label="并发上限" hint="同时发给服务商的最大请求数">
                 <span className="font-mono tabular-nums">
                   {formatInt(data.resilience.concurrency.max_concurrency)}
                 </span>
               </Field>
-              <Field label="当前在飞">
+              <Field label="正在处理">
                 <span className="font-mono tabular-nums">
                   {formatInt(data.resilience.concurrency.in_flight)}
                 </span>
@@ -258,7 +260,7 @@ export function SystemPage() {
                   {data.resilience.concurrency.queue_timeout_s} s
                 </span>
               </Field>
-              <Field label="连接 / 读取超时" hint="读超时会随响应体大小动态放宽">
+              <Field label="连接与超时" hint="回答较长时等待时间会自动放宽">
                 <span className="font-mono tabular-nums">
                   {data.resilience.timeouts.connect_s} s / {data.resilience.timeouts.read_s} s
                 </span>
@@ -267,13 +269,13 @@ export function SystemPage() {
           </Panel>
 
           <Panel
-            title="熔断器"
-            description="每个渠道一个；非「正常」的那些就是现在会被跳过的"
+            title="渠道状态"
+            description="出问题的渠道会出现在这里，并暂时被跳过"
             flush
           >
             {breakers.length === 0 ? (
               <p className="px-4 py-8 text-[11px] leading-relaxed text-muted-foreground">
-                还没有熔断器状态。一次请求打到某个渠道之后才会出现。
+                还没有数据。发一次消息之后就会有。
               </p>
             ) : (
               <ul className="divide-y divide-border/60">
@@ -298,13 +300,9 @@ export function SystemPage() {
             )}
           </Panel>
 
-          <Panel title="这些数字的边界">
-            <p className="text-[11px] leading-relaxed text-muted-foreground">
-              全部来自进程内状态：重启归零，且与 Prometheus 的累计口径不同
-              （后者跨重启保留，按 scrape 间隔取样）。要「跨重启的历史」看日志页，
-              要「跨重启的趋势」接 Prometheus。
-            </p>
-          </Panel>
+          <p className="text-[11px] leading-relaxed text-muted-foreground">
+            这些数字来自当前运行的服务，重启后清零。
+          </p>
         </>
       )}
     </div>

@@ -176,7 +176,7 @@ export function ProvidersPage() {
     <div className="flex min-w-0 flex-col gap-4">
       <PageHeader
         title="渠道"
-        description="上游模型服务。密钥只写不读：服务端只回传末四位，这里只能告诉你配没配。"
+        description="接入的模型服务。密钥保存后只显示末四位。"
         actions={
           <>
             {fetchedAt === null ? null : (
@@ -206,7 +206,7 @@ export function ProvidersPage() {
       ) : (
         <>
           <StatCardRow>
-            <StatCard label="渠道" value={formatInt(providers.length)} hint="每张表一行" />
+            <StatCard label="渠道" value={formatInt(providers.length)} hint="已接入的服务" />
             <StatCard
               label="已配置密钥"
               value={formatInt(withKey)}
@@ -216,18 +216,18 @@ export function ProvidersPage() {
             <StatCard
               label="可查余额"
               value={formatInt(withBalance)}
-              hint="配了余额查询才有数字"
+              hint="需要先设置余额查询"
             />
             <StatCard
               label="模型总数"
               value={formatInt(totalModels)}
-              hint="各渠道模型目录合计（可重复）"
+              hint="各家已配模型数量合计"
             />
           </StatCardRow>
 
           <Panel
             title="渠道清单"
-            description="写操作即时生效，各落一条 config.change 审计；余额要点菜单才去问一次上游"
+            description="改动立即生效；余额要点「查询余额」才会去问"
             flush
           >
             {providers.length === 0 ? (
@@ -235,7 +235,7 @@ export function ProvidersPage() {
                 <EmptyState
                   icon={<PlusIcon className="size-4" />}
                   title="还没有配置任何渠道"
-                  description="没有渠道时聊天会直接返回 409（没有可用模型）。点右上角「新建渠道」加第一家。"
+                  description="没有渠道时聊天页发不出消息。点右上角「新建渠道」添加第一家。"
                 />
               </div>
             ) : (
@@ -379,7 +379,7 @@ export function ProvidersPage() {
                                     title={
                                       provider.models.length === 0
                                         ? "这家还没有模型，先补模型目录"
-                                        : "真调一次 /v1/chat/completions，会计入用量"
+                                        : "会真实发送一次请求，并计入用量"
                                     }
                                     onSelect={() => {
                                       setTesting(provider)
@@ -406,7 +406,7 @@ export function ProvidersPage() {
                                 <div className="flex flex-wrap items-center justify-end gap-2 text-[11px] leading-relaxed">
                                   <p className="mr-auto text-red-600 dark:text-red-400">
                                     删除后渠道 <span className="font-mono">{provider.id}</span>
-                                    的地址、密钥与模型目录都会消失，只读取不回来。
+                                    的地址、密钥和模型都会删除，无法恢复。
                                   </p>
                                   <Button
                                     type="button"

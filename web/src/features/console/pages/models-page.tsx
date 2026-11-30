@@ -108,7 +108,7 @@ export function ModelsPage() {
     <div className="flex min-w-0 flex-col gap-4">
       <PageHeader
         title="模型"
-        description="聊天页能选到的全部模型，来自 GET /v1/models（内置 + 自定义渠道的并集）。"
+        description="聊天页可以选择的全部模型。"
         actions={
           <>
             {fetchedAt === null ? null : (
@@ -138,27 +138,27 @@ export function ModelsPage() {
         <>
           <StatCardRow>
             <StatCard label="模型" value={formatInt(models.length)} hint="可被选择的数量" />
-            <StatCard label="来源" value={formatInt(sources)} hint="按 owned_by 去重" />
+            <StatCard label="来源" value={formatInt(sources)} hint="按服务商去重" />
             <StatCard
               label="未收录价格"
               value={formatInt(unpriced)}
-              hint="成本会按 0 计，不等于免费"
+              hint="成本记为 0，不代表免费"
               danger={unpriced > 0}
             />
             <StatCard
-              label="价格表"
-              value="只读"
-              hint="改价格走代码评审与发布（决策 B1）"
+              label="已收录价格"
+              value={formatInt(models.length - unpriced)}
+              hint="价格表由维护者更新"
             />
           </StatCardRow>
 
-          <Panel title="模型清单" description="按模型 id 排序；价格收录状态来自 pricing.json" flush>
+          <Panel title="模型清单" description="按模型名称排序" flush>
             {rows.length === 0 ? (
               <div className="px-4 py-10">
                 <EmptyState
                   icon={<BoxesIcon className="size-4" />}
                   title="还没有可用模型"
-                  description="先去「渠道」页配一家上游，并把模型目录填上，这里就会出现。"
+                  description="先在「渠道」里添加一家服务并填上模型，这里就会出现。"
                 />
               </div>
             ) : (
@@ -166,8 +166,8 @@ export function ModelsPage() {
                 <table className="w-full min-w-[40rem] border-collapse">
                   <thead className="bg-foreground/[0.03]">
                     <tr>
-                      <th className={TH_CLASS}>模型 ID</th>
-                      <th className={TH_CLASS}>来源（owned_by）</th>
+                      <th className={TH_CLASS}>模型</th>
+                      <th className={TH_CLASS}>来源</th>
                       <th className={cn(TH_CLASS, "text-right")}>价格</th>
                     </tr>
                   </thead>
@@ -195,14 +195,9 @@ export function ModelsPage() {
             )}
           </Panel>
 
-          <Panel title="关于价格">
-            <p className="text-[11px] leading-relaxed text-muted-foreground">
-              价格真源是仓库里的 <span className="font-mono">src/lab/data/pricing.json</span>
-              ，界面只读：改价格要过代码评审与发布流程（决策 B1）。表里没有的模型，
-              成本按 0 记但**不代表免费** —— 日志页会把它标成「未收录」而不是
-              <span className="font-mono"> $0.000000</span>，以免读成「白嫖成功」。
-            </p>
-          </Panel>
+          <p className="text-[11px] leading-relaxed text-muted-foreground">
+            价格表里没有的模型，成本记为 0，但不代表免费。
+          </p>
         </>
       )}
     </div>

@@ -100,7 +100,7 @@ export function ProviderWriteSheet({
             {form.creating ? "新建渠道" : `编辑渠道 ${editing?.id ?? ""}`}
           </SheetTitle>
           <SheetDescription className="text-xs leading-relaxed text-muted-foreground">
-            密钥只写不读：服务端只回传末四位。留空表示不改动已保存的密钥。
+            密钥保存后只显示末四位；留空表示不修改。
           </SheetDescription>
         </SheetHeader>
 

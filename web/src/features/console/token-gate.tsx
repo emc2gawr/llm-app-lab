@@ -116,7 +116,7 @@ export function TokenGate({ children }: { children: ReactNode }) {
         <div className="px-4 pt-3.5">
           <h1 className="font-medium text-[15px] tracking-tight">需要访问令牌</h1>
           <p className="pt-1 text-muted-foreground text-xs">
-            这个服务开了 `API_TOKEN` 鉴权，先验证一次再进控制台。
+            这个服务设置了访问令牌，请先输入再进入控制台。
           </p>
         </div>
 
@@ -154,7 +154,7 @@ export function TokenGate({ children }: { children: ReactNode }) {
               {submitting ? "验证中…" : "进入控制台"}
             </Button>
             <p className="pt-2.5 text-[11px] text-muted-foreground leading-relaxed">
-              令牌只存在这台浏览器的 localStorage（`lab.apiToken`），和聊天页共用同一个。
+              令牌只保存在这台浏览器，和聊天页共用。
               服务端比对的是它启动时读到的 `.env` 里的 `API_TOKEN`。
             </p>
           </form>
