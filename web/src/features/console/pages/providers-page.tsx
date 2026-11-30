@@ -14,10 +14,15 @@
  */
 
 import { useState } from "react"
-import { RefreshCwIcon } from "lucide-react"
 
 import { StateError, StateLoading } from "@/components/state"
 import { Button } from "@/components/ui/button"
+import {
+  ConsoleSection,
+  ConsoleToolbar,
+  StatPill,
+  StatPillRow,
+} from "@/features/console/console-blocks"
 import { ConsolePage } from "@/features/console/console-page"
 import { useConsoleProviders } from "@/features/console/use-console-providers"
 import { StatusDot } from "@/features/settings/settings-chrome"
@@ -110,7 +115,7 @@ function ProviderRow({
         : null
 
   return (
-    <div className="flex min-w-0 flex-col gap-2 rounded-xl px-3 py-3 transition-colors duration-200 hover:bg-foreground/[0.03] motion-reduce:transition-none">
+    <div className="flex min-w-0 flex-col gap-2 border-t border-border/60 px-3 py-3.5 transition-colors duration-200 first:border-t-0 hover:bg-foreground/[0.03] motion-reduce:transition-none">
       <div className="flex min-w-0 items-start gap-3">
         <span className="mt-1.5 shrink-0">
           <StatusDot
@@ -155,9 +160,9 @@ function ProviderRow({
                 <span
                   key={model}
                   title={model}
-                  className="inline-flex h-5 max-w-[14rem] shrink-0 items-center truncate rounded-full bg-foreground/[0.06] px-2 font-mono text-[11px] leading-none text-muted-foreground"
+                  className="inline-flex h-5 max-w-[16rem] shrink-0 items-center rounded-full bg-foreground/[0.06] px-2.5 font-mono text-[11px] leading-none text-muted-foreground"
                 >
-                  {model}
+                  <span className="min-w-0 truncate">{model}</span>
                 </span>
               ))}
               {hiddenModels > 0 ? (
@@ -247,30 +252,12 @@ export function ProvidersPage() {
   return (
     <ConsolePage title="渠道" hint="只读 · 写操作在 P2">
       <div className="flex flex-col gap-6">
-        <div className="flex items-start justify-between gap-4">
-          <p className="min-w-0 text-xs leading-relaxed text-muted-foreground">
-            上游模型服务。密钥只写不读：服务端只回传末四位，
-            所以这一页能告诉你「配没配」，拿不回明文。
-          </p>
-          <div className="flex shrink-0 flex-col items-end gap-1">
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              onClick={refresh}
-              disabled={busy}
-              className="h-7 px-2.5 text-[11px]"
-            >
-              <RefreshCwIcon className="size-3.5" aria-hidden="true" />
-              刷新
-            </Button>
-            <p className="font-mono text-[11px] tabular-nums text-muted-foreground/60">
-              {fetchedAt === null
-                ? "尚未更新"
-                : `更新于 ${formatUnixTime(Math.floor(fetchedAt / 1000))}`}
-            </p>
-          </div>
-        </div>
+        <ConsoleToolbar
+          description="上游模型服务。密钥只写不读：服务端只回传末四位，所以这一页能告诉你「配没配」，拿不回明文。"
+          busy={busy}
+          onRefresh={refresh}
+          fetchedAt={fetchedAt}
+        />
 
         {state.phase === "loading" ? (
           <StateLoading rows={3} />
@@ -284,19 +271,26 @@ export function ProvidersPage() {
           </p>
         ) : (
           <>
-            <p className="text-[11px] tabular-nums text-muted-foreground">
-              {formatInt(providers.length)} 个渠道 · {formatInt(withKey)} 个已配置密钥
-              {withBalance > 0 ? ` · ${formatInt(withBalance)} 个可查余额` : null}
-            </p>
-            <div className="-mx-3 flex min-w-0 flex-col gap-1">
-              {providers.map((provider) => (
-                <ProviderRow
-                  key={provider.id}
-                  provider={provider}
-                  overview={overviewOf(provider.id)}
-                />
-              ))}
-            </div>
+            <StatPillRow>
+              <StatPill label="渠道" value={formatInt(providers.length)} />
+              <StatPill label="已配置密钥" value={formatInt(withKey)} />
+              <StatPill label="可查余额" value={formatInt(withBalance)} />
+            </StatPillRow>
+            <ConsoleSection
+              title="渠道清单"
+              hint="只读；余额要点「查询余额」才去问一次上游"
+              divided={false}
+            >
+              <div className="-mx-3 flex min-w-0 flex-col">
+                {providers.map((provider) => (
+                  <ProviderRow
+                    key={provider.id}
+                    provider={provider}
+                    overview={overviewOf(provider.id)}
+                  />
+                ))}
+              </div>
+            </ConsoleSection>
           </>
         )}
       </div>

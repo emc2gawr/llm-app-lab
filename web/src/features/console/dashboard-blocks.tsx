@@ -170,11 +170,11 @@ export function AuditOverview({ audit }: { audit: AuditStats | null }) {
                 {ACTION_LABELS[action] ?? action}
               </span>
               <span
-                className="h-1 min-w-0 flex-1 overflow-hidden rounded-full bg-foreground/[0.07]"
+                className="h-1.5 min-w-0 flex-1 overflow-hidden rounded-full bg-foreground/[0.06]"
                 aria-hidden="true"
               >
                 <span
-                  className="block h-full rounded-full bg-foreground/30"
+                  className="block h-full rounded-full bg-foreground/45"
                   style={{
                     width: `${peak > 0 ? Math.max(4, (count / peak) * 100) : 0}%`,
                   }}

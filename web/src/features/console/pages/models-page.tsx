@@ -15,13 +15,16 @@
  */
 
 import { useEffect, useState } from "react"
-import { RefreshCwIcon } from "lucide-react"
 
 import { StateError, StateLoading } from "@/components/state"
-import { Button } from "@/components/ui/button"
+import {
+  ConsoleToolbar,
+  StatPill,
+  StatPillRow,
+} from "@/features/console/console-blocks"
 import { ConsolePage } from "@/features/console/console-page"
 import { ApiError, fetchModels, type ModelEntry } from "@/lib/api"
-import { formatInt, formatUnixTime } from "@/lib/format"
+import { formatInt } from "@/lib/format"
 import { cn } from "cn"
 
 type ModelsState =
@@ -115,30 +118,12 @@ export function ModelsPage() {
   return (
     <ConsolePage title="模型" hint="只读 · 价格表随代码发布">
       <div className="flex flex-col gap-6">
-        <div className="flex items-start justify-between gap-4">
-          <p className="min-w-0 text-xs leading-relaxed text-muted-foreground">
-            与实际可选的模型同一份数据（`/v1/models`）。这里的每一行都能在聊天页的
-            模型选择器里选到；反过来，选不到的不会出现在这里。
-          </p>
-          <div className="flex shrink-0 flex-col items-end gap-1">
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              onClick={refresh}
-              disabled={busy}
-              className="h-7 px-2.5 text-[11px]"
-            >
-              <RefreshCwIcon className="size-3.5" aria-hidden="true" />
-              刷新
-            </Button>
-            <p className="font-mono text-[11px] tabular-nums text-muted-foreground/60">
-              {fetchedAt === null
-                ? "尚未更新"
-                : `更新于 ${formatUnixTime(Math.floor(fetchedAt / 1000))}`}
-            </p>
-          </div>
-        </div>
+        <ConsoleToolbar
+          description="与实际可选的模型同一份数据（/v1/models）。这里的每一行都能在聊天页的模型选择器里选到；反过来，选不到的不会出现在这里。"
+          busy={busy}
+          onRefresh={refresh}
+          fetchedAt={fetchedAt}
+        />
 
         {state.phase === "loading" ? (
           <StateLoading rows={4} />
@@ -152,10 +137,11 @@ export function ModelsPage() {
           </p>
         ) : (
           <>
-            <p className="text-[11px] tabular-nums text-muted-foreground">
-              {formatInt(models.length)} 个模型 · {formatInt(groups.length)} 个来源
-              {unpriced > 0 ? ` · ${formatInt(unpriced)} 个未收录价格` : null}
-            </p>
+            <StatPillRow>
+              <StatPill label="模型" value={formatInt(models.length)} />
+              <StatPill label="来源" value={formatInt(groups.length)} />
+              <StatPill label="未收录价格" value={formatInt(unpriced)} />
+            </StatPillRow>
 
             <div className="flex min-w-0 flex-col gap-6">
               {groups.map(([owner, entries]) => (

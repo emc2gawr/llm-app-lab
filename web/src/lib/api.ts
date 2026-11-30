@@ -720,6 +720,57 @@ export function fetchAuditStats(signal?: AbortSignal): Promise<AuditStats> {
   return request<AuditStats>("/admin/audit/stats", { signal })
 }
 
+/** 一条审计记录。字段与 `lab.audit.AuditEvent` 一一对应（`at` 是 UTC ISO 串）。 */
+export type AuditEvent = {
+  id: number | null
+  at: string
+  action: string
+  outcome: string
+  target: string
+  detail: string
+  request_id: string
+  data: Record<string, unknown>
+}
+
+/**
+ * 一页审计。
+ *
+ * `count` 是**本页条数**不是总数：后端刻意不数全表（审计表会一直长，
+ * `COUNT(*)` 在大表上会随历史线性变慢，而这个接口打开审计页就会调）。
+ * 想显示「共多少条」只能用 `AuditStats.counts` 求和 —— 那是 `GROUP BY` 的结果。
+ */
+export type AuditList = {
+  events: AuditEvent[]
+  count: number
+  has_more: boolean
+  /** 下一页游标（本页最后一条的 id）；`null` = 没有更早的了。 */
+  next_before_id: number | null
+}
+
+export type AuditQuery = {
+  action?: string
+  outcome?: string
+  target?: string
+  limit?: number
+  before_id?: number
+}
+
+export function fetchAudit(
+  query: AuditQuery = {},
+  signal?: AbortSignal
+): Promise<AuditList> {
+  return request<AuditList>("/admin/audit", {
+    query: {
+      action: query.action,
+      outcome: query.outcome,
+      target: query.target,
+      limit: query.limit,
+      before_id: query.before_id,
+    },
+    signal,
+  })
+}
+
 // ---------------------------------------------------------------------------
 // 模型目录与自定义 provider
 // ---------------------------------------------------------------------------
