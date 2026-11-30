@@ -97,7 +97,7 @@ def test_env_file_does_not_depend_on_which_file_exists(
     assert paths.env_file() == data / ".env"
 
     data.mkdir()
-    (data / ".env").write_text("LLM_API_KEY=x\n", encoding="utf-8")
+    (data / ".env").write_text("LAB_TEST=1\n", encoding="utf-8")
     assert paths.env_file() == data / ".env"
 
 
@@ -237,9 +237,7 @@ def test_platform_data_dir_never_creates_anything(tmp_path: Path) -> None:
 # ------------------------------------------------ 5) LAB_DATA_DIR 写进 .env 的守卫
 def _settings(**overrides: object) -> Settings:
     """构造不读 `.env` 的 Settings（和 `test_config_w4.py` 同一套手法）。"""
-    return Settings.model_validate(
-        {"LLM_API_KEY": "sk-test-hermetic", "_env_file": None, **overrides}
-    )
+    return Settings.model_validate({"_env_file": None, **overrides})
 
 
 def test_lab_data_dir_from_env_var_is_accepted(

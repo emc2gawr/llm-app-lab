@@ -104,6 +104,8 @@ SSE 里逐帧推工具轨迹，前端渲染成可折叠的步骤。
 
 **余额查询**（W13，可选）：给某个 provider 配上余额接口后，每次模型调用前后各读一次余额，用差值估算这次花了多少。快照落数据目录的 `data/balance.sqlite3`，使用量页显示「余额 / 近 N 小时花费」，设置页的 provider 行上点「余额」可现查一次。三种预设：`openai-billing`（one-api / new-api 类中转站：额度减已用）、`deepseek`（官方 `/user/balance`）、`custom`（自己填地址 + JSON 点路径 + 换算比例；以 `/` 开头的地址拼在 provider 的 API 地址后面）。单位只标 `usd` / `cny`，**不换算汇率**。查询失败静默降级（不影响聊天），页面加载时也不会去轮询别人的账单服务 —— 只有请求路径上的采样和手动点的那一下会打外部接口。快照保留 30 天，每 200 次写入顺带清一次过期行（不放在每次写入里，是为了别让并发请求在写锁上排队）。
 
+**价格表**（W13.1）：`src/lab/data/pricing.json` 记公开单价（每百万 token，USD），决定「这次花了多少钱」和界面上那个数是不是可信。查价先按 `provider/model` **全名**精确匹配，查不到再退到**裸模型名** —— provider id 是用户自己起的（`acme`、`commandcode`），同一个模型换个 id 不该让价格全丢；回退只剥一层 `/` 前缀、不做模糊匹配，全名命中永远优先（不同网关对同名模型收不同价时，写一条全名就覆盖）。当前收录 `deepseek/deepseek-flash` 加四条裸模型名（`claude-sonnet-4-5` / `claude-haiku-4-5` / `claude-opus-4-1` / `gpt-4o-mini`，公开牌价、采集于 2025-11，**可能已经变动**，条目里带 `price_source` 说明来源）。没收录的模型不编价格：`GET /v1/models` 标 `priced=false`，账本每条记录带 `cost_source`（`price_table` / `none`），「按模型」和「最近调用」两张表因此口径一致，都写「未收录价格」而不是 `$0.000000`。
+
 单次差值是**近似**的：余额 100 时 A、B 同时开始（两个 before 都读到 100），结束后 A 记 10、B 记 20，加起来 30，实际只花了 20。所以逐请求值标 `≈`，而「近 N 小时」用窗口首尾差，把并发合计进去才是准的；窗口内充过值时首尾差为负，界面显示「窗口内充值过」而不是负花费。
 
 **Web 控制台**：React 19 + Vite + Tailwind 4 + shadcn，构建产物挂在 `/app/`。四个页面：对话、知识库、检索、问答；模型提供商、向量与精排、MCP 服务器、使用量与账单全在设置弹窗里。可选 Token 鉴权，`API_TOKEN` 留空就完全不校验。
@@ -173,6 +175,8 @@ web/                     # React 控制台，构建产物挂到 /app/
 **为什么成本账本和指标不引库。** 需求只有四个计数器加一个直方图，而 Prometheus client 会带来一套自己的注册表和线程模型。手写就是个字符串拼接，十二档延迟桶手动维护，代价可控。
 
 **为什么未知模型不报错、点名失败才报错。** 第三方模型必然不在本地价格表里，原来对未知模型抛 `ConfigError` 会让新登记的第一个请求直接 502。现在 `try_estimate_cost()` 返回 `(0.0, False)`，`GET /v1/models` 里标 `priced=false`，账本里能看出「这条没被计价」而不是编一个价格。但**带 `/` 且不在已知 deployment 里的模型名一律 422 `unknown_model`** —— 这条是真的踩过坑：早期 `FallbackChain._ordered()` 匹配不上就返回全部 deployment，于是删掉一个 provider 之后，请求静默打到了 `.env` 里的默认上游，HTTP 200、内容正常、账记在别人的 key 上。带 `/` 就是显式点名，匹配不上必须报错。
+
+**为什么价格表要能退到裸模型名。** 价格是模型的属性，不是 provider 的属性：同一个 `claude-sonnet-4-5` 走官方、走 one-api、走你自起的 `my-relay`，单价是同一份公开牌价。如果只按 `provider/model` 全名查，用户每加一个网关就要把整张表抄一遍，改个 id 价格就全归零，界面上满屏「未收录价格」——那种「不知道」是配置造成的假象。所以查价按全名 → 裸名两级退，全名永远优先（个别网关加价时写一条全名覆盖它）。代价是「裸名条目」是一种全局默认值：两家网关对同名模型确实收不同价时，不写全名的那家会按默认价记账，这一点只能靠文档说清楚。
 
 **为什么检索页不能换 embedding 模型。** `chunks.embedding` 是 `vector(1024)`，存的是某一个模型的向量。请求时换模型，query 和库里的向量就不在同一个空间，余弦距离照样给数、照样 200，但排序是噪声。看起来正常的错答案比报错恶劣得多。生成用的模型可以换，那一层换 LLM 是安全的。
 
@@ -276,12 +280,12 @@ lab audit-stats                    # 按动作计数
 ## 测试
 
 ```bash
-uv run pytest                       # 2402 passed / 2 skipped（unit 1951 / api 431 / integration 20）
+uv run pytest                       # 2409 passed / 2 skipped（unit 1957 / api 432 / integration 20）
 uv run pytest --cov -q              # 带覆盖率，低于 60% 直接失败
 bash scripts/check.sh               # ruff check + ruff format --check + mypy + pytest --cov
 ```
 
-覆盖率现在 95.08%（`src/lab` 10542 语句 / 519 未覆盖）。门禁定 60 是防倒退的棘轮，不是质量刻度 —— 定 90 会逼出大量只调一行 getter 的假测试。
+覆盖率现在 95.08%（`src/lab` 10554 语句 / 519 未覆盖）。门禁定 60 是防倒退的棘轮，不是质量刻度 —— 定 90 会逼出大量只调一行 getter 的假测试。
 
 测试按层分目录：`tests/unit` 不碰 HTTP，`tests/api` 用 TestClient，`tests/integration` 走真实 httpx 传输层加 respx。HTTP 语义（超时映射、429/5xx 重试次数、SSE `[DONE]`、坏 JSON 修复）由 `tests/integration/test_http_semantics.py` 覆盖，断言的是真正发出去的请求体，不是 mock 收到了什么。
 

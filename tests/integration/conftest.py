@@ -75,7 +75,7 @@ def client_with(_fake_httpx: None) -> Callable[..., TestClient]:
             # 用真实存在的价格键，避免 MockProvider 的 estimate_cost 查不到价格；
             # provider 仍然是 mock，模型名只影响成本计算和响应字段。
             [Deployment(MockProvider(content=content), "deepseek/deepseek-flash")],
-            settings=Settings.model_validate({"LLM_API_KEY": "sk-test"}),
+            settings=Settings.model_validate({}),
         )
         app.dependency_overrides[get_client] = lambda: llm
         return TestClient(app)

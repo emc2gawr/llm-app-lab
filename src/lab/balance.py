@@ -181,7 +181,7 @@ def window(provider_id: str, *, since: float) -> dict[str, Any]:
     """
     with _connect() as conn:
         rows = conn.execute(
-            "SELECT at, amount, unit FROM balance_snapshots"
+            "SELECT at, amount, unit, kind FROM balance_snapshots"
             " WHERE provider_id = ? AND at >= ? ORDER BY at ASC",
             (provider_id, since),
         ).fetchall()
@@ -194,7 +194,9 @@ def window(provider_id: str, *, since: float) -> dict[str, Any]:
         "first": first["amount"],
         "last": last["amount"],
         "spent": round(spent, 8),
-        "samples": len(rows),
+        # 采样数只数请求自动留下的读数：手动点一次「余额」也是一次真实读数
+        # （所以首尾差要用它），但它不代表又发生了一次调用，数进去会让人误判流量。
+        "samples": sum(1 for row in rows if row["kind"] != "manual"),
         "recharged": spent < 0,
     }
 

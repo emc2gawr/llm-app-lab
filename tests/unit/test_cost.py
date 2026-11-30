@@ -54,8 +54,31 @@ def test_is_priced_true_for_known_model() -> None:
 
 
 def test_is_priced_false_for_unknown_model() -> None:
-    """自定义 provider 的模型天然不在价格表里 —— UI 要据此显示「未知」而不是 $0。"""
-    assert is_priced("acme/gpt-4o-mini") is False
+    """价格表里没有的模型 —— UI 要据此显示「未知」而不是 $0。"""
+    assert is_priced("acme/totally-made-up-model") is False
+
+
+def test_bare_model_name_falls_back_to_provider_agnostic_entry() -> None:
+    """provider id 是用户自起的，价格表按模型名收录 —— 全名查不到要能退到裸名，
+    否则同一个模型换个 provider id 价格就全丢了。"""
+    assert is_priced("my-relay/claude-sonnet-4-5") is True
+    # 1M prompt * $3/1M = $3.00
+    assert estimate_cost(
+        "my-relay/claude-sonnet-4-5", Usage(prompt_tokens=1_000_000, completion_tokens=0)
+    ) == pytest.approx(3.0)
+
+
+def test_exact_provider_key_wins_over_the_bare_name() -> None:
+    """两条都有时按全名取：不同 provider 对同名模型收不同价时能各自覆盖。"""
+    assert estimate_cost(
+        "deepseek/deepseek-flash", Usage(prompt_tokens=1_000_000, completion_tokens=0)
+    ) == pytest.approx(0.3)
+
+
+def test_bare_name_fallback_is_narrow_and_does_not_match_suffixes() -> None:
+    """回退只剥一层 `/` 前缀，不做模糊匹配 —— 别让 `deepseek-flash` 蹭到
+    `deepseek/deepseek-flash` 的价格，那样任何名字都可能「意外有价」。"""
+    assert is_priced("deepseek-flash") is False
 
 
 def test_try_estimate_cost_returns_cost_and_flag_for_known() -> None:
@@ -68,7 +91,7 @@ def test_try_estimate_cost_returns_cost_and_flag_for_known() -> None:
 def test_try_estimate_cost_swallows_unknown_model() -> None:
     """宽松版的全部意义：用户刚填的模型不该让第一次请求 502。"""
     cost, known = try_estimate_cost(
-        "acme/gpt-4o-mini", Usage(prompt_tokens=10, completion_tokens=5)
+        "acme/totally-made-up-model", Usage(prompt_tokens=10, completion_tokens=5)
     )
 
     assert known is False

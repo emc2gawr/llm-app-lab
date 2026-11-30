@@ -311,6 +311,11 @@ export type RecentUsage = {
   latency_ms: number
   total_tokens: number
   /**
+   * 成本从哪来（W13.1）：`price_table` = 价格表里有这个模型；`none` = 没收录，
+   * 界面要写「未收录价格」而不是 `$0.000000`。和 `ModelUsage` 同一个判断。
+   */
+  cost_source?: "price_table" | "none"
+  /**
    * 记账时刻（Unix 纪元秒）。
    *
    * 语义边界：流式那条记的是**收尾**时刻（usage 在最后一帧才拿到），不是首字时刻；

@@ -34,7 +34,7 @@ from lab.providers.mock import MockProvider
 
 
 def _settings() -> Settings:
-    return Settings.model_validate({"LLM_API_KEY": "sk-test"})
+    return Settings.model_validate({})
 
 
 def _client(provider: MockProvider) -> LLMClient:

@@ -42,7 +42,6 @@ def _hits(count: int) -> list[HybridHit]:
 
 def _settings(**overrides: Any) -> Settings:
     base: dict[str, Any] = {
-        "LLM_API_KEY": "sk-test-hermetic",
         "EMBEDDING_API_KEY": None,
         "OCR_API_KEY": None,
         "RERANK_API_KEY": None,

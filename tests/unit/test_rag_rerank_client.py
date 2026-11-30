@@ -202,7 +202,6 @@ async def test_from_settings_falls_back_to_embedding_key() -> None:
     )
     settings = Settings.model_validate(
         {
-            "LLM_API_KEY": "sk-test-hermetic",
             "EMBEDDING_API_KEY": "sk-emb-fallback",
             "RERANK_API_KEY": None,
         }

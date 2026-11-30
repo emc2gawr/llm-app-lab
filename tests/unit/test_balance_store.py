@@ -63,6 +63,19 @@ def test_window_spent_is_first_minus_last(db: Path) -> None:
     assert spend["recharged"] is False
 
 
+def test_window_samples_ignore_manual_readings(db: Path) -> None:
+    """手动点一次「余额」是真实读数（首尾差要用它），但不是一次调用，
+    数进采样会让人以为这段时间又跑了三次请求。"""
+    bal.record("acme", unit="usd", kind="manual", amount=100.0, at=1.0)
+    bal.record("acme", unit="usd", kind="before", amount=99.0, at=2.0)
+    bal.record("acme", unit="usd", kind="after", amount=98.0, at=3.0)
+
+    spend = bal.window("acme", since=0.0)
+    assert spend["samples"] == 2
+    assert spend["first"] == pytest.approx(100.0)
+    assert spend["spent"] == pytest.approx(2.0)
+
+
 def test_window_flags_a_top_up_instead_of_reporting_negative_spend(db: Path) -> None:
     """窗口内充值 → 首尾差变负。把负数硬掰成 0 会让「花了多少」看起来正常，
     但其实那段时间的数字全都不可用，界面要靠这个标记说人话。"""

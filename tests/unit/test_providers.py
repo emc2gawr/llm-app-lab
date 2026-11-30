@@ -18,14 +18,8 @@ from lab.providers.base import BaseProvider, LLMRequest, LLMResponse
 
 
 def _settings() -> Settings:
-    # 显式构造，不依赖 .env 里有没有真实 key
-    return Settings.model_validate(
-        {
-            "LLM_API_KEY": "sk-test",
-            "LLM_BASE_URL": "https://example.com",
-            "LLM_MODEL": "deepseek-flash",
-        }
-    )
+    # 显式构造，不依赖 .env 里有没有真实 key（W12 起模型与密钥都不在 .env 里）
+    return Settings.model_validate({})
 
 
 class _FakeResponse:

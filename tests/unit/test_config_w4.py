@@ -21,7 +21,7 @@ def _settings(**overrides: object) -> Settings:
     两个刻意的选择：
 
     - 走 `model_validate(dict)` 而不是直接构造：`BaseSettings` 的 `__init__` 签名用的是
-      大写别名（`LLM_API_KEY`），直接 `Settings(llm_api_key=...)` 会让 mypy 报 call-arg，
+      大写别名（`DATABASE_URL`），直接 `Settings(database_url=...)` 会让 mypy 报 call-arg，
       而 `model_validate` 只校验传进来的 dict，不碰签名。
     - 也因此**不读 .env**：否则同一个测试在开发机和 CI 上跑出两种结果，
       "默认值对不对"就测试不出来了。
@@ -29,9 +29,7 @@ def _settings(**overrides: object) -> Settings:
     # `"_env_file": None` 是关键：`model_validate` 默认仍会读 `.env`，
     # 于是 `.env` 一改成 EMBEDDING_PROVIDER=local，这里的断言就跟着漂。
     # 显式关掉 env_file 才让「不读 .env」这句承诺真正成立。
-    return Settings.model_validate(
-        {"LLM_API_KEY": "sk-test-hermetic", "_env_file": None, **overrides}
-    )
+    return Settings.model_validate({"_env_file": None, **overrides})
 
 
 def test_w4_defaults_match_frozen_decisions() -> None:

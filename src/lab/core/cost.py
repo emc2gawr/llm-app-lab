@@ -51,15 +51,33 @@ def _pricing() -> dict[str, Any]:
     return data
 
 
+def _candidate_keys(model: str) -> list[str]:
+    """查价格时依次尝试的键：先全名，再去掉首个 `/` 前面的 provider 前缀。
+
+    为什么要回退：provider id 是用户自己起的（`acme`、`my-relay`），而
+    `src/lab/data/pricing.json` 里给的是**模型**的公开单价。只按全名查意味着
+    同一张表对每个自定义 provider 都要抄一遍，且用户改个 id 价格就全丢了。
+    回退规则很窄：只剥一层前缀、不做模糊匹配，全名命中永远优先（不同 provider
+    对同名模型收不同价时，按全名写一条就覆盖）。
+    """
+    keys = [model]
+    if "/" in model:
+        tail = model.split("/", 1)[1]
+        if tail != model:
+            keys.append(tail)
+    return keys
+
+
 def get_price(model: str) -> dict[str, Any]:
-    """按 `provider/model` 全名取价格条目；没有就抛 ConfigError。"""
-    try:
-        return _pricing()[model]
-    except KeyError as exc:
-        raise ConfigError(
-            f"未知模型: {model}",
-            detail="价格表里没有这个 provider/model（注意前缀要和 provider 一致）",
-        ) from exc
+    """按 `provider/model` 全名取价格条目，查不到再按裸模型名查；都没有就抛 ConfigError。"""
+    table = _pricing()
+    for key in _candidate_keys(model):
+        if key in table:
+            return table[key]
+    raise ConfigError(
+        f"未知模型: {model}",
+        detail="价格表里没有这个 provider/model，也没有同名的裸模型条目（注意前缀要和 provider 一致）",
+    )
 
 
 def estimate_cost(model: str, usage: Usage) -> float:

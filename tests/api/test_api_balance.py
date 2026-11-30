@@ -213,7 +213,7 @@ def test_usage_buckets_report_where_the_cost_came_from() -> None:
         UsageRecord(
             request_id="req-2",
             route="/v1/chat/completions",
-            model="claude-sonnet-4-5",
+            model="mystery-model-v9",
             provider="acme",
             prompt_tokens=10,
             completion_tokens=5,
@@ -225,7 +225,7 @@ def test_usage_buckets_report_where_the_cost_came_from() -> None:
 
     by_model = ledger.snapshot(recent=0)["by_model"]
     assert by_model["gpt-4o-mini"]["cost_source"] == "price_table"
-    assert by_model["claude-sonnet-4-5"]["cost_source"] == "none"
+    assert by_model["mystery-model-v9"]["cost_source"] == "none"
 
 
 def _chat_response() -> httpx.Response:

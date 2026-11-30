@@ -30,7 +30,7 @@ class _FakeSession:
 
 
 def _settings() -> Settings:
-    return Settings.model_validate({"LLM_API_KEY": "sk-test", "EMBEDDING_API_KEY": ""})
+    return Settings.model_validate({"EMBEDDING_API_KEY": ""})
 
 
 def _existing(chunk_size: int | None = None) -> object:

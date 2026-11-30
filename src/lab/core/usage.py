@@ -23,6 +23,7 @@ from collections import deque
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
+from lab.core.cost import is_priced
 from lab.core.logging import get_logger
 
 logger = get_logger("lab.core.usage")
@@ -63,6 +64,10 @@ class UsageRecord:
         data["total_tokens"] = self.total_tokens
         # 成本很小，保留 10 位小数，避免 JSON 里被截成 0。
         data["cost_usd"] = round(self.cost_usd, 10)
+        # 成本从哪来，和 `by_model` 桶用同一个判断，避免同一页两张表口径不一致。
+        data["cost_source"] = (
+            "price_table" if is_priced(f"{self.provider}/{self.model}") else "none"
+        )
         return data
 
 
@@ -83,7 +88,7 @@ class UsageLedger:
         self._completion_tokens = 0
         self._cached_tokens = 0
         self._cost_usd = 0.0
-        self._by_model: dict[str, dict[str, int | float]] = {}
+        self._by_model: dict[str, dict[str, Any]] = {}
 
     def record(self, record: UsageRecord) -> None:
         """记一次成功调用；同时打一行带 request_id 的结构化日志。"""
@@ -103,6 +108,7 @@ class UsageLedger:
                     "completion_tokens": 0,
                     "cached_tokens": 0,
                     "cost_usd": 0.0,
+                    "cost_source": "none",
                 },
             )
             bucket["requests"] = int(bucket["requests"]) + 1
@@ -112,6 +118,11 @@ class UsageLedger:
             )
             bucket["cached_tokens"] = int(bucket["cached_tokens"]) + record.cached_tokens
             bucket["cost_usd"] = float(bucket["cost_usd"]) + record.cost_usd
+            # 价格来源：只要有一次请求的模型在价格表里，这个桶就算「有价」。
+            # 用价格表判断而不是用 `cost_usd > 0`：0.000000 既可能是「没价格」
+            # 也可能是「tokens 太少」，但界面需要区分这两件事。
+            if is_priced(f"{record.provider}/{record.model}"):
+                bucket["cost_source"] = "price_table"
 
         # 放在锁外：日志 I/O 不应阻塞其他请求记账。
         # message 保留人读文本；extra 提供机器可检索的字段，JSON 模式下会平铺到顶层。
@@ -152,11 +163,9 @@ class UsageLedger:
                 model: {
                     **bucket,
                     "cost_usd": round(float(bucket["cost_usd"]), 10),
-                    # 成本从哪来：`price_table` = 价格表里有这个模型；`none` = 没收录，
-                    # 界面必须显示「未收录价格」而不是一个看起来确定的 $0.000000。
-                    # 判断依据是累计成本 > 0：为 0 只可能是「没价格」或「真的一分没花」，
-                    # 而两者在界面上都该按「未知」处理，这比多存一个字段更省。
-                    "cost_source": "price_table" if float(bucket["cost_usd"]) > 0 else "none",
+                    # 成本从哪来（`price_table` / `none`）在 `record()` 里按价格表
+                    # 写好存在桶里，这里只负责透出；界面靠它区分「$0」和「没收录」。
+                    "cost_source": bucket.get("cost_source", "none"),
                 }
                 for model, bucket in self._by_model.items()
             }

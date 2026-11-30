@@ -32,6 +32,26 @@ def _record(
     )
 
 
+def test_to_dict_marks_where_the_cost_came_from() -> None:
+    """最近调用表也要能区分「有价」和「没收录」：同一页两张表口径必须一致。"""
+    assert _record().to_dict()["cost_source"] == "price_table"
+
+    unpriced = _record(model="mystery-model-v9")
+    assert unpriced.to_dict()["cost_source"] == "none"
+
+
+def test_cost_source_follows_the_price_table_not_the_amount() -> None:
+    """$0.000000 既可能是「没价格」也可能是「tokens 太少」，判断必须看价格表；
+    反过来，没收录的模型真的花了钱，也不能被写成 `price_table`。"""
+    ledger = UsageLedger()
+    ledger.record(_record(request_id="req-a", cost_usd=0.0))
+    ledger.record(_record(request_id="req-b", model="mystery-model-v9", cost_usd=0.5))
+
+    by_model = ledger.snapshot(recent=0)["by_model"]
+    assert by_model["deepseek/deepseek-flash"]["cost_source"] == "price_table"
+    assert by_model["mystery-model-v9"]["cost_source"] == "none"
+
+
 def test_ledger_aggregates_tokens_cost_and_models() -> None:
     """累计值、按模型分组、最近明细都要正确。"""
     ledger = UsageLedger()

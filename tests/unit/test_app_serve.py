@@ -380,7 +380,7 @@ def test_run_serve_fails_when_web_assets_missing(
 ) -> None:
     data = isolated / "data"
     data.mkdir()
-    (data / ".env").write_text("LLM_API_KEY=x\n", encoding="utf-8")
+    (data / ".env").write_text("LAB_TEST=1\n", encoding="utf-8")
 
     code = sv.run_serve(_ns())
 
@@ -409,7 +409,7 @@ def test_run_serve_fails_when_compose_missing(
     """`--no-db` 之外的路径上，compose.yaml 缺失要报清楚是「包不完整」。"""
     data = isolated / "data"
     data.mkdir()
-    (data / ".env").write_text("LLM_API_KEY=x\n", encoding="utf-8")
+    (data / ".env").write_text("LAB_TEST=1\n", encoding="utf-8")
     web = isolated / "web"
     web.mkdir()
     (web / "index.html").write_text("<html></html>", encoding="utf-8")
@@ -426,7 +426,7 @@ def test_run_serve_stops_container_when_db_prep_fails(
     """我们自己拉起来但没就绪的容器要停掉：留着一个非健康容器会让下次启动困惑。"""
     data = isolated / "data"
     data.mkdir()
-    (data / ".env").write_text("LLM_API_KEY=x\n", encoding="utf-8")
+    (data / ".env").write_text("LAB_TEST=1\n", encoding="utf-8")
     web = isolated / "web"
     web.mkdir()
     (web / "index.html").write_text("<html></html>", encoding="utf-8")
@@ -449,7 +449,7 @@ def test_run_serve_does_not_stop_container_it_did_not_start(
     """数据库是别人启的（started_db=False）时，退出路径里绝对不能停它。"""
     data = isolated / "data"
     data.mkdir()
-    (data / ".env").write_text("LLM_API_KEY=x\n", encoding="utf-8")
+    (data / ".env").write_text("LAB_TEST=1\n", encoding="utf-8")
     web = isolated / "web"
     web.mkdir()
     (web / "index.html").write_text("<html></html>", encoding="utf-8")
@@ -480,7 +480,7 @@ def test_run_serve_fails_when_no_free_port(
 ) -> None:
     data = isolated / "data"
     data.mkdir()
-    (data / ".env").write_text("LLM_API_KEY=x\n", encoding="utf-8")
+    (data / ".env").write_text("LAB_TEST=1\n", encoding="utf-8")
     web = isolated / "web"
     web.mkdir()
     (web / "index.html").write_text("<html></html>", encoding="utf-8")
@@ -501,7 +501,7 @@ def test_run_serve_warns_when_port_changed(
     """自动换端口时必须说一声，否则用户按自己记的 8000 打开会打不开。"""
     data = isolated / "data"
     data.mkdir()
-    (data / ".env").write_text("LLM_API_KEY=x\n", encoding="utf-8")
+    (data / ".env").write_text("LAB_TEST=1\n", encoding="utf-8")
     web = isolated / "web"
     web.mkdir()
     (web / "index.html").write_text("<html></html>", encoding="utf-8")
@@ -527,7 +527,7 @@ def test_run_serve_no_db_skips_database_entirely(
     """`--no-db` 时不许碰 compose / 迁移 —— 这就是纯聊天模式的定义。"""
     data = isolated / "data"
     data.mkdir()
-    (data / ".env").write_text("LLM_API_KEY=x\n", encoding="utf-8")
+    (data / ".env").write_text("LAB_TEST=1\n", encoding="utf-8")
     web = isolated / "web"
     web.mkdir()
     (web / "index.html").write_text("<html></html>", encoding="utf-8")
@@ -563,7 +563,7 @@ def test_run_serve_returns_one_on_startup_timeout(
     """uvicorn 起不来（端口在 bind 那一刻被抢）时必须退出 1，不能挂着。"""
     data = isolated / "data"
     data.mkdir()
-    (data / ".env").write_text("LLM_API_KEY=x\n", encoding="utf-8")
+    (data / ".env").write_text("LAB_TEST=1\n", encoding="utf-8")
     web = isolated / "web"
     web.mkdir()
     (web / "index.html").write_text("<html></html>", encoding="utf-8")
@@ -588,7 +588,7 @@ def test_run_serve_swallows_keyboard_interrupt(
     """Ctrl+C 走的是 KeyboardInterrupt 分支；必须返回 0（用户主动退出不是错误）。"""
     data = isolated / "data"
     data.mkdir()
-    (data / ".env").write_text("LLM_API_KEY=x\n", encoding="utf-8")
+    (data / ".env").write_text("LAB_TEST=1\n", encoding="utf-8")
     web = isolated / "web"
     web.mkdir()
     (web / "index.html").write_text("<html></html>", encoding="utf-8")
@@ -624,7 +624,7 @@ def _ready_sandbox(isolated: Path) -> None:
     """把前置检查要的三样东西造好，让流程能走到数据库 / 端口 / 退出清理部分。"""
     data = isolated / "data"
     data.mkdir(exist_ok=True)
-    (data / ".env").write_text("LLM_API_KEY=x\n", encoding="utf-8")
+    (data / ".env").write_text("LAB_TEST=1\n", encoding="utf-8")
     web = isolated / "web"
     web.mkdir(exist_ok=True)
     (web / "index.html").write_text("<html></html>", encoding="utf-8")

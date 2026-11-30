@@ -273,9 +273,19 @@ def test_models_lists_custom_models_in_file_order(client: TestClient) -> None:
     assert ids == ["acme/gpt-4o-mini", "acme/gpt-4o"]
 
 
-def test_models_marks_unpriced_models(client: TestClient) -> None:
-    """自定义模型天然不在价格表里，UI 要显示「未知」而不是 $0.000000。"""
+def test_models_marks_models_with_a_known_public_price(client: TestClient) -> None:
+    """provider id 是用户自起的，价格表按模型名收录 —— `acme/gpt-4o-mini` 也要判有价，
+    否则同一张表换个 provider id 就全变「未收录价格」。"""
     _create(client)
+
+    entry = client.get("/v1/models").json()["data"][0]
+
+    assert entry["priced"] is True
+
+
+def test_models_marks_truly_unknown_models_as_unpriced(client: TestClient) -> None:
+    """价格表里彻底没有的模型，UI 要显示「未知」而不是 $0.000000。"""
+    _create(client, models=["mystery-model-v9"])
 
     entry = client.get("/v1/models").json()["data"][0]
 

@@ -81,7 +81,6 @@ class _FakeClient:
 def _settings(**overrides: Any) -> Settings:
     """显式构造，不读 `.env`（否则开发机与 CI 结果不同）。"""
     base: dict[str, Any] = {
-        "LLM_API_KEY": "sk-test-hermetic",
         "EMBEDDING_API_KEY": None,
         "OCR_API_KEY": None,
         "RERANK_API_KEY": None,

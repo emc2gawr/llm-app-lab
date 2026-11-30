@@ -62,7 +62,6 @@ def _body(count: int, *, dim: int = _DIM, reverse: bool = False) -> dict[str, ob
 
 def _settings(**overrides: object) -> Settings:
     payload: dict[str, object] = {
-        "LLM_API_KEY": "sk-test-hermetic",
         "EMBEDDING_API_KEY": None,
     }
     payload.update(overrides)

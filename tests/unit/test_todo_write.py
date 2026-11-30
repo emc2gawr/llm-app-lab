@@ -348,7 +348,7 @@ def test_invoke_missing_argument_names_the_field() -> None:
 
 
 def _settings() -> Settings:
-    return Settings.model_validate({"LLM_API_KEY": "sk-test"})
+    return Settings.model_validate({})
 
 
 async def _collect(client: LLMClient, registry: ToolRegistry) -> list[AgentEvent]:

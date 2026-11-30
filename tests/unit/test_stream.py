@@ -26,13 +26,7 @@ from lab.providers.openai_compat import OpenAICompatProvider
 
 
 def _settings() -> Settings:
-    return Settings.model_validate(
-        {
-            "LLM_API_KEY": "sk-test",
-            "LLM_BASE_URL": "https://example.com",
-            "LLM_MODEL": "deepseek-flash",
-        }
-    )
+    return Settings.model_validate({})
 
 
 class _FakeStreamResponse:

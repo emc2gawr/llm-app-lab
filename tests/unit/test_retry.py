@@ -22,7 +22,7 @@ MODEL = "deepseek/deepseek-flash"
 
 
 def _settings() -> Settings:
-    return Settings.model_validate({"LLM_API_KEY": "sk-test"})
+    return Settings.model_validate({})
 
 
 def _request() -> LLMRequest:

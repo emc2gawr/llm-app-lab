@@ -179,7 +179,7 @@ function RecentRows({ recent }: { recent: RecentUsage[] }) {
               {formatMs(row.latency_ms)}
             </TableCell>
             <TableCell className="py-1.5 text-right tabular-nums">
-              {costText(row.cost_usd, row.total_tokens)}
+              {costText(row.cost_usd, row.total_tokens, row.cost_source)}
             </TableCell>
           </TableRow>
         ))}
