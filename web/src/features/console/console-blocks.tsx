@@ -33,8 +33,10 @@ import { cn } from "@/lib/utils"
 
 /**
  * 页面顶部工具条：左边一句话说清这页是什么，右边「刷新 + 更新时间」。
+ * 右侧还可以塞一个 `actions`（渠道页的「新建渠道」主按钮）：它和刷新按钮
+ * 同一行，比塞进正文更早被看到 —— 与 new-api 的页头主按钮位置一致。
  *
- * 五页都用同一份，改一次全站一致 —— 之前每页各写一遍，
+ * 七个页面都用同一份，改一次全站一致 —— 之前每页各写一遍，
  * 时间戳的灰阶和按钮的尺寸已经漂过一次了。
  */
 export function ConsoleToolbar({
@@ -42,35 +44,41 @@ export function ConsoleToolbar({
   busy,
   onRefresh,
   fetchedAt,
+  actions,
 }: {
   description: ReactNode
   busy: boolean
   onRefresh: () => void
   /** 毫秒时间戳；`null` 表示还没成功拉过数据。 */
   fetchedAt: number | null
+  /** 页面级动作（主按钮），排在「刷新」左边。 */
+  actions?: ReactNode
 }) {
   return (
     <div className="flex items-start justify-between gap-4">
       <p className="min-w-0 text-xs leading-relaxed text-muted-foreground">
         {description}
       </p>
-      <div className="flex shrink-0 flex-col items-end gap-1">
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          onClick={onRefresh}
-          disabled={busy}
-          className="h-7 px-2.5 text-[11px]"
-        >
-          <RefreshCwIcon className="size-3.5" aria-hidden="true" />
-          刷新
-        </Button>
-        <p className="font-mono text-[11px] tabular-nums text-muted-foreground/60">
-          {fetchedAt === null
-            ? "尚未更新"
-            : `更新于 ${formatUnixTime(Math.floor(fetchedAt / 1000))}`}
-        </p>
+      <div className="flex shrink-0 items-center gap-2">
+        {actions}
+        <div className="flex flex-col items-end gap-1">
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={onRefresh}
+            disabled={busy}
+            className="h-7 px-2.5 text-[11px]"
+          >
+            <RefreshCwIcon className="size-3.5" aria-hidden="true" />
+            刷新
+          </Button>
+          <p className="font-mono text-[11px] tabular-nums text-muted-foreground/60">
+            {fetchedAt === null
+              ? "尚未更新"
+              : `更新于 ${formatUnixTime(Math.floor(fetchedAt / 1000))}`}
+          </p>
+        </div>
       </div>
     </div>
   )

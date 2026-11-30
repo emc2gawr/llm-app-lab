@@ -44,6 +44,13 @@ export type UseProviderFormOptions = {
   discoverSaved: DiscoverSaved
   discoverDraft: DiscoverDraft
   onSaved: () => void
+  /**
+   * 保存失败的额外通知（可选）。
+   *
+   * 用来区分「输入错了」（422，留在表单上改）与「目标没了」（404，该关掉
+   * 表单刷新）。错误文案本身仍然由 `saveError` 显示，这里只做副作用。
+   */
+  onSaveError?: (error: unknown) => void
 }
 
 /**
@@ -131,6 +138,7 @@ export function useProviderForm({
   discoverSaved,
   discoverDraft,
   onSaved,
+  onSaveError,
 }: UseProviderFormOptions): ProviderFormApi {
   const creating = mode === "create"
 
@@ -307,6 +315,7 @@ export function useProviderForm({
       onSaved()
     } catch (error: unknown) {
       setSaveError(messageOf(error))
+      onSaveError?.(error)
     } finally {
       setSaving(false)
     }

@@ -11,19 +11,27 @@
  * - `GET /admin/balance`：旁路，余额概览（读本地样本，不打外部账单接口）。
  *   拉不到就降级成 null，渠道列表照常显示 —— 余额是「有更好」的信息。
  *
- * 注意：这一页**只读**。增删改渠道与「模型发现」都在 P2 的表单里做，
- * 这里不放写操作，也就不需要跟表单共用状态。
+ * 写操作（新建 / 编辑 / 删除）在 P2 的 `provider-write.tsx` 抽屉里：
+ * 那个文件是懒加载的独立 chunk，表单状态不经过这里 —— 但表单的「获取可用
+ * 模型」需要两个发现函数，签名与设置页 `useProviders()` 完全一致，所以从
+ * 这里透出去，省得页面自己再 import 一层 `lib/api`。
  */
 
 import { useCallback, useEffect, useState } from "react"
 
 import {
   ApiError,
+  discoverDraftProviderModels,
+  discoverProviderModels,
   fetchBalanceOverview,
   fetchProviders,
   type BalanceOverview,
   type ProviderListResponse,
 } from "@/lib/api"
+import type {
+  DiscoverDraft,
+  DiscoverSaved,
+} from "@/features/provider-form/use-provider-form"
 
 export type ProvidersData = {
   providers: ProviderListResponse
@@ -85,5 +93,15 @@ export function useConsoleProviders() {
     setNonce((current) => current + 1)
   }, [])
 
-  return { state, refresh }
+  // 与设置页 `useProviders()` 同签名：表单 hook 只认这两个形状。
+  const discoverSaved = useCallback<DiscoverSaved>(
+    (providerId) => discoverProviderModels(providerId),
+    []
+  )
+  const discoverDraft = useCallback<DiscoverDraft>(
+    (input) => discoverDraftProviderModels(input),
+    []
+  )
+
+  return { state, refresh, discoverSaved, discoverDraft }
 }
