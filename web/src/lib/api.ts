@@ -18,6 +18,15 @@
 
 const TOKEN_STORAGE_KEY = "lab.apiToken"
 
+/**
+ * 任何受保护请求收到 401 时广播的事件名。
+ *
+ * 为什么用浏览器事件而不是 React context：`request()` 是纯函数、跑在组件树之外，
+ * 拿不到 hook；而 401 的处理方只有一个（控制台的令牌门）。用事件把两者解耦，
+ * 比在 api 层塞一个全局回调变量干净。聊天页不监听它，行为不变。
+ */
+export const TOKEN_CHALLENGE_EVENT = "lab:token-challenge"
+
 // ---------------------------------------------------------------------------
 // 类型：与后端 Pydantic 模型一一对应，字段名不做任何改名。
 // 改这里的字段名前，先确认后端真的改了——否则是静默 undefined。
@@ -624,6 +633,11 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
   }
 
   if (!response.ok) {
+    if (response.status === 401) {
+      // 令牌没带或不对：广播出去，控制台的令牌门退回输入状态。
+      // P1 之后每个页面都会发请求，逐个 catch 必然漏，这里一处解决。
+      window.dispatchEvent(new Event(TOKEN_CHALLENGE_EVENT))
+    }
     throw await toApiError(response)
   }
 
