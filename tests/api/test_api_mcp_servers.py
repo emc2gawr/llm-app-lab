@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -16,6 +17,7 @@ from unittest.mock import patch
 import pytest
 from fastapi.testclient import TestClient
 
+from lab import audit
 from lab.api.main import create_app
 from lab.mcp import config as mc
 
@@ -25,6 +27,8 @@ def isolated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """把 servers_path 指到 tmp，别碰开发机上的真实配置。"""
     target = tmp_path / "mcp-servers.json"
     monkeypatch.setattr(mc, "servers_path", lambda: target)
+    # 写操作现在会落审计，同 provider 测试一样隔离到本用例的临时库。
+    monkeypatch.setattr(audit, "database_path", lambda: tmp_path / "audit.sqlite3")
     yield
 
 
@@ -464,3 +468,74 @@ def test_list_still_works_without_a_manager(client: TestClient) -> None:
     _create(client)
     del client.app.state.mcp_manager  # type: ignore[attr-defined]
     assert client.get("/admin/mcp-servers").json()["servers"][0]["diagnostic"] is None
+
+
+# ------------------------------------------------------------------ J1 审计
+
+
+def _config_changes(client: TestClient, target: str) -> list[dict[str, Any]]:
+    body = client.get(
+        "/admin/audit",
+        params={"action": "config.change", "target": target, "limit": 50},
+    ).json()
+    events: list[dict[str, Any]] = body["events"]
+    return events
+
+
+def test_create_records_config_change_and_hides_env(client: TestClient) -> None:
+    _create(client, env={"API_KEY": "sk-mcp-secret-9999"})
+
+    (event,) = _config_changes(client, "fs")
+
+    assert event["action"] == "config.change"
+    assert event["outcome"] == "ok"
+    assert "新增 MCP 服务器 fs" in event["detail"]
+    assert "env" in event["data"]["fields"]
+    assert event["data"]["env"] == "set"
+    dumped = json.dumps(event, ensure_ascii=False)
+    # 红线：env 里的密钥与命令参数都不许进审计
+    assert "sk-mcp-secret-9999" not in dumped
+    assert "server-filesystem" not in dumped
+
+
+def test_update_records_touched_fields_and_env_flag(client: TestClient) -> None:
+    _create(client)
+
+    assert client.patch("/admin/mcp-servers/fs", json={"label": "改名"}).status_code == 200
+    latest = _config_changes(client, "fs")[0]
+    assert latest["data"]["fields"] == ["label"]
+    assert latest["data"]["env"] == "unchanged"
+
+    assert client.patch("/admin/mcp-servers/fs", json={"env": {}}).status_code == 200
+    latest = _config_changes(client, "fs")[0]
+    assert latest["data"]["fields"] == ["env"]
+    assert latest["data"]["env"] == "set"
+
+
+def test_delete_records_config_change(client: TestClient) -> None:
+    _create(client)
+
+    assert client.delete("/admin/mcp-servers/fs").status_code == 200
+
+    latest = _config_changes(client, "fs")[0]
+    assert "删除 MCP 服务器 fs" in latest["detail"]
+    assert latest["data"]["fields"] == []
+
+
+def test_probe_is_not_a_config_change(client: TestClient) -> None:
+    _create(client)
+
+    client.post("/admin/mcp-servers/fs/probe")
+
+    # probe 是读探测（跑一次连接看工具列表），不落 config.change
+    assert len(_config_changes(client, "fs")) == 1
+
+
+def test_rejected_writes_do_not_record(client: TestClient) -> None:
+    _create(client)
+    before = len(_config_changes(client, "fs"))
+
+    assert client.post("/admin/mcp-servers", json={"id": "fs", "command": "npx"}).status_code == 409
+    assert client.patch("/admin/mcp-servers/nope", json={"label": "x"}).status_code == 404
+
+    assert len(_config_changes(client, "fs")) == before

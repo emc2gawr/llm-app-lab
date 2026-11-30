@@ -31,6 +31,7 @@ from typing import Annotated, Any
 from fastapi import Depends, FastAPI, Path, Request, status
 from pydantic import BaseModel, Field
 
+from lab import audit
 from lab.api.auth import require_token
 from lab.core.errors import AppError, ConfigError
 from lab.mcp import config as mc
@@ -223,6 +224,19 @@ def register_mcp_routes(app: FastAPI) -> None:
             )
         mc.upsert(config)
         reload_error = await _reload_quietly(request)
+        fields = sorted(payload.model_fields_set)
+        audit.record(
+            "config.change",
+            outcome="ok",
+            target=config.id,
+            detail=(
+                f"新增 MCP 服务器 {config.id}（字段：{'、'.join(fields)}）"
+                if fields
+                else f"新增 MCP 服务器 {config.id}（无字段）"
+            ),
+            # env 里可能装着 API 密钥：只记「这次带没带 env」，字段名之外一律不记值。
+            data={"fields": fields, "env": "set" if config.env else "unchanged"},
+        )
         return {"server": config.to_public(), "reload_error": reload_error}
 
     @app.patch(
@@ -254,6 +268,20 @@ def register_mcp_routes(app: FastAPI) -> None:
         _validate(merged)
         mc.upsert(merged)
         reload_error = await _reload_quietly(request)
+        fields = sorted(payload.model_fields_set)
+        audit.record(
+            "config.change",
+            outcome="ok",
+            target=merged.id,
+            detail=(
+                f"修改 MCP 服务器 {merged.id}（字段：{'、'.join(fields)}）"
+                if fields
+                else f"修改 MCP 服务器 {merged.id}（空提交）"
+            ),
+            # env 的三种语义（不传/空字典/非空）在这里压成两档：
+            # 「动了 env」与「没动 env」。具体值不进审计。
+            data={"fields": fields, "env": "set" if payload.env is not None else "unchanged"},
+        )
         return {"server": merged.to_public(), "reload_error": reload_error}
 
     @app.delete(
@@ -269,6 +297,13 @@ def register_mcp_routes(app: FastAPI) -> None:
         if not mc.delete(server_id):
             raise McpServerNotFoundError(f"MCP 服务器不存在: {server_id}")
         reload_error = await _reload_quietly(request)
+        audit.record(
+            "config.change",
+            outcome="ok",
+            target=server_id,
+            detail=f"删除 MCP 服务器 {server_id}",
+            data={"fields": []},
+        )
         return {"deleted": server_id, "reload_error": reload_error}
 
     @app.post(
