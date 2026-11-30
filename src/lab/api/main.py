@@ -911,6 +911,8 @@ def create_app(
                     # 显式模型优先（不传 = 默认部署，与之前完全一致）；
                     # 未知模型不报错，靠 FallbackChain 退回默认部署。
                     model=payload.model,
+                    # None = 不表态（与之前完全一致）；False = 请上游关思考。
+                    thinking=payload.thinking,
                 )
             except ContextWindowExceeded:
                 # 输入超过窗口：压短历史再发一次。只重试一次 —— 压完还超通常是
@@ -932,6 +934,7 @@ def create_app(
                     temperature=payload.temperature,
                     max_tokens=payload.max_tokens,
                     model=payload.model,
+                    thinking=payload.thinking,
                 )
             _record_usage(ledger, request_id, "/v1/chat/completions", result)
             return ChatCompletionResponse(
@@ -983,6 +986,7 @@ def create_app(
                 max_tokens=payload.max_tokens,
                 on_usage=captured_usage.append,
                 model=payload.model,
+                thinking=payload.thinking,
             )
 
         iterator = _start_stream(messages)

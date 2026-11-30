@@ -61,6 +61,7 @@ class _CompactionClient:
         temperature: float = 0.7,
         max_tokens: int | None = None,
         model: str | None = None,
+        thinking: bool | None = None,
     ) -> LLMResponse:
         assert isinstance(prompt, list)
         if _is_summary_request(prompt):
@@ -109,6 +110,7 @@ class _CompactionStreamClient:
         temperature: float = 0.7,
         max_tokens: int | None = None,
         model: str | None = None,
+        thinking: bool | None = None,
     ) -> LLMResponse:
         """压缩器走的是 `complete`，流式端点也要支持。"""
         assert isinstance(prompt, list)
@@ -129,6 +131,7 @@ class _CompactionStreamClient:
         max_tokens: int | None = None,
         on_usage: UsageCallback | None = None,
         model: str | None = None,
+        thinking: bool | None = None,
     ) -> Any:
         # 必须是生成器：真实客户的 `client.stream()` 也是生成器，错误在第一次
         # `next()` 时才抛 —— 端点代码正是靠这个才来得及改状态码。

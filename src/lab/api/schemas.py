@@ -33,6 +33,14 @@ class ChatCompletionRequest(BaseModel):
     temperature: float = Field(default=0.7, ge=0.0, le=2.0, description="采样温度")
     max_tokens: int | None = Field(default=None, ge=1, description="最大生成 token 数")
     stream: bool = Field(default=False, description="true 时走 SSE 流式返回")
+    # 关思考：推理模型默认先输出一段思考再给正文，前端把这段也展示了；
+    # 不想付这份钱/时间时传 false，服务端会请求上游别思考。
+    #   None（默认）= 不表态，行为与之前完全一致；
+    #   False       = 关（上游不认这个参数时自动退回不关，不会报错）。
+    thinking: bool | None = Field(
+        default=None,
+        description="false 时请求上游关掉思考（只对推理模型有意义）",
+    )
     # ---- 对话模式的长上下文 ----
     # 上一次响应里 `compaction.summary` 的值。服务端会把它插在 system 之后、
     # 正文之前，让模型知道「早期轮次发生了什么」。

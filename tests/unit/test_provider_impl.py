@@ -21,8 +21,8 @@ def _provider() -> OpenAICompatProvider:
     return OpenAICompatProvider(base_url="https://api.deepseek.com", api_key="sk-test")
 
 
-def _request(model: str = "deepseek/deepseek-flash") -> LLMRequest:
-    return LLMRequest(messages=[{"role": "user", "content": "hi"}], model=model)
+def _request(model: str = "deepseek/deepseek-flash", *, thinking: bool | None = None) -> LLMRequest:
+    return LLMRequest(messages=[{"role": "user", "content": "hi"}], model=model, thinking=thinking)
 
 
 def test_parse_model_with_prefix() -> None:
@@ -189,3 +189,31 @@ def test_mock_provider_scripted_tool_rounds(monkeypatch: pytest.MonkeyPatch) -> 
     assert second.tool_calls is None
     assert second.content == "最终答案"
     assert second.finish_reason == "stop"
+
+
+def test_request_body_carries_thinking_disabled() -> None:
+    """关思考要变成上游认识的 `{"type": "disabled"}`；不表态时一个字都不加。"""
+    provider = _provider()
+
+    _, _, body = provider.build_request(_request(thinking=False))
+    assert body["thinking"] == {"type": "disabled"}
+
+    _, _, body = provider.build_request(_request())
+    assert "thinking" not in body
+
+    # True 不额外发字段：推理模型默认就在思考，非推理模型可能不认 enabled。
+    _, _, body = provider.build_request(_request(thinking=True))
+    assert "thinking" not in body
+
+
+def test_rejected_thinking_field_is_dropped_for_one_retry() -> None:
+    """上游 400/422 不认这个字段时摘掉它；其它状态码原样交给上层映射。"""
+    provider = _provider()
+    body = {"model": "deepseek-flash", "thinking": {"type": "disabled"}}
+
+    assert provider._retry_body_without_thinking(422, body) == {"model": "deepseek-flash"}
+    assert provider._retry_body_without_thinking(400, body) == {"model": "deepseek-flash"}
+    # 500 是上游自己的问题，跟字段无关，不能靠摘字段糊过去。
+    assert provider._retry_body_without_thinking(500, body) is None
+    # 没带这个字段就没什么可摘的。
+    assert provider._retry_body_without_thinking(422, {"model": "x"}) is None

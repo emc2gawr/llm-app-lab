@@ -48,6 +48,13 @@ class LLMRequest:
     # W7：Function Calling 的工具清单（OpenAI 的 `tools` 数组）。
     # 不传 = 不带工具，与 W1–W6 的行为完全一致。
     tools: list[dict[str, Any]] | None = None
+    # 要不要让模型思考（只对推理模型有意义）。
+    #   None（默认）= 不表态，一个字都不往上游加 —— 与加这个字段之前完全一致；
+    #   False       = 请求上游关掉思考（DeepSeek 认 `{"thinking": {"type": "disabled"}}`）；
+    #   True        = 不额外发字段：推理模型默认就在思考，非推理模型收到
+    #                 `{"type": "enabled"}` 反而可能报错。
+    # 名字跟上游字段一致（`thinking`），排障时 grep 一次就能对上。
+    thinking: bool | None = None
 
 
 class StreamPiece(str):
@@ -170,6 +177,43 @@ class BaseProvider(ABC):
     def __init__(self, settings: Settings | None = None) -> None:
         self.settings = settings or get_settings()
 
+    #: 上游「不认这个字段」的典型状态码。
+    _REJECTED_PAYLOAD_STATUS: frozenset[int] = frozenset({400, 422})
+
+    def _retry_body_without_thinking(
+        self, status: int, body: dict[str, Any]
+    ) -> dict[str, Any] | None:
+        """上游不认 `thinking` 时，返回去掉该字段的请求体；否则返回 None。
+
+        为什么不写死只发 DeepSeek：provider 地址是用户自己配的，同一个键在别家
+        可能不存在 —— 有的网关忽略未知字段，有的直接 400/422。**关思考是优化，
+        不该让整轮对话失败**，所以先带上、被拒就摘掉重来一次。只重试一次，
+        避免把「上游一直在拒」变成死循环。
+        """
+        if status not in self._REJECTED_PAYLOAD_STATUS or "thinking" not in body:
+            return None
+        return {key: value for key, value in body.items() if key != "thinking"}
+
+    def _post_json(self, url: str, headers: dict[str, str], body: dict[str, Any]) -> dict[str, Any]:
+        """POST 一个 JSON 请求；`thinking` 被上游拒了就摘掉它重来一次。"""
+        retried = False
+        while True:
+            try:
+                with httpx.Client(timeout=self._http_timeout()) as client:
+                    resp = client.post(url, headers=headers, json=body)
+                    resp.raise_for_status()
+                    return resp.json()
+            except httpx.HTTPStatusError as exc:
+                stripped = (
+                    None
+                    if retried
+                    else self._retry_body_without_thinking(exc.response.status_code, body)
+                )
+                if stripped is None:
+                    raise
+                body = stripped
+                retried = True
+
     def _http_timeout(self) -> httpx.Timeout:
         """W3-D1：连接超时和读超时分开。
 
@@ -222,10 +266,7 @@ class BaseProvider(ABC):
         started = time.perf_counter()
 
         try:
-            with httpx.Client(timeout=self._http_timeout()) as client:
-                resp = client.post(url, headers=headers, json=body)
-                resp.raise_for_status()
-                data = resp.json()
+            data = self._post_json(url, headers, body)
         # 注意顺序：TimeoutException 是 RequestError 的子类，必须先捕获
         except httpx.TimeoutException as exc:
             raise ProviderTimeoutError("上游请求超时", detail=str(exc)) from exc
@@ -302,37 +343,58 @@ class BaseProvider(ABC):
         url, headers, body = self.build_request(req)
         stream_body = {**body, "stream": True, "stream_options": {"include_usage": True}}
         last_usage: Usage | None = None
+        retried = False
 
         try:
-            with httpx.Client(timeout=self._http_timeout()) as client:
-                with client.stream("POST", url, headers=headers, json=stream_body) as resp:
-                    resp.raise_for_status()
-                    for line in resp.iter_lines():
-                        if not line:
-                            continue  # 空行只是事件分隔符
-                        if not line.startswith("data:"):
-                            continue  # 忽略 event: / id: / 注释行
-                        data_text = line[len("data:") :].strip()
-                        if data_text == "[DONE]":
-                            break
-                        try:
-                            data = json.loads(data_text)
-                        except json.JSONDecodeError as exc:
-                            raise ProviderError(
-                                "上游流式数据不是合法 JSON", detail=data_text[:200]
-                            ) from exc
-                        usage = self.parse_stream_usage(data, req)
-                        if usage is not None:
-                            last_usage = self.merge_stream_usage(last_usage, usage)
-                            continue
-                        # 思考过程先转发：推理模型在正文之前可能安静好几秒，
-                        # 这期间界面必须能显示"它在想"，否则就是"首字很慢"。
-                        reasoning = self.parse_stream_reasoning(data, req)
-                        if reasoning:
-                            yield StreamPiece(reasoning=reasoning)
-                        text = self.parse_stream_chunk(data, req)
-                        if text:
-                            yield StreamPiece(text=text)
+            # 循环只为一件事：上游不认 `thinking` 时摘掉它重来一次。
+            while True:
+                try:
+                    with httpx.Client(timeout=self._http_timeout()) as client:
+                        with client.stream("POST", url, headers=headers, json=stream_body) as resp:
+                            resp.raise_for_status()
+                            for line in resp.iter_lines():
+                                if not line:
+                                    continue  # 空行只是事件分隔符
+                                if not line.startswith("data:"):
+                                    continue  # 忽略 event: / id: / 注释行
+                                data_text = line[len("data:") :].strip()
+                                if data_text == "[DONE]":
+                                    break
+                                try:
+                                    data = json.loads(data_text)
+                                except json.JSONDecodeError as exc:
+                                    raise ProviderError(
+                                        "上游流式数据不是合法 JSON", detail=data_text[:200]
+                                    ) from exc
+                                usage = self.parse_stream_usage(data, req)
+                                if usage is not None:
+                                    last_usage = self.merge_stream_usage(last_usage, usage)
+                                    continue
+                                # 思考过程先转发：推理模型在正文之前可能安静好几秒，
+                                # 这期间界面必须能显示"它在想"，否则就是"首字很慢"。
+                                reasoning = self.parse_stream_reasoning(data, req)
+                                if reasoning:
+                                    yield StreamPiece(reasoning=reasoning)
+                                text = self.parse_stream_chunk(data, req)
+                                if text:
+                                    yield StreamPiece(text=text)
+                    break
+                except httpx.HTTPStatusError as exc:
+                    stripped = (
+                        None
+                        if retried
+                        else self._retry_body_without_thinking(
+                            exc.response.status_code, stream_body
+                        )
+                    )
+                    if stripped is None:
+                        raise
+                    stream_body = {
+                        **stripped,
+                        "stream": True,
+                        "stream_options": {"include_usage": True},
+                    }
+                    retried = True
         # 与 complete 相同的异常映射顺序：TimeoutException 是 RequestError 的子类
         except httpx.TimeoutException as exc:
             raise ProviderTimeoutError("上游流式请求超时", detail=str(exc)) from exc

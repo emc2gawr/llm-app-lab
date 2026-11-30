@@ -49,6 +49,7 @@ class _FakeStreamClient:
         max_tokens: int | None = None,
         on_usage: UsageCallback | None = None,
         model: str | None = None,
+        thinking: bool | None = None,
     ) -> Iterator[str]:
         assert isinstance(prompt, list)
         self.last_messages = prompt

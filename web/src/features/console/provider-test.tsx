@@ -81,6 +81,9 @@ export function ProviderTestSheet({
       model: apiModel,
       max_tokens: TEST_MAX_TOKENS,
       temperature: 0,
+      // 连通性测试只关心「叫得应」：推理模型开着思考时，16 个 token
+      // 的预算会被思考吃光、正文一个字都没有，看起来像渠道坏了。
+      thinking: false,
     })
       .then((response) => {
         if (cancelled) {

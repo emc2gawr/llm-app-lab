@@ -55,6 +55,12 @@ class OpenAICompatProvider(BaseProvider):
         # 全都正常，是最难定位的一类故障。
         if req.tools is not None:
             body["tools"] = req.tools
+        # 关思考：DeepSeek 一类推理模型默认先想后答，`{"type": "disabled"}`
+        # 能把这段省掉（首字快 0.5–1.5 秒，token 也少）。
+        # 只有明确要关的时候才发这个字段：不认它的厂商会 400/422，
+        # 由 `BaseProvider._post_json` / `complete_stream` 摘掉字段重试一次。
+        if req.thinking is False:
+            body["thinking"] = {"type": "disabled"}
         headers = {
             "Authorization": f"Bearer {self.api_key}",
             "Content-Type": "application/json",

@@ -151,6 +151,7 @@ class LLMClient:
         response_format: dict[str, Any] | None = None,
         model: str | None = None,
         tools: list[dict[str, Any]] | None = None,
+        thinking: bool | None = None,
     ) -> LLMResponse:
         """调一次模型：字符串会自动包装成 user message。
 
@@ -173,6 +174,7 @@ class LLMClient:
             max_tokens=max_tokens,
             response_format=response_format,
             tools=tools,
+            thinking=thinking,
         )
         provider_id = self._provider_of(request.model)
         before = self._balance_before(provider_id)
@@ -196,6 +198,7 @@ class LLMClient:
         max_tokens: int | None = None,
         on_usage: UsageCallback | None = None,
         model: str | None = None,
+        thinking: bool | None = None,
     ) -> Iterator[str]:
         """流式调一次模型：逐块 yield 文本增量。
 
@@ -210,6 +213,7 @@ class LLMClient:
             temperature=temperature,
             max_tokens=max_tokens,
             stream=True,
+            thinking=thinking,
         )
         provider_id = self._provider_of(request.model)
         before = self._balance_before(provider_id)

@@ -102,7 +102,7 @@ import { useChatWorkspace } from "@/features/chat/chat-workspace-context"
 import { MarkdownText } from "@/features/chat/markdown-text"
 import { ModelPicker } from "@/features/chat/model-picker"
 import { ThinkingBlock } from "@/features/chat/thinking-block"
-import { toggleShowReasoning, useShowReasoning } from "@/features/chat/use-show-reasoning"
+import { toggleThinking, useThinking } from "@/features/chat/use-thinking"
 import { TodoPanel } from "@/features/chat/todo-panel"
 import { ToolSteps } from "@/features/chat/tool-steps"
 import { WorkspacePicker } from "@/features/chat/workspace-picker"
@@ -122,8 +122,8 @@ import { cn } from "cn"
 
 export function ChatPage() {
   const { openSettings } = useAppState()
-  // 「显示思考过程」开关：输入区那颗按钮与每条回答的折叠块读同一份值。
-  const showReasoning = useShowReasoning()
+  // 「思考」开关：输入区那颗按钮与每条回答的折叠块读同一份值。
+  const thinkingOn = useThinking()
   const {
     state,
     turns,
@@ -354,12 +354,12 @@ export function ChatPage() {
                 size="icon-sm"
                 className={cn(
                   "text-muted-foreground",
-                  showReasoning && "bg-foreground/[0.08] text-foreground"
+                  thinkingOn && "bg-foreground/[0.08] text-foreground"
                 )}
-                aria-pressed={showReasoning}
-                aria-label="显示思考过程"
-                title={showReasoning ? "隐藏思考过程" : "显示思考过程"}
-                onClick={toggleShowReasoning}
+                aria-pressed={thinkingOn}
+                aria-label="思考"
+                title={thinkingOn ? "关闭思考（更快、更省 token）" : "打开思考"}
+                onClick={toggleThinking}
               >
                 <BrainIcon className="size-4" />
               </Button>
@@ -669,8 +669,8 @@ function TurnRow({
   previousUser: string | null
 }) {
   // Hook 必须在任何早退之前调用：用户消息那条分支会 `return`，
-  // 把 useShowReasoning() 放在后面就成了条件调用 Hook。
-  const showReasoning = useShowReasoning()
+  // 把 useThinking() 放在后面就成了条件调用 Hook。
+  const showThinking = useThinking()
 
   if (turn.role === "user") {
     // 用户消息：右对齐淡底气泡。宽度上限 85% —— 再宽就和助手正文一样长了，
@@ -703,11 +703,11 @@ function TurnRow({
       {/* 轨迹在正文**上方**：过程发生在答案之前，顺序上更自然；而收起时只有
           一行，不会把正文推下去。展开后才占版面 —— 那是用户的主动选择。 */}
       <ToolSteps steps={steps} stopReason={turn.meta?.stopReason} />
-      {showReasoning && thinking.length > 0 ? (
+      {showThinking && thinking.length > 0 ? (
         <ThinkingBlock text={thinking} streaming={isLast && awaitingFirstToken} />
       ) : null}
       {awaitingFirstToken ? (
-        showReasoning && thinking.length > 0 ? null : (
+        showThinking && thinking.length > 0 ? null : (
           // 等第一个字：不打裸 Spinner，改成一串会走动的光（`shimmer`）。
           // 转圈在这里是错的信息 —— 请求已经回来了，正在长的是文字。
           <p className="text-muted-foreground flex items-center gap-2 text-[13.5px]">

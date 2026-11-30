@@ -29,6 +29,8 @@ class _FakeClient:
         self._error = error
         self.last_messages: list[dict[str, str]] | None = None
         self.last_model: str | None = None
+        #: 端点把 `thinking` 传下来了没有（None = 没表态）。
+        self.last_thinking: bool | None = None
 
     def complete(
         self,
@@ -37,10 +39,12 @@ class _FakeClient:
         temperature: float = 0.7,
         max_tokens: int | None = None,
         model: str | None = None,
+        thinking: bool | None = None,
     ) -> LLMResponse:
         assert isinstance(prompt, list)
         self.last_messages = prompt
         self.last_model = model
+        self.last_thinking = thinking
         if self._error is not None:
             raise self._error
         assert self._response is not None
@@ -97,6 +101,26 @@ def test_healthz_reports_whether_token_is_required(
         get_settings.cache_clear()
 
     assert TestClient(create_app()).get("/healthz").json()["auth_required"] is False
+
+
+def test_thinking_flag_reaches_the_client() -> None:
+    """`thinking` 必须是「原样往下传」：不传 = None，传 false = False。"""
+    fake = _FakeClient(response=_fake_response())
+    client = _client_with(fake)
+
+    client.post(
+        "/v1/chat/completions",
+        json={"messages": [{"role": "user", "content": "你好"}]},
+    )
+    assert fake.last_thinking is None
+
+    fake.last_thinking = None
+    resp = client.post(
+        "/v1/chat/completions",
+        json={"messages": [{"role": "user", "content": "你好"}], "thinking": False},
+    )
+    assert resp.status_code == 200
+    assert fake.last_thinking is False
 
 
 def test_chat_completions_success() -> None:

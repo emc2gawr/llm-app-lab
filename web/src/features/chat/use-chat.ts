@@ -18,6 +18,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 
 import { useAppState } from "@/lib/app-state"
+import { readThinking } from "@/features/chat/use-thinking"
 import {
   ApiError,
   chatCompletion,
@@ -462,6 +463,8 @@ export function useChat() {
           // 显式传 `null` 而不是省略：后端两种都接，但 `null` 能表达「我知道
           // 这个字段存在、现在没有」，少一个 key 就多一处「是没传还是传丢了」。
           context_summary: summary,
+          // 开关关掉时明确让上游别思考（打开 / 未设置 = 不表态，走厂商默认）。
+          thinking: readThinking() ? undefined : false,
           signal: controller.signal,
           onStart: (id) => {
             draft.requestId = id
@@ -714,6 +717,7 @@ export function useChat() {
             model: requestedModel || null,
             stream: false,
             context_summary: summary,
+            thinking: readThinking() ? undefined : false,
           } as ChatRequestPayload,
           controller.signal
         )
