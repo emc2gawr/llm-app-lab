@@ -110,6 +110,10 @@ class LLMResponse:
     # 上游的 `finish_reason`（"stop" / "tool_calls" / "length" …）。
     # 注意不能用 `content` 是否为空判断有没有工具调用：实测两者会同时非空。
     finish_reason: str | None = None
+    # 推理模型的思考链（非流式响应里的 `message.reasoning_content`）。
+    # 任务模式的决策轮是非流式的，但思考链照样有 —— 不取出来，界面上就
+    # 只剩「调了工具」，看不到「为什么调」。空串表示上游没给。
+    reasoning: str = ""
 
 
 @dataclass(frozen=True)

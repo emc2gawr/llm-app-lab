@@ -112,6 +112,9 @@ function readStep(raw: unknown): ToolStep | undefined {
     durationMs: asNumber(record.durationMs) ?? 0,
     // 旧版本存下的轨迹没有这个字段，`?? null` 就是"这次调用不需要审批"。
     approval: asApprovalOutcome(record.approval),
+    // 思考链：老会话没有这个字段，缺省空串。不写进白名单的话，
+    // 刷新页面后折叠区里的思考会静默消失（界面上只是少几行）。
+    reasoning: asString(record.reasoning) ?? "",
     todos: readTodos(record.todos),
   }
 }

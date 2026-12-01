@@ -346,23 +346,27 @@ export function ChatPage() {
                 </DropdownMenuContent>
               </DropdownMenu>
 
-              {/* 「显示思考过程」开关：推理模型的思考默认不显示，想看再打开。
+              {/* 「思考」开关：**只在对话模式出现**。
+                  任务模式的每一步都要先想「下一步做什么」，关掉思考等于让它盲选
+                  工具 —— 所以那边一律思考，没有可切换的东西就不给按钮。
                   放在⋯旁边而不是设置里 —— 它是"这次对话怎么看"的即时选择。 */}
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-sm"
-                className={cn(
-                  "text-muted-foreground",
-                  thinkingOn && "bg-foreground/[0.08] text-foreground"
-                )}
-                aria-pressed={thinkingOn}
-                aria-label="思考"
-                title={thinkingOn ? "关闭思考（更快、更省 token）" : "打开思考"}
-                onClick={toggleThinking}
-              >
-                <BrainIcon className="size-4" />
-              </Button>
+              {mode === "chat" ? (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  className={cn(
+                    "text-muted-foreground",
+                    thinkingOn && "bg-foreground/[0.08] text-foreground"
+                  )}
+                  aria-pressed={thinkingOn}
+                  aria-label="思考"
+                  title={thinkingOn ? "关闭思考（更快、更省 token）" : "打开思考"}
+                  onClick={toggleThinking}
+                >
+                  <BrainIcon className="size-4" />
+                </Button>
+              ) : null}
             </div>
 
             {/* 模型选择贴在发送键左边（参考图的位置），用 `chip` 档：

@@ -81,6 +81,10 @@ class OpenAICompatProvider(BaseProvider):
         if not isinstance(message, dict):
             raise ProviderServerError("上游响应缺少 message", detail=_preview(data))
         content = message.get("content") or ""
+        # 推理模型的思考链。取不到就是空串：不是所有上游都给，
+        # 便宜模型/本地推理服务通常没有这个字段。
+        reasoning_raw = message.get("reasoning_content")
+        reasoning = reasoning_raw if isinstance(reasoning_raw, str) else ""
         usage_raw = data.get("usage") or {}
         payload_usage = Usage(
             prompt_tokens=int(usage_raw.get("prompt_tokens") or 0),
@@ -91,6 +95,7 @@ class OpenAICompatProvider(BaseProvider):
         finish_reason = choice.get("finish_reason")
         return LLMResponse(
             content=content,
+            reasoning=reasoning,
             model=data.get("model", req.model),
             provider=self.name,
             usage=payload_usage,

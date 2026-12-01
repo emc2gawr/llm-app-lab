@@ -166,6 +166,9 @@ class StepTrace:
     tokens: int = 0
     duration_ms: float = 0.0
     is_final: bool = False
+    # 这一步模型的思考链。落库之后刷新页面还能看到「当时为什么这么调」，
+    # 而它本身不是一步：界面上插在工具行之间，计数器不认它。
+    reasoning: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         """转成可直接 `json.dumps` 的 dict（落 `chat_messages.meta`）。"""
@@ -176,6 +179,7 @@ class StepTrace:
             "tokens": self.tokens,
             "duration_ms": round(self.duration_ms, 2),
             "is_final": self.is_final,
+            "reasoning": self.reasoning,
         }
 
 
@@ -187,6 +191,18 @@ class StepStarted:
     """一轮决策开始。前端可以据此把「思考中」的计时器归零。"""
 
     step: int
+
+
+@dataclass(frozen=True)
+class ThoughtLogged:
+    """一步的思考链（推理模型才有）。
+
+    **不是一步**：它插在工具调用之间显示，但既不开始一步、也不计入步数 ——
+    步数由 `StepStarted` 决定，界面上的计数器只数工具调用。
+    """
+
+    step: int
+    text: str
 
 
 @dataclass(frozen=True)
@@ -311,6 +327,7 @@ class AgentFinished:
 AgentEvent = (
     ApprovalRequested
     | StepStarted
+    | ThoughtLogged
     | ToolCallRequested
     | ToolExecuted
     | TextDelta
@@ -918,6 +935,11 @@ async def run_agent(
                 model=model,
                 tools=tools,
             )
+        if response.reasoning:
+            # 思考链先于工具调用下发：界面上它出现在这一步的工具行上方。
+            trace.reasoning = response.reasoning
+            yield ThoughtLogged(step=step, text=response.reasoning)
+
         trace.tokens = response.usage.total_tokens
         # 下一步的压缩判断就看这个值：它是上游对「这次输入有多长」的实测回答。
         last_prompt_tokens = response.usage.prompt_tokens
@@ -1145,6 +1167,7 @@ __all__ = [
     "ContextCompacted",
     "StepStarted",
     "StepTrace",
+    "ThoughtLogged",
     "StopReason",
     "TextDelta",
     "ToolCallRequested",

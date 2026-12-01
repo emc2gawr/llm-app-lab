@@ -46,9 +46,10 @@
  * 新增 warning（基线 6 条全在第三方文件里，多一条就是回归）。
  */
 
-import { useState } from "react"
+import { Fragment, useState } from "react"
 
 import {
+  BrainIcon,
   CheckIcon,
   ChevronRightIcon,
   FilePenIcon,
@@ -447,6 +448,43 @@ function TodoCall({ todos }: { todos: AgentTodoItem[] }) {
   )
 }
 
+/**
+ * 一步之前的思考链（推理模型才有）。
+ *
+ * 为什么单列一行而不是塞进工具行：思考是「我打算这么做」的理由，工具行是
+ * 「我真的这么做了」。把它们混在一行里，读的人分不清哪句是模型的想法、
+ * 哪句是事实。
+ *
+ * **不编号、不计步数**：步数是工具调用的数量（`StepStarted` 决定），思考只是
+ * 附着在工具前面的一段话。所以这里也不显示「第 N 步」。
+ *
+ * 默认只露三行：思考动辄上千字，全展开会把真正的答案推出屏幕 —— 那正是
+ * 「工具调用全部展开」被抱怨的原因；点一下可以看全文。
+ */
+function ThoughtRow({ text }: { text: string }) {
+  const [open, setOpen] = useState(false)
+  return (
+    <div className="px-3.5 py-2">
+      <button
+        type="button"
+        onClick={() => setOpen((current) => !current)}
+        title={open ? "收起思考" : "展开思考"}
+        className="hover:bg-foreground/[0.02] flex w-full items-start gap-2 rounded-md text-start transition-colors motion-reduce:transition-none"
+      >
+        <BrainIcon className="text-muted-foreground/50 mt-[2px] size-3 shrink-0" />
+        <span
+          className={cn(
+            "text-muted-foreground min-w-0 flex-1 break-words text-[11px] leading-relaxed whitespace-pre-wrap",
+            open ? "" : "line-clamp-3"
+          )}
+        >
+          {text}
+        </span>
+      </button>
+    </div>
+  )
+}
+
 /** 单个工具调用的展开内容：入参（文件工具走卡片）+ 返回值预览。 */
 function StepRow({
   step,
@@ -633,14 +671,16 @@ export function ToolSteps({
         {steps.map((step) => (
           // `toolCallId` 是后端给的唯一 id（`call_00_...`），比索引稳：
           // 轨迹会随着流式一帧帧追加，用索引当 key 会让 React 复用错节点。
-          <StepRow
-            key={step.toolCallId}
-            step={step}
-            open={toggled[step.toolCallId] ?? !step.settled}
-            onOpenChange={(next) => {
-              setToggled((prev) => ({ ...prev, [step.toolCallId]: next }))
-            }}
-          />
+          <Fragment key={step.toolCallId}>
+            {step.reasoning ? <ThoughtRow text={step.reasoning} /> : null}
+            <StepRow
+              step={step}
+              open={toggled[step.toolCallId] ?? !step.settled}
+              onOpenChange={(next) => {
+                setToggled((prev) => ({ ...prev, [step.toolCallId]: next }))
+              }}
+            />
+          </Fragment>
         ))}
       </CollapsibleContent>
     </Collapsible>

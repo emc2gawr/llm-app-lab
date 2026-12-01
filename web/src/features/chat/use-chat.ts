@@ -64,6 +64,11 @@ export type ToolStep = {
    */
   approval: AgentApprovalOutcome | null
   /**
+   * 这一步之前的思考链（推理模型才有）。**不是一步**：界面把它显示在
+   * 这一行上方，不参与步数统计。空串表示上游没给 / 不是推理模型。
+   */
+  reasoning: string
+  /**
    * 这次调用带回来的待办清单。**只有 `todo_write` 会给**，其余是空数组。
    *
    * 存在轨迹里而不是只存在 meta 里：展开这一行时要能看见"它当时写下的
@@ -548,6 +553,11 @@ export function useChat() {
       const assistantId = nextId()
       append({ id: assistantId, role: "assistant", content: "" })
       setState({ phase: "sending", mode: "stream" })
+      // 思考帧先到、工具调用后到：暂存这一段，等 `tool_call` 到来时挂到那一步上。
+      // 放局部变量而不是 draft 字段：它不是要渲染的独立条目，只是同一个事件的
+      // 两个半截，写进 draft 会让 `flushSteps` 多存一份没有归属的文本。
+      let pendingReasoning = ""
+
 
       const draft: TurnDraft = {
         started: performance.now(),
@@ -605,12 +615,18 @@ export function useChat() {
           onUsage: (next) => {
             draft.usage = next
           },
+          onThinking: (thought) => {
+            // 思考先到、工具调用后到（同一步里顺序固定），暂存下来等
+            // `tool_call` 把它挂到那一步上。
+            pendingReasoning = thought.text
+          },
           onToolCall: (call) => {
             draft.steps.push({
               step: call.step,
               toolCallId: call.toolCallId,
               toolName: call.toolName,
               arguments: call.arguments,
+              reasoning: pendingReasoning,
               settled: false,
               ok: true,
               blocked: false,
@@ -620,6 +636,7 @@ export function useChat() {
               approval: null,
               todos: [],
             })
+            pendingReasoning = ""
             flushSteps()
           },
           onToolResult: (result) => {
@@ -634,6 +651,7 @@ export function useChat() {
               toolCallId: result.toolCallId,
               toolName: result.toolName,
               arguments: index >= 0 ? draft.steps[index].arguments : "",
+              reasoning: index >= 0 ? draft.steps[index].reasoning : "",
               settled: true,
               ok: result.ok,
               blocked: result.blocked,

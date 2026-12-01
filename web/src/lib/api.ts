@@ -2068,6 +2068,18 @@ export type AgentContextCompacted = ContextCompaction & {
   reason: string
 }
 
+/**
+ * 流式 `thinking` 帧：一步之前的思考链（推理模型才有）。
+ *
+ * 它**不是一步**：界面把它插在工具调用之间显示，步数计数器不认它。
+ * 整段一次到（后端决策轮是非流式的），没有增量。
+ */
+export type AgentThinking = {
+  /** 这段思考属于第几步（用它把文字插到那一步上方）。 */
+  step: number
+  text: string
+}
+
 export type AgentFinished = {
   stopReason: AgentStopReason
   totalTokens: number
@@ -2080,6 +2092,7 @@ type StreamAgentOptions = ChatRequest & {
   onDelta: (text: string) => void
   onModel?: (model: string) => void
   onUsage?: (usage: Usage) => void
+  onThinking?: (event: AgentThinking) => void
   onToolCall?: (event: AgentToolCall) => void
   onToolResult?: (event: AgentToolResult) => void
   onApprovalRequest?: (event: AgentApprovalRequest) => void
@@ -2098,6 +2111,13 @@ function readString(record: Record<string, unknown>, key: string): string {
 function readNumber(record: Record<string, unknown>, key: string): number {
   const value = record[key]
   return typeof value === "number" && Number.isFinite(value) ? value : 0
+}
+
+function readThinking(record: Record<string, unknown>): AgentThinking {
+  return {
+    step: readNumber(record, "step"),
+    text: readString(record, "text"),
+  }
 }
 
 function readToolCall(record: Record<string, unknown>): AgentToolCall {
@@ -2243,6 +2263,7 @@ export async function streamAgent(options: StreamAgentOptions): Promise<string> 
     onDelta,
     onModel,
     onUsage,
+    onThinking,
     onToolCall,
     onToolResult,
     onApprovalRequest,
@@ -2260,6 +2281,12 @@ export async function streamAgent(options: StreamAgentOptions): Promise<string> 
     onStart,
     onFrame: (frame) => {
       const type = typeof frame.type === "string" ? frame.type : ""
+      if (type === "thinking") {
+        // 必须在 `tool_call` 之前分派：思考帧没有 `choices`，落到兜底
+        // 分支就是一个空正文帧 —— 静默丢掉。
+        onThinking?.(readThinking(frame))
+        return
+      }
       if (type === "tool_call") {
         onToolCall?.(readToolCall(frame))
         return

@@ -73,6 +73,7 @@ from lab.agent.loop import (
     ContextCompacted,
     StepStarted,
     TextDelta,
+    ThoughtLogged,
     ToolCallRequested,
     ToolExecuted,
     UsageReported,
@@ -370,6 +371,25 @@ def _step_frame(*, request_id: str, created: int, model: str, step: int) -> dict
     }
 
 
+def _thinking_frame(
+    *, request_id: str, created: int, model: str, step: int, text: str
+) -> dict[str, Any]:
+    """`thinking`：一步的思考链。
+
+    帧里**不带步号语义**：`step` 只是「这段思考发生在第几步」，前端据此把它
+    插到那一步的工具行上方；计数器、步数统计都不认这一帧。
+    整段一次下发（决策轮本来就是非流式的），不做增量拼装。
+    """
+    return {
+        "type": "thinking",
+        "id": request_id,
+        "created": created,
+        "model": model,
+        "step": step,
+        "text": text,
+    }
+
+
 def _tool_call_frame(
     *,
     request_id: str,
@@ -639,6 +659,16 @@ async def _agent_sse(
             elif isinstance(item, StepStarted):
                 yield sse_data(
                     _step_frame(request_id=request_id, created=created, model=model, step=item.step)
+                )
+            elif isinstance(item, ThoughtLogged):
+                yield sse_data(
+                    _thinking_frame(
+                        request_id=request_id,
+                        created=created,
+                        model=model,
+                        step=item.step,
+                        text=item.text,
+                    )
                 )
             elif isinstance(item, TextDelta):
                 yield sse_data(
