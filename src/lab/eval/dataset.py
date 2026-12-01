@@ -1,10 +1,5 @@
-"""评测集加载与结构校验。
-
-`eval/dataset.jsonl` 是 W6 唯一的"标准答案"，所以加载时的校验要严：字段缺一个、
-类型写错、条数不对，都要在跑 120 条检索之前炸掉，而不是跑到第 87 条才发现。
-
-这里只做**纯结构**校验。chunk_id 是否真的在库里、表格题的 gold 是不是表格切片，
-需要连库才能查，放在 `scripts/eval_retrieval.py` 里做（那里有 session）。
+"""评测集加载与结构校验：`eval/dataset.jsonl` 一行一题，字段与 `EvalCase` 一一对应。
+校验只做纯结构（字段/类型/条数），chunk_id 是否真在库里由 `scripts/eval_retrieval.py` 连库查。
 """
 
 from __future__ import annotations
@@ -14,22 +9,22 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-#: 四类题与课程要求的分层条数。改这两个常量等于改评测口径，要同步改 README。
+#: 四类题与分层条数；改这两个常量等于改评测口径，要同步改 README。
 CASE_TYPES = ("factual", "multi_hop", "table", "no_answer")
 EXPECTED_COUNTS = {"factual": 40, "multi_hop": 30, "table": 25, "no_answer": 25}
 DIFFICULTIES = ("easy", "medium", "hard")
 
-#: `/v1/search` 的 `q` 上限是 500 字符；问题超了就跑不了 HTTP 那条路。
+#: `/v1/search` 的 q 上限 500 字符；问题超了就跑不了 HTTP 那条路。
 MAX_QUESTION_CHARS = 500
 
 
 class DatasetError(ValueError):
-    """评测集结构不对。消息里带具体 id 与原因，一次报全而不是报第一个。"""
+    """评测集结构不对；消息一次报全所有问题，而不是只报第一个。"""
 
 
 @dataclass(frozen=True, slots=True)
 class EvalCase:
-    """一条评测样本。字段与 `eval/dataset.jsonl` 一一对应。"""
+    """一条评测样本，字段与 `eval/dataset.jsonl` 一一对应。"""
 
     id: str
     type: str
@@ -52,7 +47,7 @@ class EvalCase:
 
 
 def load_dataset(path: str | Path) -> list[EvalCase]:
-    """读 JSONL 并校验。任何一行坏了都抛 `DatasetError`。"""
+    """读 JSONL 并逐行校验（空行跳过）；任何一行坏了抛 `DatasetError`。"""
     source = Path(path)
     if not source.exists():
         raise DatasetError(f"评测集不存在：{source}")
@@ -128,7 +123,7 @@ def _to_case(payload: Any, number: int) -> EvalCase:
 
 
 def validate_cases(cases: list[EvalCase]) -> None:
-    """结构 + 口径校验。全部问题一次报出来。"""
+    """结构与口径校验：类型/难度/gold/hops/条数，全部问题一次报出来。"""
     problems: list[str] = []
     seen_ids: set[str] = set()
     counts: dict[str, int] = {name: 0 for name in CASE_TYPES}

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# W5-D5 冒烟：起一个临时 uvicorn（真库 + 真模型），跑三轮对话后拆掉。
+# 多轮对话冒烟：起临时 uvicorn（真库 + 真模型），跑三轮后拆掉。
+# 用法: bash scripts/multiturn_smoke.sh
 #
-# 前置：`docker compose up -d postgres` + `alembic upgrade head` + `.env` 里有真 key。
-# 用法：bash scripts/multiturn_smoke.sh
+# 会真实调用模型（计费）：前置 docker compose up -d postgres + alembic upgrade head，.env 里要有真 key。
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 1
 

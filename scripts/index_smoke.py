@@ -1,16 +1,6 @@
-"""D5 真库验证：用离线 `HashEmbedder` 把 3 份真实文档写进 pgvector，再逐项断言。
+"""D5 真库验证：用离线 `HashEmbedder` 把 3 份真实文档写进 pgvector 并逐项断言。
 
-为什么需要这个脚本（而不是只写单测）：单测能证明"我们发了什么请求"，但证明不了
-
-- 向量真的写进了 `vector(1024)` 列；
-- HNSW 索引真的被建出来、并且是 valid/ready 的；
-- 余弦距离的语义是对的（自己查自己 ≈ 0，说明归一化和距离函数一致）；
-- 重复索引同一份文件是**幂等**的（不会变成两份文档、两份向量）；
-- 删文档会级联删切片。
-
-这五件事只有真库能验。`HashEmbedder` 的向量没有语义，但**自洽性**足够验上面每一条。
-真实 embedding 的语义质量另说（那是 W6 评测集的事）。
-"""
+验 vector 列类型、HNSW valid/ready、余弦自洽、重复索引幂等、删文档级联；非 0 退出即失败。"""
 
 from __future__ import annotations
 
@@ -57,11 +47,10 @@ async def _run() -> int:
     print(f"样本：{', '.join(names)}")
 
     async with get_sessionmaker()() as session:
-        # 0) 先清掉同名的旧记录（重跑幂等，也让"跳过"这条断言可复现）
+        # 先清掉同名旧记录：重跑幂等，也让「跳过」断言可复现。
         await session.execute(delete(Document).where(Document.filename.in_(names)))
         await session.commit()
 
-        # 1) 索引
         stats_list = []
         for path in files:
             async with session.begin():
@@ -76,7 +65,6 @@ async def _run() -> int:
         if len(doc_ids) != _SAMPLE:
             _fail(f"只索引成功 {len(doc_ids)} 份，期望 {_SAMPLE} 份")
 
-        # 2) 文档状态与切片数
         docs = (
             await session.execute(
                 select(Document.id, Document.status, Document.page_count).where(
@@ -97,7 +85,7 @@ async def _run() -> int:
             _fail("切片数为 0")
         print(f"  写入：{len(docs)} 份文档 / {total_chunks} 个切片 / 状态全部 indexed")
 
-        # 3) 向量的列类型与维度（用数据库自己的判断，不信 Python 侧）
+        # 用数据库自己的判断验列类型与维度，不信 Python 侧。
         bad_dim = await session.scalar(
             select(func.count())
             .select_from(Chunk)
@@ -117,7 +105,6 @@ async def _run() -> int:
             _fail(f"有 {null_embeddings} 个切片的 embedding 是 NULL")
         print(f"  维度：全部 {settings.embedding_dim} 维，无 NULL 向量")
 
-        # 4) HNSW 索引存在、是 hnsw 类型、且 valid/ready
         hnsw = await session.scalar(
             text(
                 "select count(*) from pg_indexes "
@@ -137,7 +124,6 @@ async def _run() -> int:
         if not ready:
             _fail("HNSW 索引存在但不可用（indisvalid/indisready 为假）")
 
-        # 5) 余弦语义自洽：拿自己的向量查最近邻，必须是自己、距离 ≈ 0
         sample = (
             await session.execute(
                 select(Chunk.id, Chunk.embedding)
@@ -160,9 +146,7 @@ async def _run() -> int:
             _fail(f"自距离应该 ≈ 0，实际 {nearest.distance}")
         print(f"  余弦自检：最近邻是自己，distance={nearest.distance:.3e}")
 
-        # 6) 幂等：同样文件再索引一次 → 全部跳过，库里的切片不变
-        # 上面的 SELECT 会自动开启事务（autobegin），这里先 commit 收掉它，
-        # 否则下面的 session.begin() 会报 "A transaction is already begun"。
+        # 先 commit 收掉自动开启的事务，否则下面的 session.begin() 会报 "A transaction is already begun"。
         await session.commit()
         skipped = 0
         for path in files:
@@ -178,7 +162,6 @@ async def _run() -> int:
             _fail(f"重复索引改变了切片数：{total_chunks} → {chunks_after}")
         print(f"  幂等：重复索引 {_SAMPLE} 份全部跳过，切片数仍为 {chunks_after}")
 
-        # 7) 清理（让脚本可重复跑；也顺便验证级联删除）
         await session.execute(delete(Document).where(Document.id.in_(doc_ids)))
         await session.commit()
         remaining = await session.scalar(

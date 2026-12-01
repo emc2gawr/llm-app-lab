@@ -1,13 +1,5 @@
 /**
- * 一条回答的「思考过程」折叠块。
- *
- * 推理模型（DeepSeek 的 flash / pro 这类）会先吐几十上百片思考再给正文。
- * 不显示它，界面前 1–2 秒就是空的；显示它又太吵，所以做成折叠：
- * 思考中自动展开（让用户看到"它在动"），正文一到自动收起，之后想看得点一下。
- *
- * `userOpen` 是「用户亲自表态过」的开关：`null` 表示还没表态，此时跟随
- * `streaming` —— 用派生值而不是 effect 里 setState，一来避免
- * `react-hooks/set-state-in-effect`，二来不需要在正文到达时额外渲染一次。
+ * 思考过程折叠块：思考中自动展开，正文到达自动收起，用户表态后不再跟随。
  */
 
 import { useEffect, useRef, useState } from "react"
@@ -23,11 +15,11 @@ import { cn } from "@/lib/utils"
 
 export function ThinkingBlock({ text, streaming }: { text: string; streaming: boolean }) {
   const [userOpen, setUserOpen] = useState<boolean | null>(null)
+  // userOpen=null 表示未表态、跟随 streaming；用派生值而非 effect setState（react-hooks/set-state-in-effect）。
   const open = userOpen ?? streaming
   const bodyRef = useRef<HTMLDivElement | null>(null)
 
-  // 思考过程中持续滚到底：这一块的高度是固定的（`max-h-64`），
-  // 不滚的话用户看到的永远是开头那几句。
+  // 思考中持续滚到底：高度固定（max-h-64），不滚只能看到开头。
   useEffect(() => {
     if (!open || !streaming) {
       return

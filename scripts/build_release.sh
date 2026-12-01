@@ -1,37 +1,11 @@
 #!/usr/bin/env bash
-# W8-B4：构建「下载下来就能跑」的 GitHub Release 分发包。
+# 构建 GitHub Release 分发包 dist/llm-app-lab-<version>.zip（wheel + start.sh + start.ps1 + README）。
+# 用法: scripts/build_release.sh [--skip-web|--rebuild-web] [--keep]
 #
-# 产出：`dist/llm-app-lab-<version>.zip`，解压后目录长这样：
-#
-#     llm-app-lab-0.4.0/
-#     ├── lab-0.4.0-py3-none-any.whl   # 带前端产物与部署资产的 wheel
-#     ├── start.sh                     # Linux / macOS：一条命令装好并起服务
-#     ├── start.ps1                    # Windows（PowerShell）：同上
-#     └── README.md                    # 只读的说明（指向仓库）
-#
-# 为什么不是「release 里挂一个 wheel」了事：wheel 只解决「包对了」，
-# 不解决「拿到手之后先干什么」。第一次用的人会 `pip install` 进系统环境
-# （Debian/Ubuntu 直接拒绝、Windows 会撞 PATH），遇到的第一句话
-# 和这个产品毫无关系。所以真正要发的是**一条命令能跑起来的一坨**。
-#
-# 两个必须做对的细节：
-#
-#   1. **zip 里的目录名要带版本、且只有一层**。GitHub 会自动给下载的包加
-#      前缀，但手动下载 / `gh release download` 拿到的就是裸 zip ——
-#      不套一层目录，解压到下载文件夹里就是一堆散文件。
-#   2. **`start.sh` 必须保留可执行位**。zip 格式能存 Unix 权限（在外部属性里），
-#      Python 的 `zipfile` 默认不写；不写的话解压出来是 0644，
-#      `./start.sh` 报 Permission denied —— 而 `bash start.sh` 又能跑，
-#      于是这个 bug 只有一半用户会撞上。
-#
-# 用法：
-#   scripts/build_release.sh              # 重建前端 → 打 wheel → 组 zip
-#   scripts/build_release.sh --skip-web   # 复用现有 web/dist（省 30 秒）
-#   scripts/build_release.sh --keep       # 保留中间产物（默认会清理）
-#
-# 默认清理是有意的：`build_wheel.sh` 会把 `web/dist`、`compose.yaml`、
-# `alembic/` 拷进 `src/lab/` 下三个 gitignore 的目录，不清理的话
-# `git status` 会多出一堆东西，下次 diff 时没人分得清哪些是真改动。
+# 包结构约束：zip 里只有一个带版本号的顶层目录（手动下载拿到的是裸 zip，
+# 不套一层解压出来就是一堆散文件）；start.sh 必须保留 0755，否则 ./start.sh 报
+# Permission denied —— 而 bash start.sh 又能跑，只有一半用户会撞上。
+# 默认清理 build_wheel.sh 拷进 src/lab/ 的三个 gitignore 目录，否则 git status 全是噪声。
 
 set -euo pipefail
 
@@ -44,7 +18,7 @@ for arg in "$@"; do
     --keep) KEEP=1 ;;
     --skip-web | --rebuild-web) WHEEL_ARGS+=("$arg") ;;
     -h | --help)
-      # 只印文件头的用法注释（第 2 行到第一个空行），和 build_wheel.sh 同一套做法。
+      # 只印文件头注释块（到第一个空行为止），和 build_wheel.sh 同一套做法。
       sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
@@ -55,11 +29,9 @@ for arg in "$@"; do
   esac
 done
 
-# 版本号不写死：从 pyproject.toml 取，避免「改了版本忘了改脚本，
-# 于是 0.3.0 的包叫 llm-app-lab-0.2.0.zip」。
+# 版本号不写死：从 lab.__version__ 取，避免「改了版本忘了改脚本」。
 VERSION="$(uv run --quiet python -c 'import lab; print(lab.__version__)' 2>/dev/null || true)"
 if [ -z "$VERSION" ]; then
-  # 兜底：直接读 pyproject（`lab.__version__` 万一没导出）
   VERSION="$(grep -m1 '^version *= *"' pyproject.toml | sed 's/.*"\(.*\)".*/\1/')"
 fi
 if [ -z "$VERSION" ]; then
@@ -68,8 +40,7 @@ if [ -z "$VERSION" ]; then
 fi
 echo "项目版本：${VERSION}"
 
-# 打包工具：Linux 上常常没有 `zip`（本机 WSL 就没有 unzip 也没有 zip），
-# 所以整条链路都用 Python 的 zipfile，和 build_wheel.sh 第 5 步一致。
+# Linux 上常常没有 zip（本机 WSL 也没有），整条链路都用 Python zipfile。
 PY="uv run --quiet python"
 
 echo
@@ -90,8 +61,6 @@ fi
 
 echo
 echo "########## 2/4 组装分发包目录 ##########"
-# 组装目录放在 dist/ 下：它整个都被 gitignore，不需要额外的忽略规则；
-# 而且和 zip 在一起，出问题时一眼能看到「打进去的到底是哪些文件」。
 STAGE="dist/llm-app-lab-${VERSION}"
 rm -rf "$STAGE"
 mkdir -p "$STAGE"
@@ -99,10 +68,6 @@ mkdir -p "$STAGE"
 cp "$WHEEL" "$STAGE/"
 cp scripts/release/start.sh "$STAGE/"
 cp scripts/release/start.ps1 "$STAGE/"
-# README 一起发：用户解压之后，手边有一份说明，不用先去 GitHub 找仓库。
-# 原文件里指向仓库内相对路径的链接（web/README.md 等）在 zip 里是断的，
-# 但这个包本来就是「给不想读源码的人一条命令跑起来」，断链的代价可以接受；
-# 真正要读的人会去仓库。
 cp README.md "$STAGE/"
 
 echo "组装完成："
@@ -133,7 +98,7 @@ out = Path(sys.argv[2])
 version = sys.argv[3]
 root_name = f"llm-app-lab-{version}"
 
-# 需要可执行的脚本（Windows 上这些位没意义，但 Linux/macOS 上必须有）
+# 需要可执行位的文件（Windows 上无意义，Linux/macOS 必须有）
 EXECUTABLE = {"start.sh"}
 
 files = sorted(p for p in stage.rglob("*") if p.is_file())
@@ -144,18 +109,16 @@ count = 0
 with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
     for path in files:
         rel = path.relative_to(stage)
-        # 安全检查：相对路径里绝不能出现 .. 或绝对路径
+        # 安全检查：拒绝 .. 与绝对路径（zip slip）
         if rel.is_absolute() or ".." in rel.parts:
             sys.exit(f"ERROR: 非法条目 {rel}")
         arcname = f"{root_name}/{rel.as_posix()}"
 
         info = zipfile.ZipInfo(arcname)
-        # ZIP 的时间戳是 DOS 的 6 元组（年/月/日/时/分/秒）；把一个 float 塞进去
-        # 会让 zipfile 直接抛 TypeError。
+        # ZIP 时间戳是 DOS 6 元组，塞 float 会抛 TypeError。
         info.date_time = time.localtime(path.stat().st_mtime)[:6]
         info.compress_type = zipfile.ZIP_DEFLATED
-        # st_mode 左移 16 位；0o644 = rw-r--r--，0o755 = rwxr-xr-x。
-        # 目录位（0o40000）对文件不适用，这里只放权限位。
+        # st_mode 左移 16 位：0o644 / 0o755；目录位对文件不适用。
         mode = 0o755 if rel.as_posix() in EXECUTABLE else 0o644
         info.external_attr = mode << 16
         zf.writestr(info, path.read_bytes())
@@ -167,20 +130,13 @@ PY
 
 echo
 echo "########## 4/4 校验 zip 内容 ##########"
-# 四类「打出来了但装不上」的失误（顶层目录 / wheel / 权限位 / zip slip）
-# 全部交给 scripts/verify_release_zip.py。**不在这个脚本里再写一遍**：
-# CI 的 wheel job 也要验同一个 zip，两份实现必然漂移，而这道校验存在的
-# 全部意义就是「它不能跟着构建脚本一起烂掉」。
-#
-# 带 --expect-version：能抓住「改了版本号忘了重建包」——那样目录名还是旧版本，
-# 而 release 页面标题写着新版本，用户下载到的是一个名字不对的包。
+# 顶层目录 / wheel / 权限位 / zip slip 四类校验都在 scripts/verify_release_zip.py，这里不重写
+# （CI 的 wheel job 也验同一个 zip，两份实现必然漂移）。--expect-version 抓「改了版本忘了重建」。
 $PY scripts/verify_release_zip.py "$ZIP" --expect-version "$VERSION"
 
 echo
 echo "########## 清理构建期产物 ##########"
-# 这三个目录都是 `build_wheel.sh` 拷进去的、被 gitignore 的中间产物。
-# 不清理的话 `git status` 会多出 `src/lab/web_dist/`、`src/lab/deploy/`，
-# 而它们看起来和真实改动没什么区别。
+# 这三个目录都是 build_wheel.sh 拷进去的 gitignore 中间产物，不清会污染 git status。
 if [ "$KEEP" = "1" ]; then
   echo "已指定 --keep，保留 src/lab/web_dist、src/lab/deploy 与 dist/ 里的 wheel"
 else

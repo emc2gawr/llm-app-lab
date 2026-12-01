@@ -1,10 +1,4 @@
-"""W2-D1/D2：Pydantic 请求/响应模型。
-
-为什么单独一层 schema：
-- 校验与业务解耦：非法请求在进入 `LLMClient` 之前就被 422 拦掉；
-- 同一份模型自动生成 OpenAPI 文档（`/docs`）；
-- 字段命名对齐 OpenAI Chat Completions，客户端改个 `base_url` 就能接进来。
-"""
+"""Pydantic 请求/响应模型；字段命名对齐 OpenAI Chat Completions。"""
 
 from __future__ import annotations
 
@@ -33,35 +27,22 @@ class ChatCompletionRequest(BaseModel):
     temperature: float = Field(default=0.7, ge=0.0, le=2.0, description="采样温度")
     max_tokens: int | None = Field(default=None, ge=1, description="最大生成 token 数")
     stream: bool = Field(default=False, description="true 时走 SSE 流式返回")
-    # 关思考：推理模型默认先输出一段思考再给正文，前端把这段也展示了；
-    # 不想付这份钱/时间时传 false，服务端会请求上游别思考。
-    #   None（默认）= 不表态，行为与之前完全一致；
-    #   False       = 关（上游不认这个参数时自动退回不关，不会报错）。
+    # 关思考：推理模型默认先输出思考；None = 不表态（与之前一致），
+    # False = 请上游别思考（上游不认时自动退回不关，不报错）。
     thinking: bool | None = Field(
         default=None,
         description="false 时请求上游关掉思考（只对推理模型有意义）",
     )
     # ---- 对话模式的长上下文 ----
-    # 上一次响应里 `compaction.summary` 的值。服务端会把它插在 system 之后、
-    # 正文之前，让模型知道「早期轮次发生了什么」。
-    #
-    # 为什么由客户端带回来：压缩发生在我们这一侧的历史副本里，请求一结束那份
-    # 副本就没了。下一次请求的历史由前端重新拼，如果前端已经把被摘要覆盖的
-    # 轮次过滤掉却不带摘要，模型就会莫名其妙地失忆 —— 而且**不会报错**，
-    # 表现只是「它忘了前面说的」。
+    # 上一次响应里的 `compaction.summary`：服务端插在 system 之后，让模型知道早期轮次。
+    # 必须由客户端带回 —— 压缩只发生在请求那份历史副本里，不带就等于让模型静默失忆。
     context_summary: str | None = Field(
         default=None,
         description="上一次响应里的 compaction.summary；用来补回被压缩掉的早期轮次",
     )
 
-    # ---- 预算手动覆盖（可选，一般不需要）----
-    # 服务端只有**一套**预算（不设步数上限 + 100 万 token + 同参重复 4 次 +
-    # 每步前主动压缩），没有「模式开关」：`/v1/agent/chat` 就是这条链路，
-    # 一问一答的对话走 `/v1/chat/completions`，压根不进这个循环。
-    #
-    # 留空 = 用那套默认值。有值则以此为准（仍受下面的上界约束）。
-    # 保留这三个字段而不是全收进常量：评测和排查需要「只跑 2 步看护栏对不对」
-    # 这种精确控制，靠改常量做不出来。
+    # ---- 预算手动覆盖（可选）----
+    # 留空用默认值（不设步数上限 + 100 万 token + 同参重复 4 次 + 每步前主动压缩）。
     max_steps: int | None = Field(
         default=None,
         ge=1,
@@ -80,9 +61,7 @@ class ChatCompletionRequest(BaseModel):
         le=10,
         description="同一工具+同一参数连续执行次数上限；留空按默认（4 次）",
     )
-    # 为什么这一项也要能配：压缩上限和「不限步数」是一组取值（见
-    # `lab.agent.compaction.DEFAULT_MAX_COMPACTIONS`）。评测要「压 2 次就停，
-    # 看兜底那条路对不对」时，改常量就得重装一次包。
+    # 压缩上限也能配：评测要「压 2 次就停」时不用改常量重装包。
     max_compactions: int | None = Field(
         default=None,
         ge=1,
@@ -91,21 +70,16 @@ class ChatCompletionRequest(BaseModel):
     )
 
 
-#: 用户能提交的审批结论。**故意不含 `cancelled` / `unavailable`** ——
-#: 那两种是服务端产生的（超时、断开、内部异常）。让客户端能指定它们，
-#: 就等于让客户端把"服务端内心异常"伪装成"用户的选择"，审计记录会说谎。
-#: 必须与 `lab.agent.approval.CLIENT_DECISIONS` 一致；有测试钉着这一条。
+#: 用户能提交的审批结论。**故意不含 `cancelled` / `unavailable`** —— 那是服务端产生的，
+#: 让客户端指定就等于把「服务端异常」伪装成「用户的选择」，审计会说谎。
+#: 必须与 `lab.agent.approval.CLIENT_DECISIONS` 一致；有测试钉着。
 ClientApprovalDecision = Literal["allowed-once", "rejected"]
 
 
 class ApprovalDecisionRequest(BaseModel):
-    """`POST /v1/agent/approvals/{id}` 的请求体。
+    """审批请求体：只有 `decision` 一个字段，**故意不含 `call_id` / 参数**。
 
-    只有 `decision` 一个字段，**没有 `call_id` / 参数**：路由靠 URL 上的
-    `approval_id` 找人，而"批准的是哪次调用、参数是什么"在服务端早就有
-    （`ApprovalBroker` 的 `_owners` 记着 `call_id`）。让客户端回传参数只会
-    引入"客户端说的参数和服务端要执行的参数不是一个"的漂移面 —— 那正是
-    DSH `refs/approval.md:53` 明确避免的东西。
+    路由靠 URL 上的 `approval_id` 定位，调用参数在服务端；客户端回传只会引入漂移面。
     """
 
     decision: ClientApprovalDecision = Field(
@@ -140,12 +114,8 @@ class Choice(BaseModel):
 class ChatCompactionOut(BaseModel):
     """「这次请求的历史被压缩过」的说明。
 
-    `summary` 必须回传前端：它是**唯一**一份记录了被删掉那些轮次的副本，
-    丢了就真丢了。所以这个字段不是日志，是数据 —— 前端要存下来，
-    下一次请求用 `context_summary` 带回来。
-
-    `dropped` / `kept` 只用于展示（「较早的 N 条已摘要」），单位是**消息条数**
-    而不是轮次：一个单元可能包含一条 assistant 加若干条 tool 结果。
+    `summary` 是**唯一**一份被删轮次的副本，前端要存下来并在下次请求用
+    `context_summary` 带回；`dropped` / `kept` 只用于展示（单位是消息条数）。
     """
 
     summary: str = Field(description="早期历史的摘要正文；下一次请求请原样带回")
@@ -163,17 +133,12 @@ class ChatCompletionResponse(BaseModel):
     provider: str
     choices: list[Choice]
     usage: UsageOut
-    # 只有真的压缩过历史才非空。OpenAI 协议里没有这个字段，多一个不影响兼容
-    # （客户端不认识就当没看见），但前端靠它知道「这里丢过东西」。
+    # 只有真的压缩过历史才非空；OpenAI 协议里没有这个字段，多一个不影响兼容。
     compaction: ChatCompactionOut | None = None
 
 
 class DeltaMessage(BaseModel):
-    """SSE 增量消息：本次新生成的一小段正文，或一小段思考过程。
-
-    `content` 允许为空、`reasoning_content` 允许缺席：思考期间只有后者，
-    不转发思考的协议只有前者。只认 `content` 的老客户端照旧能工作。
-    """
+    """SSE 增量：`content` 可为空、`reasoning_content` 可缺席，只认 `content` 的老客户端照旧工作。"""
 
     content: str | None = None
     reasoning_content: str | None = None
@@ -195,17 +160,12 @@ class ChatCompletionChunk(BaseModel):
     created: int
     model: str
     choices: list[ChunkChoice]
-    # 只有收尾那一帧带：`choices` 是空数组，`usage` 是本轮真实用量。
-    # 这是 OpenAI 的既有约定，客户端不认识这一帧可以直接忽略。
+    # 只有收尾那一帧带：`choices` 是空数组，`usage` 是本轮真实用量（OpenAI 既有约定）。
     usage: UsageOut | None = None
 
 
 class ExtractRequest(BaseModel):
-    """结构化抽取请求：原文 + 目标 JSON Schema。
-
-    字段 `json_schema` 对外暴露的名字是 `schema`（JSON Schema 的惯用叫法），
-    因为 `schema` 在 Pydantic 里有历史包袱，内部改用 `json_schema` 避免冲突。
-    """
+    """结构化抽取请求；字段对外名 `schema`，内部叫 `json_schema` 以避开 Pydantic 的历史包袱。"""
 
     text: str = Field(min_length=1, description="待抽取的原文")
     json_schema: dict[str, Any] = Field(

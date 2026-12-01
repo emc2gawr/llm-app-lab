@@ -1,14 +1,7 @@
-"""W5-D5：多轮会话的读写与历史压缩。
+"""多轮会话读写与历史压缩。
 
-三条设计：
-
-1. **只读最近 N 轮**。全历史塞 prompt 是 context rot 的头号来源（`02:311` 的常见坑），
-   所以 `load_recent()` 用 `turn_index DESC LIMIT n`，再翻回正序。
-2. **更早的轮次压成摘要**，但**不调 LLM 做摘要**：多一次模型调用就多一次钱和延迟，
-   而"用户问过什么"只需要一句带过。`summarize_earlier()` 取每轮问题 + 答案开头，
-   确定性、可测试、零成本。
-3. **citations 存快照，不存外键**。回答当时的依据必须能原样复现，
-   哪怕之后文档被重新切过（`models.py` 里 `Conversation.citations` 的注释同义）。
+只读最近 N 轮（全历史会 context rot）；更早轮次压成一行摘要且不调 LLM；`citations`
+存快照不存外键，保证回答当时的依据可原样复现。
 """
 
 from __future__ import annotations
@@ -22,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from lab.db.models import Conversation
 
-#: 历史里每条答案保留多少字符：够让模型知道"上一轮说了什么"，又不至于挤掉资料。
+#: 历史里每条答案保留的字符数。
 HISTORY_ANSWER_CHARS = 160
 
 #: 摘要里每轮问题保留多少字符。
@@ -47,7 +40,7 @@ class DialogueTurn:
 
 
 def _clip(text: str, limit: int) -> str:
-    """压空白 + 截断；空的答案用占位符，别让历史里出现空行让人误解。"""
+    """压空白并截断；空答案用占位符，避免历史里出现空行。"""
     compact = " ".join((text or "").split())
     if not compact:
         return "（已拒答，没有作答）"

@@ -1,19 +1,4 @@
-/**
- * 访问令牌分区。
- *
- * 从原 `settings-sheet.tsx` 的 `TokenPanel()` 整搬，只换了外层容器：
- * 弹窗从抽屉变成居中弹窗后，「底部动作行贴底」这件事要由分区自己保证
- * （`mt-auto` + 父级是 `flex flex-col`）。
- *
- * 两条不能改的既有决策：
- *
- * 1. **`type="text"` + `[-webkit-text-security:disc]` 而不是 `type="password"`**：
- *    password 会被浏览器密码管理器接管，在这个"本地演示项目随手填个令牌"的
- *    场景里弹「保存密码？」提示很吵。
- * 2. **令牌只存 `localStorage`**（`lib/api.ts` 的 `TOKEN_STORAGE_KEY`），
- *    不发送到任何第三方。它是「这台浏览器凭什么访问后端」，与
- *    「后端凭什么访问上游」的提供商密钥是两件事，刻意分开存。
- */
+/** 访问令牌分区：令牌只存 `localStorage`（`lib/api.ts` 的 `TOKEN_STORAGE_KEY`），与提供商密钥分开；输入用 `type="text"` + `[-webkit-text-security:disc]`，避免被密码管理器接管。 */
 
 import { EyeIcon, EyeOffIcon, KeyRoundIcon, Trash2Icon } from "lucide-react"
 import { useState } from "react"
@@ -63,7 +48,7 @@ export function TokenSection() {
             <div className="flex items-center gap-2">
               <Input
                 id="api-token"
-                // 见头注释第 1 条：不用 type="password"。
+                // 不用 type="password"：会被浏览器密码管理器接管。
                 type="text"
                 value={draft}
                 onChange={(event) => {

@@ -1,19 +1,10 @@
 #!/usr/bin/env bash
-# 验证「单镜像 + 数据卷」这条部署路径真的能跑，而不只是「镜像构建成功」。
-#
-#   bash scripts/docker_smoke.sh          # 构建 + 起容器 + 断言
-#   SKIP_BUILD=1 bash scripts/docker_smoke.sh   # 复用已有镜像，只跑断言
-#   PORT=18080 bash scripts/docker_smoke.sh     # 换映射端口（默认 18080，避开 8000 上的开发进程）
-#   WITH_DB=1 bash scripts/docker_smoke.sh      # 额外起一个 pgvector，验「入口脚本自动迁移」这条路径
-#
-# 为什么要有这个脚本：`docker build` 成功只证明能编译，不证明能**用**。实测踩到过两个坑，
-# 都只有真正起容器才看得见：
-#   1. 数据目录落在 /app/.local（HOME=/app，属主 root）→ 改任何配置都 500；
-#   2. VITE_BASE 写错 → index.html 里的 `/assets/...` 在 `/app/` 下 404，浏览器白屏。
-# 断言按"用户能看见的行为"排：健康 → 两个入口能打开 → 入口引用的产物都能取到 →
-# 鉴权 → 写配置成功 → 重启后还在 → 镜像里没有密钥、进程不是 root。
-#
-# 退出码：任何一条不满足即非 0，方便直接挂进 CI。
+# 验证单镜像部署真能跑（不只是能构建）：健康、双入口、产物、鉴权、写配置、重启持久化。
+#   bash scripts/docker_smoke.sh              # 构建 + 起容器 + 断言
+#   SKIP_BUILD=1 bash ...                     # 复用已有镜像
+#   PORT=18080 bash ...                       # 换端口（默认 18080）
+#   WITH_DB=1 bash ...                        # 另起 pgvector，验入口脚本自动迁移
+# 退出码非 0 即失败，可直接挂 CI。
 
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -24,8 +15,7 @@ VOLUME="${VOLUME:-llm-app-smoke-data}"
 PORT="${PORT:-18080}"
 TOKEN="${TOKEN:-smoke-token}"
 BASE="http://127.0.0.1:${PORT}"
-# 数据库相关容器/网络的名字分开取：WITH_DB=1 时它们和 app 一起起，
-# 名字不复用 app 的，清理时不用猜哪个是哪个。
+# WITH_DB=1 时另起库容器/网络，名字与 app 分开。
 WITH_DB="${WITH_DB:-0}"
 DB_NAME="${CONTAINER}-pg"
 DB_VOL="${VOLUME}-pgdata"
@@ -53,10 +43,7 @@ probe() { # probe <url> <期望状态码> [期望最小字节数] [期望 conten
   echo "     $code  ${size}B  $ctype_got  $url"
 }
 
-# 入口页里引用的 js/css 必须都能取到 —— 这条专门抓 VITE_BASE 写错的回归。
-# 两种写法都要认：主产物是绝对路径（`/app/assets/...`，由 VITE_BASE=/app/ 决定），
-# 控制台是相对路径（`assets/...`，独立 vite 配置用 base 相对）。只按绝对路径解析会把
-# 相对引用拼成 "http://host:18080assets/..."，那是一条永不失败的假断言。
+# 入口页引用的 js/css 必须都能取到：主产物是绝对路径，控制台是相对路径，两种都要认。
 check_assets() { # check_assets <入口页路径>
   local entry=$1 n=0 ref url
   local dir="${entry%/*}/"          # /console/ -> /console/
@@ -149,10 +136,8 @@ docker exec "$CONTAINER" sh -c 'test ! -e /app/data/providers.json' || fail "镜
 if [ "$WITH_DB" = "1" ]; then
   echo
   echo "[7b] 数据库路径：入口脚本应先迁移，会话接口才可用"
-  # 这条断言覆盖一个真实踩过的坑：镜像 CMD 直接跑 uvicorn，绕过了 lab serve 的迁移步骤，
-  # 于是全新库里没有 chat_conversations 表 —— /healthz 200，话题列表 500。
-  # 先把日志收进变量再 grep：`docker logs | grep -q` 在 `set -o pipefail` 下会假失败 ——
-  # grep 命中第一行就关管道，docker logs 吃 SIGPIPE 退 141，整条管道判成失败。
+  # 全新库必须有表：镜像 CMD 绕过 lab serve 的迁移时会缺 chat_* 表。
+  # 先收集日志再 grep：pipefail 下 `docker logs | grep -q` 会因 SIGPIPE 假失败。
   logs=$(docker logs "$CONTAINER" 2>&1 || true)
   grep -qE "数据库已迁移到|数据库已是最新" <<<"$logs" \
     || { tail -n 20 <<<"$logs"; fail "入口脚本没跑迁移（日志里没有 entrypoint 行）"; }

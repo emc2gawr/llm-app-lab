@@ -1,18 +1,6 @@
-"""W6.5 补 3：对话页的请求/响应模型。
+"""对话页的请求/响应模型。
 
-三件事在这里定型：
-
-1. **消息只存 role / content / meta**。`meta` 是前端 `TurnMeta` 的原样快照
-   （模式、耗时、token、模型名、`incomplete` 标记）。后端不解释它、不改写它，
-   只是替前端保管 —— 理由是这个功能的目标是「刷新后还能看到那次对话当时的样子」，
-   而「当时的样子」包含「这条是中断的半句话」这种细节。把 meta 摊平成列会逼后端
-   跟着前端字段一起变，而它其实没有立场关心这些。
-
-2. **保存是全量覆盖，不是增量 append**。一次对话几十条消息，重写代价远小于维护
-   「客户端已保存到第几条」这种增量游标；而且全量天然幂等，网络重试不会产生重复消息。
-
-3. **title 由客户端给**。服务端不去猜「用第一个问题当标题」——那条规则属于展示层，
-   改一次就要动后端；而客户端本来就有那第一句话。
+消息只存 role / content / meta（前端 TurnMeta 原样快照，含 `incomplete`）；后端不解释、不改写，保存是全量覆盖，天然幂等。
 """
 
 from __future__ import annotations
@@ -23,14 +11,13 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-#: 单条消息正文上限。前端一次对话里最长的是模型回复，按 32K 字符封顶
-#: （远大于任何单轮输出，纯粹是防「有人往这个接口灌日志」）。
+#: 单条消息正文上限：32K 字符，防有人往这个接口灌日志。
 MAX_CONTENT_CHARS = 32_000
 
-#: 一次保存最多带多少条消息。20 轮 × 2 = 40，留 10 倍余量。
+#: 一次保存最多 400 条（20 轮 × 2 的 10 倍余量）。
 MAX_MESSAGES = 400
 
-#: 标题长度上限。侧栏一行放得下约 20 个汉字，120 是给粘贴长标题留的余量。
+#: 标题上限 120 字（侧栏一行约 20 个汉字）。
 MAX_TITLE_CHARS = 120
 
 MessageRole = Literal["user", "assistant"]
@@ -49,7 +36,7 @@ class ChatMessageIn(BaseModel):
 
 
 class ConversationSave(BaseModel):
-    """`PUT` 的请求体：整段对话的全量快照。"""
+    """`PUT` 的请求体：整段对话的全量快照；同一 id 重复 PUT 即覆盖，幂等。"""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -73,7 +60,7 @@ class ConversationPatch(BaseModel):
 
 
 class ConversationSummary(BaseModel):
-    """列表里的一行。带 `preview` 是为了让侧栏不用为每一行再发一次请求。"""
+    """列表里的一行；带 `preview` 免得侧栏逐行再发请求。"""
 
     model_config = ConfigDict(frozen=True)
 
@@ -91,7 +78,7 @@ class ConversationList(BaseModel):
 
 
 class ConversationMessage(BaseModel):
-    """读出来的一条消息。带 `id` 让前端能稳定 key，也方便排障时按 id 定位。"""
+    """读出来的一条消息；`id` 供前端做 key 与排障定位。"""
 
     model_config = ConfigDict(frozen=True)
 

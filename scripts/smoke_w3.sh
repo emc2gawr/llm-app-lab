@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
-# W3 手工冒烟脚本：启动本地 uvicorn，依次验证 /healthz、非流式、SSE、结构化抽取、
-# Prometheus 指标、用量账本、JSON 日志字段。
-# 用法：bash scripts/smoke_w3.sh
-# 注意：会真实调用 DeepSeek，产生极少量 token 费用；需要项目根目录已有 .env。
+# W3 手工冒烟：/healthz、非流式、SSE、结构化抽取、Prometheus、用量账本、JSON 日志。
+# 用法: bash scripts/smoke_w3.sh
+# 注意：会真实调用 DeepSeek，产生少量 token 费用；需要项目根目录已有 .env。
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -31,7 +30,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# fail <消息>：断言失败时打印原因并以非 0 退出，避免"看起来跑完了其实没验证"。
+# fail：打印原因并非 0 退出，避免「看起来跑完了其实没验证」。
 fail() {
   echo "SMOKE FAILED: $*" >&2
   exit 1

@@ -1,20 +1,4 @@
-/**
- * 设置弹窗里「模型提供商」页的数据层。
- *
- * 只有一个读接口（`GET /admin/providers`），写操作由表单自己发、发完调
- * `refresh()`。为什么不让这个 hook 也管增删改：表单的失败要显示在表单里
- * （字段级），而列表的失败要显示在列表里，两者的错误归属不同，混进一个
- * state 就会「表单报错把整张列表换成一个红框」。
- *
- * 两个 `discover*` 是例外：它们**发请求但不碰 state**，直接把结果返给调用方。
- * 理由抄 `use-mcp-servers.ts` 头注释里的 probe：一次点击的结果只对那一次点击
- * 有意义，放进 state 就变成「上次探测过」的假实时状态，切回来还在。
- *
- * `discoverSaved` 与 `discoverDraft` 的区别只在于「密钥在哪」：
- * - `discoverSaved(id)` 走已存的 provider，密钥留在服务端（只写不读的直接后果）；
- * - `discoverDraft({ base_url, protocol, api_key })` 拿表单里还没保存的值去问，
- *   所以用户能在**点创建之前**就看到上游有哪些模型。密钥随请求发一次、不落盘。
- */
+/** 「模型提供商」页的数据层：只读列表，写操作由表单发完再 `refresh()`；`discover*` 不碰 state；`discoverSaved` 的密钥留在服务端（只写不读），`discoverDraft` 拿表单未保存的值问一次、不落盘。 */
 
 import { useCallback, useEffect, useState } from "react"
 
@@ -81,10 +65,7 @@ export function useProviders() {
     setNonce((current) => current + 1)
   }, [])
 
-  /**
-   * 用**已保存的** provider 去问上游有哪些模型（密钥不出服务端）。
-   * `error` 字段是上游给的说明（连不上、404…），不是 HTTP 层的失败。
-   */
+/** 用**已保存的** provider 问上游模型（密钥不出服务端）；`error` 是上游说明，不是 HTTP 失败。 */
   const discoverSaved = useCallback(
     (providerId: string): Promise<DiscoverModelsResponse> =>
       discoverProviderModels(providerId),

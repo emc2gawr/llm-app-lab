@@ -1,17 +1,8 @@
 #!/usr/bin/env bash
-# W4-D1：数据库地基的端到端验证（真起 postgres → 真跑迁移 → 真读写）。
+# 数据库地基端到端验证：真起 postgres → 迁移（含幂等复跑）→ 真读写往返。
+# 用法: bash scripts/db_smoke.sh（任一步失败即非 0 退出）
 #
-#   bash scripts/db_smoke.sh
-#
-# 六步，任何一步不满足就非 0 退出：
-#   1. 确保 postgres 在跑（CI 里由 service container 提供，DATABASE_URL 已设置就跳过）
-#   2. 等它真的能接受查询（容器"起来了"不等于"能查询"）
-#   3. alembic upgrade head
-#   4. 再跑一次 upgrade：第二次必须什么都不做（迁移的幂等性）
-#   5. alembic current 必须是 w4_0001
-#   6. 真实往返：表结构 / 写入 / 余弦检索 / 级联删除（scripts/db_roundtrip.py）
-#
-# 本机 docker 的 credential helper 不可用时（WSL + Docker Desktop 常见）：
+# WSL + Docker Desktop 上 credential helper 不可用时：
 #   DOCKER_CONFIG=/tmp/empty bash scripts/db_smoke.sh
 
 set -uo pipefail
@@ -53,8 +44,7 @@ echo "      第二次没有执行任何迁移（幂等 OK）"
 echo "[5/6] 当前版本"
 current=$($UV run alembic current 2>/dev/null | tr -d '\r')
 echo "      $current"
-# 不写死版本号：每加一个迁移都要来改脚本，说明脚本把「版本号」当成了断言对象。
-# 真正要断言的只有一件事：升级后停在 head。
+# 断言只到「停在 head」，不写死版本号（否则每加一个迁移都要来改脚本）。
 printf '%s' "$current" | grep -q "(head)" || {
   echo "!! 当前版本不在 head（当前：$current）"
   exit 1

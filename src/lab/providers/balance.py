@@ -1,28 +1,6 @@
-"""W13：余额查询 —— 把「这家 provider 还剩多少钱」变成一次 HTTP 请求。
-
-为什么单独一个模块：
-
-- `providers.store` 只做 JSON 读写、不联网。它被设置页与 `lab doctor` 在同步
-  路径上调用，一次慢查询就能把界面卡住；
-- `core.client` 不该知道各家账单接口长什么样（每家中转站都不同）；
-- 「查询余额」按钮和请求钩子要共用同一套解析，写两份必然漂移。
-
-三种预设（用户只需要选一个名字，不用读接口文档）：
-
-- `openai-billing`：one-api / new-api 这类中转站的经典两段式 ——
-  `GET {base}/dashboard/billing/subscription` 给总额度 `hard_limit_usd`，
-  `GET {base}/dashboard/billing/usage` 给已用 `total_usage`（单位是**分**，
-  这是 OpenAI 账单 API 的老习惯），剩余 = 额度 - 已用 / 100；
-- `deepseek`：官方 `GET {base}/user/balance`，取 `balance_infos[0].total_balance`，
-  单位看同一条里的 `currency`（`CNY` / `USD`）；
-- `custom`：自己填 URL 与 JSON 点路径（例如 `data.balance`），`per_unit` 负责
-  把「分」「点」这类最小单位换算成 1 元/1 美元。
-
-**失败一律返回 None**，从不抛异常：探余额是旁路，它挂掉不能让聊天挂掉 ——
-与审计「失败只记日志、不影响业务」是同一条取舍。代价是端点上只能报
-「没拿到可解析的数值」，分不清是 401、超时还是 JSON 路径写错了；这是刻意
-换来的，因为把上游错误正文回给浏览器容易带出 key 片段。
-"""
+"""余额查询：把「这家 provider 还剩多少钱」变成一次 HTTP 请求。
+预设：`openai-billing`（中转站 `/dashboard/billing/*`，剩余 = 额度 - 已用/100）、`deepseek`（官方 `/user/balance`）、`custom`（自填 URL + JSON 点路径）。
+单位按 USD / CNY 分开记；`per_unit` 语义是「接口返回值 ÷ per_unit = 金额」；失败一律返回 None、从不抛异常。"""
 
 from __future__ import annotations
 
@@ -36,13 +14,10 @@ import httpx
 
 from lab.providers.store import BalanceConfig, ProviderConfig
 
-#: 探余额的超时。它跑在请求路径上（before 那次缓存未命中时）或后台线程里，
-#: 8 秒已经比任何一个正常账单接口慢一个数量级。
+#: 探余额超时：它跑在请求路径上（缓存未命中时）或后台线程里，8 秒已比正常账单接口慢一个数量级。
 TIMEOUT_S: Final[float] = 8.0
 
-#: before 快照的缓存时间。一次模型调用常常只花几十毫秒到几秒，连续几轮工具
-#: 调用之间余额几乎不会变；10 秒既能省掉重复 HTTP，又不会让「刚充完值」
-#: 在界面上迟迟不变。
+#: before 快照缓存 10 秒：既省重复 HTTP，又不会让「刚充完值」在界面上迟迟不变。
 CACHE_TTL_S: Final[float] = 10.0
 
 PRESET_OPENAI_BILLING: Final[str] = "openai-billing"
@@ -68,8 +43,8 @@ class BalanceReading:
         }
 
 
-#: `provider_id -> (读数的时刻, 读数或 None)`。None 也缓存：上游连不上时，
-#: 不打缓存会让每一轮工具调用都重试一次 8 秒超时。
+#: `provider_id -> (读数时刻, 读数或 None)`。None 也缓存：上游连不上时，
+#: 不缓存会让每轮工具调用都重试一次 8 秒超时。
 _cache: dict[str, tuple[float, BalanceReading | None]] = {}
 _cache_lock = threading.Lock()
 
@@ -105,9 +80,8 @@ def probe(config: ProviderConfig) -> BalanceReading | None:
         return None
     headers = {"Authorization": f"Bearer {config.api_key or 'not-required'}"}
     try:
-        # trust_env=False：WSL 里的 http_proxy 会把发往本地/内网的请求也劫走
-        # （与 `models:discover` 同一个理由）。不跟随重定向：302 到登录页
-        # 会让「解析失败」变成一个更难查的 200。
+        # trust_env=False：WSL 的 http_proxy 会劫走发往本地/内网的请求；不跟随重定向：
+        # 302 到登录页会让「解析失败」变成一个更难查的 200。
         with httpx.Client(
             timeout=TIMEOUT_S,
             trust_env=False,
@@ -133,12 +107,7 @@ def _probe_with(
 
 
 def _root(base_url: str) -> str:
-    """去掉末尾的 `/v1`：账单接口挂在网关根上，不在 `/v1` 下面。
-
-    用户填 `https://gw.example/v1`（OpenAI 风格的习惯）是最常见的情况，
-    直接拼会得到 `/v1/dashboard/billing/...` —— 404，而且看起来像「这家
-    中转站不支持」。
-    """
+    """去掉末尾的 `/v1`：账单接口挂在网关根上，直接拼会得到 `/v1/dashboard/...` 404。"""
     base = base_url.rstrip("/")
     return base[: -len("/v1")] if base.endswith("/v1") else base
 
@@ -155,10 +124,9 @@ def _openai_billing(
         "hard_limit_usd",
     )
     if limit is None:
-        # 拿不到额度就不必再问用量：省一次请求，也省一条「未 mock 的上游」。
+        # 拿不到额度就不必再问用量。
         return None
-    # usage 要一个时间范围；用 epoch 到今天 ≈ 累计用量。不同中转站对缺省
-    # 参数的处理不一致（有的报 400），显式给区间比赌默认值稳。
+    # 用 epoch 到今天 ≈ 累计用量；显式给区间比赌默认值稳（不同中转站对缺省参数处理不一致）。
     today = _dt.date.today().isoformat()
     usage = _get_json(
         client,

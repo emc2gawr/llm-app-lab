@@ -1,18 +1,5 @@
 /**
- * 模型目录：内置（`.env` 指定的那个）+ 全部自定义 provider 的模型。
- *
- * 为什么单独一个 hook 而不是塞进 `use-chat`：
- * `use-chat` 管的是「一次对话的生命周期」（发送 / 流式累积 / 中止 / 报错），
- * 而模型清单是**配置**，它比任何一次对话活得更久，也不该因为一次对话失败而重建。
- * 混在一起会让 `use-chat` 的依赖数组里多出一个和消息流无关的 fetch。
- *
- * 三态怎么处理：模型清单**失败不影响发消息**（不选模型就走默认部署），
- * 所以这里不弹错误框 —— 把失败降级成「选择器里多一条不可选说明」，
- * 让对话本身照常可用。这是本仓唯一允许「静默降级」的地方，理由在调用侧注释。
- *
- * 为什么接受 `storageKey`：对话页与问答页的模型是两个独立决定
- * （「聊天想用便宜的」「问答想用准的」），共用一个 key 会让在对话页换模型时
- * 悄悄改掉问答页的选择，而用户在问答页看不到那个控件被动过。
+ * 模型目录：内置默认 + 自定义 provider 的模型；清单失败只降级选择器，不阻断发消息。
  */
 
 import { useCallback, useEffect, useState } from "react"
@@ -26,11 +13,7 @@ import {
   type ModelEntry,
 } from "@/lib/api"
 
-/**
- * Radix 的 Select 不允许 `value=""`（空串会被当成「未选中」而退化成 placeholder），
- * 所以「不指定模型」需要一个哨兵值。用具名常量而不是字面量 `"-"`，
- * 否则哪天要改就得全局搜。
- */
+/** Radix Select 不接受 `value=""`（会退化成 placeholder），「不指定模型」用它做哨兵。 */
 export const DEFAULT_MODEL_VALUE = "__default__"
 
 export type ModelCatalogState =
@@ -39,11 +22,8 @@ export type ModelCatalogState =
   | { phase: "error"; error: ApiError }
 
 export function useModelCatalog(storageKey: string) {
-  // 设置抽屉关掉时重新拉一次：用户刚在里面加了 provider / 改了模型，
-  // 回到页面就该看见。依赖 `settingsOpen` 而不是「设置里的保存事件」，
-  // 因为保存可能是删除、可能是取消后重来，唯一可靠的信号是抽屉关闭。
+  // 设置抽屉关闭时重拉：保存可能是删除或取消，抽屉关闭是唯一可靠的刷新信号。
   const { settingsOpen } = useAppState()
-  // 初值即 loading：effect 里不用再 setState 一次（同 AppStateProvider 的理由）。
   const [state, setState] = useState<ModelCatalogState>({ phase: "loading" })
   const [selected, setSelectedState] = useState<string>(() =>
     readStoredModel(storageKey)
@@ -59,10 +39,7 @@ export function useModelCatalog(storageKey: string) {
           return
         }
         setState({ phase: "ready", models: payload.data })
-        // 自愈：存着的模型已经被删掉（provider 删了，或上游下架了模型）。
-        // 不清掉的话，每次发消息都带着一个不存在的 provider 前缀 ——
-        // 后端会回 422（`unknown_model`），用户看到报错却不知道要改哪里。
-        // 清空 = 回到默认部署，行为与「从没选过」一致。
+        // 自愈：存着的模型已被删掉就清空，否则每次发消息都带不存在的 provider → 422。
         setSelectedState((current) => {
           if (!current) {
             return current

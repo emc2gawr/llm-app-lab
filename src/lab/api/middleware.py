@@ -1,13 +1,5 @@
-"""W2-D4：请求 ID 与访问日志中间件。
-
-为什么用纯 ASGI 中间件，而不是 `@app.middleware("http")` / `BaseHTTPMiddleware`：
-- `BaseHTTPMiddleware` 会额外包一层内存流，在 SSE 这种长连接上可能影响逐块发送
-  和客户端断开检测；
-- 纯 ASGI 中间件只包装 `send`，不改 `receive`，对流式响应最安全。
-
-请求 ID 的来源：
-1. 客户端通过 `X-Request-ID` 传进来（便于跨服务串联链路）；
-2. 没有传或格式不合法时，服务端生成 `req-xxxxxxxxxxxx`。
+"""请求 ID、访问日志、Prometheus 指标中间件（纯 ASGI）。
+不用 `BaseHTTPMiddleware`：它多包一层内存流，影响 SSE 逐块发送与断开检测。
 """
 
 from __future__ import annotations
@@ -60,8 +52,7 @@ class RequestIdMiddleware:
 
         request_id = resolve_request_id(Headers(scope=scope))
 
-        # Starlette 的 Request.state 底层就是 scope["state"]，在中间件里写好，
-        # 后面的异常处理器和路由都能直接读取，不需要再生成一次。
+        # Starlette 的 Request.state 底层是 scope["state"]；中间件写好，异常处理器与路由都能读到。
         state: dict[str, Any] = scope.setdefault("state", {})
         state["request_id"] = request_id
 
@@ -71,19 +62,14 @@ class RequestIdMiddleware:
                 response_headers.append(REQUEST_ID_HEADER, request_id)
             await send(message)
 
-        # 同时绑到 ContextVar：路由之外（例如 `to_thread` 里跑的模型调用）
-        # 读不到 `request.state`，但读得到这个 —— 余额快照靠它把
-        # before/after 配对成「同一请求花了多少」。
+        # 同时绑到 ContextVar：路由之外（例如 `to_thread` 里跑的模型调用）读不到
+        # `request.state`，但读得到这个 —— 余额快照靠它把 before/after 配对成同一请求。
         with request_scope.bound(request_id):
             await self.app(scope, receive, send_with_request_id)
 
 
 class AccessLogMiddleware:
-    """记录每个 HTTP 请求的 method/path/status/latency/request_id。
-
-    纯 ASGI 实现同样是为了不碰 `receive`，不会破坏 SSE 的逐块发送。
-    日志只记录元数据，不记录请求体/响应体，避免把用户文本或密钥写进日志。
-    """
+    """记录 method/path/status/latency/request_id；只记元数据，不记请求体/响应体。"""
 
     def __init__(self, app: ASGIApp) -> None:
         self.app = app
@@ -129,11 +115,9 @@ class AccessLogMiddleware:
 
 
 class MetricsMiddleware:
-    """记录 Prometheus 指标：请求计数、延迟直方图、当前并发。
+    """记录请求计数、延迟直方图、当前并发。
 
-    放在中间件栈最外层，统计到的延迟包含访问日志、请求 ID 等全部处理开销。
-    跳过 `/metrics` 自身：抓取请求不该被算进业务 QPS，否则每 15 秒一次的
-    Prometheus scrape 会污染错误率和延迟分位。
+    跳过 `/metrics` 自身：抓取请求不该算进业务 QPS，否则污染错误率与延迟分位。
     """
 
     def __init__(self, app: ASGIApp, *, registry: MetricsRegistry) -> None:

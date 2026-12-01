@@ -18,21 +18,9 @@ import { cn } from "@/lib/utils"
 type Phase = "checking" | "locked" | "open"
 
 /**
- * 控制台的令牌门。
- *
- * 三种状态（对应 W6.5 后端的三种 `API_TOKEN` 配置）：
- *
- * 1. **没配 token** → 不设门，直接放行。这是"老用户升级后什么都不用改"的延续：
- *    聊天页在没开鉴权时也从不提令牌。
- * 2. **配了 token、浏览器里没有** → 一门一输入框，输入后先**真调一次受保护接口**
- *    （`/admin/usage`）再放行。只校验输入框非空是不够的：错令牌存进去以后，
- *    每个页面都会各自 401，用户看到的是七页一起坏掉。
- * 3. **已经放行但令牌失效/被换掉** → 任何 `/admin/*` 的 401 都会让 `request()`
- *    广播 `TOKEN_CHALLENGE_EVENT`，这里退回门。P1 之后有几十个调用点，逐个写
- *    `catch` 一定漏；广播只写一处。
- *
- * 令牌存 `lab.apiToken`（与聊天页同一把钥匙，C1：不做运行期 store、不做登录页），
- * 所以在这里输入过之后，聊天页的设置 → 令牌分区也是同一个值。
+ * 控制台令牌门：未验证通过时不挂载 `children`，避免各页各自发请求、各自 401。
+ * 输入后先真调一次受保护接口（`/admin/usage`）再放行；任何 `/admin/*` 的 401 经
+ * `TOKEN_CHALLENGE_EVENT` 退回门。
  */
 export function TokenGate({ children }: { children: ReactNode }) {
   const [phase, setPhase] = useState<Phase>("checking")
@@ -50,8 +38,7 @@ export function TokenGate({ children }: { children: ReactNode }) {
         setPhase(health.auth_required && !hasApiToken() ? "locked" : "open")
       })
       .catch(() => {
-        // 连不上后端时不锁人：控制台本来就要靠各页自己显示"后端不可达"，
-        // 而一个输什么都不对的门会把可诊断的故障变成"密码忘了"。
+        // 连不上后端时不锁人：让各页自己显示"后端不可达"，别把故障变成"密码忘了"。
         if (!cancelled) {
           setPhase("open")
         }
@@ -83,16 +70,14 @@ export function TokenGate({ children }: { children: ReactNode }) {
       const previous = getApiToken()
       setSubmitting(true)
       setError(null)
-      // 先写进去再验证：`request()` 的 `authHeaders()` 读的就是 storage，
-      // 不先写就没法用它自己带 token 去试。
+      // 先写进 storage 再验证：`request()` 的 `authHeaders()` 读的就是它。
       setApiToken(token)
       try {
         await fetchUsage()
         setDraft("")
         setPhase("open")
       } catch (cause) {
-        // 错令牌不能留在 storage 里：留着的话下一次刷新又会以为"已经有钥匙"，
-        // 然后第一页请求 401 再弹门，来回闪。
+        // 错令牌不能留在 storage：否则下次刷新误以为已有钥匙，401 后弹门来回闪。
         setApiToken(previous)
         setError(
           cause instanceof ApiError && cause.code === "unauthorized"

@@ -1,32 +1,6 @@
-"""W8-B1-2：MCP 服务器的**运行期配置层**（`data/mcp-servers.json` 的读写与校验）。
-
-为什么落 JSON 而不是数据库 —— 和 `providers/store.py` 同一个理由，这里不重复：
-这是**配置**不是业务数据，没有外键、没有事务、没有并发写；一个 JSON 文件可以
-手工打开看、手工备份、手工改回。同样被 `.gitignore` 排除的后果是：`env` 里的
-密钥不会跟着 `git add .` 进版本库。
-
-和 providers 层的差别只有一条：**校验必须更严格**。provider 配错会在第一次
-请求时报错（用户当场看见），MCP 服务器配错的表现是「工具列表里就是少了几个
-工具」——看起来一切正常。所以本模块把「配了却没生效」的常见写法全部挡在校验里，
-宁可让保存失败，也不要让一个服务器安静地不出现在工具列表里：
-
-- `transport` 说 `stdio` 却给了 `url`（用户以为在连 HTTP，实际根本没读那个字段）
-- `transport` 说 `http` 却给了 `command`（反之亦然）
-- `env` 的键名不是合法环境变量名（`my-key`、`1KEY`、带空格的键在子进程里根本
-  不存在，但服务照起，只是拿不到 key）。注意**大小写不在这里拦**：`path` 与
-  `PATH` 在 POSIX 上是两个变量、在 Windows 上是同一个，我们无法区分「本想写
-  PATH 打错了」和「真的要一个叫 path 的变量」，只能放过
-- 拼错字段名（`timeout_seconds`、`arg`、`environment`）：未知字段一律拒绝。
-  容忍未知字段的后果是「写了但没生效」，而用户会以为已经配好了。
-
-密钥是**明文**落盘，威胁模型与 `.env` / `providers.json` 完全一致（同一台机器、
-同一个 OS 用户）。防线还是三条：**不进版本库**、**不回传浏览器**（`to_public()`
-把 `env` 的值和 `url` 里的凭据打码）、**不进日志**（本模块不打印任何值）。
-
-为什么 `to_public()` 要连 `url` 一起打码：MCP 的 HTTP 服务器通常把密钥放在
-query string（`https://mcp.example.com/mcp?apiKey=sk-xxx`）或 basic auth 的
-userinfo 里，只打码 `env` 等于把同一把钥匙从后门漏出去。
-"""
+"""MCP 服务器的运行期配置层：`data/mcp-servers.json` 的读写与校验。
+密钥明文落盘：不进版本库、不回传浏览器（`to_public()` 打码 `env` 值与 `url` 凭据）、不进日志。
+校验必须严格（transport 与 url/command 不匹配、`env` 键名非法、未知字段），挡住「配了却没生效」。"""
 
 from __future__ import annotations
 
@@ -42,20 +16,16 @@ from lab.core.errors import ConfigError
 from lab.paths import app_data_dir
 from lab.providers.store import key_hint
 
-#: 工具名的统一前缀。拼接结果形如 `mcp__tavily__search`。
+#: 工具名统一前缀，拼成 `mcp__tavily__search`。
 #:
-#: 为什么必须带服务器前缀（这是本节最容易写错的一处）：两个搜索服务器各有一个
-#: 名为 `search` 的工具，不带前缀时 `ToolRegistry.register` 会因重名抛
-#: `ValueError`（`agent/tools.py` 已有该校验），整个注册表造不出来；如果那时
-#: 有人「顺手」改成后者覆盖前者，就会**静默地只用一个服务器的工具**，用户在
-#: 界面上完全看不出少了什么。
+#: 必须带服务器前缀：两个服务器都可能有叫 `search` 的工具，不带前缀会让
+#: `ToolRegistry.register` 因重名抛 `ValueError`，或静默只剩一个服务器的工具。
 TOOL_NAME_PREFIX = "mcp__"
 
-#: server id 的格式：小写字母开头，之后小写字母 / 数字 / 连字符，最长 32。
+#: server id 格式：小写字母开头，之后小写字母 / 数字 / 连字符，最长 32。
 #:
-#: **故意不允许下划线**：工具名是 `mcp__{id}__{tool}`，如果 id 里能出现 `_`，
-#: 那么 `(id="a__b", tool="c")` 和 `(id="a", tool="b__c")` 能拼出同一个名字。
-#: id 不含下划线之后，「第一个 `__` 就是 id 的结尾」永远成立。
+#: 故意不允许下划线：工具名是 `mcp__{id}__{tool}`，id 含 `_` 时
+#: `(id="a__b", tool="c")` 与 `(id="a", tool="b__c")` 会拼出同一个名字。
 _ID_RE = re.compile(r"^[a-z][a-z0-9-]{0,31}$")
 
 #: 环境变量的合法名字（POSIX 与 Windows 的交集）。
@@ -78,14 +48,12 @@ MAX_STRING_LEN = 8192
 #: 一个配置里最多多少个服务器。超过这个数量，右键菜单式的工具列表本身就没法用了。
 MAX_SERVERS = 32
 
-#: 超时上下限（秒）。下限 1 秒是因为再小连进程都起不来；上限 10 分钟是因为
-#: 再长就等于「这个工具不会返回了」，让用户早点看到超时反而更有用。
+#: 超时上下限（秒）：下限 1 秒连进程都起不来，上限 10 分钟再长就等于「这个工具不会返回」。
 MIN_TIMEOUT_S = 1.0
 MAX_TIMEOUT_S = 600.0
 
-#: 没写 `timeout_s` 时用的值。MCP 工具经常要起子进程（`npx` 冷启动 10 秒以上）
-#: 或者等远端调度，30 秒这种「给本地函数用」的预算不够，而 `loop.py` 的
-#: `DEFAULT_TOOL_TIMEOUT_S = 30.0` 就是那个本地预算。
+#: 没写 `timeout_s` 时用的值。MCP 工具常要起子进程（`npx` 冷启动 10 秒以上），
+#: `loop.DEFAULT_TOOL_TIMEOUT_S = 30.0` 的本地预算不够。
 DEFAULT_TIMEOUT_S = 60.0
 
 #: 配置里允许出现的字段。多一个都算错（见模块 docstring 第三条）。
@@ -107,31 +75,17 @@ _KNOWN_KEYS: frozenset[str] = frozenset(
 
 
 def servers_path() -> Path:
-    """运行期数据目录下的 `mcp-servers.json`（见 `lab.paths.app_data_dir`）。
-
-    仍然是**函数**而不是模块级常量：测试靠 monkeypatch 这个名字指向 tmp_path
-    来隔离，常量就替换不掉了。
-    """
+    """运行期数据目录下的 `mcp-servers.json`；仍是函数，测试靠 monkeypatch 隔离。"""
     return app_data_dir() / "mcp-servers.json"
 
 
 def tool_name(server_id: str, tool: str) -> str:
-    """拼出注册表里的工具名：`mcp__tavily__search`。
-
-    单独一个函数而不是各处手写 f-string：这个名字的格式是**跨模块契约**
-    （`manager.py` 注册、日志里回放、前端工具卡片显示都依赖它），改格式时
-    应该只有一个地方要改。
-    """
+    """拼出注册表里的工具名（`mcp__tavily__search`）；格式是跨模块契约，只在这里改。"""
     return f"{TOOL_NAME_PREFIX}{server_id}__{tool}"
 
 
 def mask_url(url: str) -> str:
-    """把 `url` 里的凭据打码：query string 整个隐藏，userinfo 的密码隐藏。
-
-    `https://mcp.example.com/mcp`            -> 原样
-    `https://mcp.example.com/mcp?apiKey=xxx` -> `https://mcp.example.com/mcp?…`
-    `https://user:pw@host/mcp`               -> `https://user:…@host/mcp`
-    """
+    """把 `url` 里的凭据打码：query string 整个隐藏，userinfo 的密码隐藏。"""
     masked = url
     rest_of_url = masked.split("://", 1)[-1]
     if "@" in rest_of_url:
@@ -173,8 +127,7 @@ class McpServerConfig:
                 f"不支持的传输方式: {self.transport}",
                 detail=f"目前只支持：{', '.join(sorted(SUPPORTED_TRANSPORTS))}",
             )
-        # 先 strip 再判空：`"   "` 是 truthy，`(label or id)` 会让「全是空格」的
-        # label 变成空串，而不是回落到 id。
+        # 先 strip 再判空：`"   "` 是 truthy，不 strip 会让「全是空格」的 label 变成空串。
         self.label = (self.label or "").strip()[:64] or self.id
         if self.transport == "stdio":
             self._validate_stdio()
@@ -199,8 +152,7 @@ class McpServerConfig:
         if len(self.command) > MAX_STRING_LEN:
             raise ConfigError("command 过长", detail=f"{len(self.command)} 字符")
         if self.url.strip():
-            # 这一条是「静默不连」的典型来源：用户在界面上填了 URL、以为在连
-            # HTTP 服务，但 transport 还是默认的 stdio，程序去起一个空命令。
+            # 典型「静默不连」：填了 URL 但 transport 还是 stdio，程序去起一个空命令。
             raise ConfigError(
                 "stdio 服务器不应该填 url",
                 detail="要连 HTTP 服务器请把 transport 改成 http；stdio 只读 command / args",
@@ -225,8 +177,7 @@ class McpServerConfig:
                 "http 服务器不应该填 command",
                 detail="要起本地进程请把 transport 改成 stdio；http 只读 url",
             )
-        # http 传输没有子进程，`args` 与 `env` 无处可用。留着它们只会让用户
-        # 以为「我配的环境变量应该生效了」；MCP 的 HTTP 认证写在 url 里。
+        # http 传输没有子进程，args / env 无处可用；留着会让用户以为环境变量生效了。
         if self.args or self.env:
             raise ConfigError(
                 "http 服务器不支持 args / env",
@@ -260,9 +211,7 @@ class McpServerConfig:
         cleaned: dict[str, str] = {}
         for key, value in self.env.items():
             if not isinstance(key, str) or not _ENV_KEY_RE.match(key):
-                # `my-key` / `1KEY` 这类名字在子进程里根本不存在（`env` 是
-                # `dict[str, str]`，畸形键在 exec 前后行为还不一致），但服务器
-                # 照起，只是拿不到密钥 —— 这种「配了但不生效」必须拦在这里。
+                # `my-key` / `1KEY` 在子进程里根本不存在，但服务器照起、只是拿不到密钥。
                 raise ConfigError(
                     f"环境变量名不合法: {key!r}",
                     detail="只能是字母、数字、下划线，且不能以数字开头（大小写敏感）",
@@ -361,9 +310,8 @@ def _coerce_created_at(raw: object) -> tuple[int, str | None]:
 def _coerce(raw: object) -> tuple[McpServerConfig | None, str | None]:
     """把一条 JSON 记录变成 `(配置, None)`；坏记录返回 `(None, 原因)`。
 
-    为什么容忍坏记录：手改文件时多一个逗号、把 `false` 写成 `"false"` 是常态。
-    整份文件读不出来等于**所有** MCP 服务器一起消失，用户会以为「界面把我的
-    配置吃了」。所以逐条降级，并把原因带出去（`load_with_problems`）。
+    逐条降级：手改文件出错是常态，整份读不出来等于所有服务器一起消失，
+    原因带出去给 `load_with_problems`。
     """
     if not isinstance(raw, dict):
         return None, f"不是一个对象（拿到 {type(raw).__name__}）"
@@ -387,8 +335,7 @@ def _coerce(raw: object) -> tuple[McpServerConfig | None, str | None]:
         label=str(raw.get("label") or ""),
         transport=str(raw.get("transport") or "stdio"),
         command=str(raw.get("command") or ""),
-        # 非 list / 非 dict 的原始值原样传下去，让 `_validate_args` /
-        # `_validate_env` 报出准确的原因（而不是在这里静默当成空）。
+        # 原始值原样传下去，让 `_validate_args` / `_validate_env` 报出准确原因。
         args=(args_raw if args_raw is not None else []),
         env=(env_raw if env_raw is not None else {}),
         url=str(raw.get("url") or ""),
@@ -414,12 +361,7 @@ def _describe(raw: object) -> str:
 
 
 def load_with_problems() -> tuple[list[McpServerConfig], list[str]]:
-    """读全部服务器，同时把**坏记录的原因**带出来（`lab doctor` 与设置页用）。
-
-    文件不存在 = `([], [])`（首次启动的正常状态，不是错误）。
-    文件整体损坏 = `([], ["…不是合法 JSON…"])` —— 这时候必须说出来，否则用户
-    看到的是一个空列表，会以为自己的配置被删了。
-    """
+    """读全部服务器并带回坏记录原因；文件损坏必须报出来，否则用户会以为配置被删了。"""
     path = servers_path()
     try:
         text = path.read_text(encoding="utf-8")
@@ -462,11 +404,7 @@ def load_all() -> list[McpServerConfig]:
 
 
 def save_all(servers: list[McpServerConfig]) -> None:
-    """原子写回整份文件（0600）。
-
-    调用前**必须**已经 `validate()`：这里不做二次校验。理由和 providers 层一致
-    —— 校验属于入口（HTTP 路由）的责任，落盘函数只负责把已确认过的数据写下去。
-    """
+    """原子写回整份文件（0600）。调用前必须已经 `validate()`，这里不做二次校验。"""
     path = servers_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = {"version": 1, "servers": [s.to_file() for s in servers]}
@@ -477,8 +415,7 @@ def save_all(servers: list[McpServerConfig]) -> None:
     try:
         os.chmod(tmp, 0o600)
     except OSError:
-        # Windows / 挂载盘可能不支持 POSIX 权限位。这不是致命错误：
-        # 文件仍然只有本用户能写到（父目录权限挡着），只是组/其他用户可读。
+        # Windows / 挂载盘可能不支持 POSIX 权限位；不是致命错误，只是组/其他用户可读。
         pass
     os.replace(tmp, path)
 

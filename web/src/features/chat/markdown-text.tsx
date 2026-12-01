@@ -1,39 +1,7 @@
 "use client"
 
 /**
- * 对话正文的 Markdown 渲染（对话档与任务档共用）。
- *
- * ## 为什么引了依赖
- *
- * 改之前正文是 `whitespace-pre-wrap` 的纯文本：模型写的列表、代码块、表格、
- * 表格对齐全变成一坨原文，`**加粗**` 连星号一起显示。自己写解析器要处理
- * 围栏代码、GFM 表格、嵌套列表，还有流式期间**未闭合**的 ``` —— 成本远超
- * 用一个成熟解析器。用户为此明确豁免了「0 新依赖」这条验收门槛（DESIGN.md §10）。
- *
- * ## 安全边界
- *
- * 三个依赖只做「文本 → React 元素」，全程没有 `dangerouslySetInnerHTML`：
- *
- * - `react-markdown` 默认 `skipHtml` 为真，且没装 `rehype-raw`，所以模型吐的
- *   `<script>` / `<img onerror>` 一律当**纯文本**显示，不会进 DOM。
- * - 链接走它默认的 `defaultUrlTransform`：只放行 `http:` / `https:` / `mailto:`
- *   / `ircs:` / `xmpp:` 与相对路径，`javascript:`、`data:`、`vbscript:` 全部
- *   替换成空串（`href=""` 等于不可点）。
- *
- * ## 为什么用 remark-breaks
- *
- * 改渲染前用户消息是 `whitespace-pre-wrap`，模型写「第一行\n第二行」看到的是
- * 两行。CommonMark 会把单个换行当空格合并，不补这一条就成了**观感退步**。
- * 注意它只影响段内换行，不影响代码块与表格。
- *
- * ## 视觉
- *
- * 不复用浏览器默认样式：DESIGN.md 规则 3 要求层级靠字号与颜色而不是粗体，
- * 所以 `**加粗**` 落到 `font-medium`、标题落到字号分档，整个文件没有一处
- * `font-semibold` / `font-bold`。圆角只用规则 4 的四档（行内码与代码块用
- * `rounded-lg` / `rounded-xl`，任务列表的勾选框用 `rounded-lg` 的小尺寸观感）。
- *
- * 代码块不做语法高亮（没引 shiki）—— 只给等宽字体、语言标签和复制按钮。
+ * 对话正文的 Markdown 渲染（对话档与任务档共用）；全程无 `dangerouslySetInnerHTML`。
  */
 
 import { isValidElement, type ReactNode } from "react"
@@ -53,17 +21,14 @@ import { useCopyToClipboard } from "@/components/assistant-ui/utils/use-copy-to-
 import { cn } from "cn"
 
 /**
- * `remark-gfm`：表格、删除线、任务列表、自动链接。
- * `remark-breaks`：段内单个换行渲染成 `<br>`（见文件头注释）。
- *
- * 放模块级常量而不是每次渲染新建 —— `react-markdown` 会把数组身份当
- * 配置变化，每帧新建一个数组会让它每帧重跑插件初始化。
+ * `remark-gfm`：表格、删除线、任务列表；`remark-breaks`：段内换行渲染成 `<br>`（原本是 pre-wrap，不补会退步）。
+ * 放模块级常量：`react-markdown` 把数组身份当配置变化，每帧新建会重跑插件初始化。
  */
 const REMARK_PLUGINS = [remarkGfm, remarkBreaks]
 
 const LANGUAGE_PATTERN = /language-([\w+#.-]+)/
 
-/** React 子节点里的纯文本。代码块的内容走这条路取，不依赖 hast 类型。 */
+/** React 子节点里的纯文本（代码块内容走这条路，不依赖 hast 类型）。 */
 function nodeText(node: ReactNode): string {
   if (typeof node === "string" || typeof node === "number") {
     return String(node)
@@ -91,11 +56,7 @@ function languageOf(node: ReactNode): string {
 }
 
 /**
- * 围栏代码块：头部一条（语言 + 复制），正文横向滚动。
- *
- * 结构照搬 `terminal-block.tsx` / `code-diff.tsx` 的范式（同一套
- * `codeScroll` + `codeSurface`），差别只有底色用 `field` 那一档 —— 代码块是
- * 纸内部的嵌入块，规则 2 明确把代码块划在 `field` 档。
+ * 围栏代码块：头部一条（语言 + 复制），正文横向滚动；底色用 `field` 档（规则 2）。
  */
 function CodeBlock({ children }: { children?: ReactNode }) {
   const { isCopied, copyToClipboard } = useCopyToClipboard()
@@ -135,8 +96,7 @@ function CodeBlock({ children }: { children?: ReactNode }) {
 }
 
 /**
- * 一套组件映射。`compact` 是用户气泡里那份：气泡本身只有 14px 内边距，
- * 段落和大标题按正文那套外间距会把气泡撑得很空。
+ * 一套组件映射；`compact` 是用户气泡里那份（段落与大标题外间距更小）。
  */
 function buildComponents(compact: boolean): Components {
   const blockGap = compact ? "my-2" : "my-3"
@@ -144,14 +104,12 @@ function buildComponents(compact: boolean): Components {
   const inBlock = "[&>p:first-child]:mt-0 [&>p:last-child]:mb-0"
 
   return {
-    // 段落之间给间距；首尾交给容器（`flex gap-2` 那一层）管，否则气泡或
-    // 正文顶部会凭空多出一段空白。
+    // 段落间距交给 blockGap；首尾归容器（`flex gap-2` 那层）管，否则顶部多一段空白。
     p: ({ children }) => (
       <p className={cn(blockGap, "first:mt-0 last:mb-0")}>{children}</p>
     ),
 
-    // 标题：只调字号，不调字重（规则 3）。尺寸比正文 13.5px 略大即可 ——
-    // 这里是窄列对话，`text-2xl` 那种会把版面撕开。
+    // 标题只调字号不调字重（规则 3）；窄列里 `text-2xl` 会把版面撕开。
     h1: ({ children }) => (
       <h1 className="mt-5 mb-2 text-[17px] font-medium tracking-tight first:mt-0">
         {children}
@@ -183,8 +141,7 @@ function buildComponents(compact: boolean): Components {
       </h6>
     ),
 
-    // 强调：模型用 `**粗**` 标关键结论，浏览器默认 700 权重在这套语言里
-    // 等于"第三档字重"，所以压到 `font-medium` + 提亮。斜体保留原生。
+    // 模型用 `**粗**` 标关键结论，浏览器 700 在这里等于第三档字重，压到 `font-medium` + 提亮。
     strong: ({ children }) => (
       <strong className="font-medium text-foreground">{children}</strong>
     ),
@@ -193,8 +150,7 @@ function buildComponents(compact: boolean): Components {
       <del className="text-muted-foreground line-through">{children}</del>
     ),
 
-    // 链接：不加下划线外的任何装饰色（规则 5 说颜色只标状态）。外链一律
-    // 新窗口；`noopener` 是必须的，否则新页面能用 `window.opener` 反向导航。
+    // 链接不加装饰色（规则 5）；外链一律新窗口，`noopener` 必须，否则新页面能反向导航。
     a: ({ children, href }) => (
       <a
         href={href}
@@ -206,12 +162,9 @@ function buildComponents(compact: boolean): Components {
       </a>
     ),
 
-    // 列表：`pl-5` 是给 marker 留的位置。
-    //
-    // 任务列表的 `list-none` **不能**加在这里。GFM 会给整个 `<ul>` 加
-    // `contains-task-list`，而混排列表（普通项 + 任务项）里整表关掉 marker
-    // 会把普通项的圆点一起吃没 —— 这个 bug 就是真机截图才发现的。判据必须
-    // 下沉到 `<li>`：`task-list-item` 才是那个带勾选框的条目。
+    // 列表：`pl-5` 给 marker 留位。
+    // `list-none` 不能加在 `<ul>`：GFM 给整个列表加 `contains-task-list`，混排列表会把普通项圆点一起吃没；
+    // 判据必须下沉到 `<li>` 的 `task-list-item`。
     ul: ({ children }) => (
       <ul className={cn(blockGap, "list-disc pl-5")}>{children}</ul>
     ),
@@ -223,7 +176,7 @@ function buildComponents(compact: boolean): Components {
         className={cn(
           "my-1 first:mt-0 last:mb-0",
           inBlock,
-          // 带勾选框的条目不要圆点（见上面 `ul` 的注释）。
+          // 带勾选框的条目不要圆点。
           className?.includes("task-list-item") ? "list-none" : undefined,
           className,
         )}
@@ -231,10 +184,8 @@ function buildComponents(compact: boolean): Components {
         {children}
       </li>
     ),
-    // 任务列表的勾选框：原生 `<input disabled checked>` 在这套语言里观感突兀，
-    // 而且 `checked` 不带 `onChange` 会让 React 打只读警告，所以自己画一个。
-    // 语义上不动 —— 它是 disabled 的展示件，没有可交互性，故 `aria-hidden`，
-    // 状态由条目文字本身传达。
+    // 勾选框自己画：原生 `<input disabled checked>` 观感突兀，且 `checked` 不带 `onChange` 会触发 React 只读警告；
+    // 纯展示件，故 `aria-hidden`，状态由条目文字传达。
     input: ({ checked }) => (
       <span
         aria-hidden="true"
@@ -264,8 +215,7 @@ function buildComponents(compact: boolean): Components {
 
     hr: () => <hr className={cn(compact ? "my-4" : "my-6", "border-border/60")} />,
 
-    // 行内码：`rounded-lg` 是规则 4 的小徽标档；`0.88em` 是为了不破坏行距
-    // （等宽字体在同一字号下显得更大）。
+    // 行内码：`rounded-lg` 是小徽标档；`0.88em` 防止等宽字体破坏行距。
     code: ({ children, className }) =>
       className?.includes("language-") ? (
         <code className="font-mono text-[0.9em]">{children}</code>
@@ -274,12 +224,10 @@ function buildComponents(compact: boolean): Components {
           {children}
         </code>
       ),
-    // 围栏代码整体接管：拿 `children` 里的纯文本自己排版，不复用它的
-    // `<pre>`（否则会在代码块里再套一层滚动容器）。
+    // 围栏代码整体接管，不复用它的 `<pre>`（否则代码块里再套一层滚动容器）。
     pre: ({ children }) => <CodeBlock>{children}</CodeBlock>,
 
-    // 表格：窄列里横向滚动，不压缩内容。`w-max min-w-full` 让短表格铺满、
-    // 长表格按内容宽度溢出。
+    // 表格窄列里横向滚动：`w-max min-w-full` 让短表铺满、长表按内容溢出。
     table: ({ children }) => (
       <div className={cn(blockGap, codeScroll)}>
         <table className="w-max min-w-full border-collapse text-left text-[13px]">
@@ -324,12 +272,11 @@ function buildComponents(compact: boolean): Components {
 const ASSISTANT_COMPONENTS = buildComponents(false)
 const USER_COMPONENTS = buildComponents(true)
 
+// 安全边界：react-markdown 默认 skipHtml、未装 rehype-raw，模型吐的 `<script>` / `<img onerror>` 只当纯文本。
+// 链接走 defaultUrlTransform：只放行 http/https/mailto/ircs/xmpp 与相对路径，`javascript:` / `data:` 变空串。
+
 /**
- * 把一段 Markdown 渲染成对话正文。
- *
- * 两种 `variant` 只差在排版松紧与几处颜色，组件映射是同一套 —— 用户也会贴
- * 代码块和列表（对话档里贴报错是最常见的用法），所以两条链路都要渲染，
- * 不存在"用户消息只当纯文本"的简化。
+ * 把一段 Markdown 渲染成对话正文；两种 `variant` 只差排版松紧，用户消息同样渲染 Markdown。
  */
 export function MarkdownText({
   content,

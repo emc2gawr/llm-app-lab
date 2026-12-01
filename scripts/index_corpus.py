@@ -1,16 +1,6 @@
-"""D5 入口：把语料目录里的文件批量索引进 pgvector。
+"""把语料目录里的文件批量索引进 pgvector（会写 documents / chunks / chunk_terms）。
 
-用法：
-
-    uv run python scripts/index_corpus.py --dry-run            # 只跑 解析→清洗→切片，不碰数据库
-    uv run python scripts/index_corpus.py --embedder hash      # 离线确定性向量，验证入库+检索链路
-    uv run python scripts/index_corpus.py                      # 真实通义 text-embedding-v3（要 key）
-
-`--dry-run` 和 `--embedder hash` 是两个不同的兜底层次：
-前者连数据库都不连（只验证切分得出什么），后者真的写库（验证批次/去重/写库/索引）。
-这也是为什么"没有 key 也能演示 D5"——但必须说清楚：hash 向量没有语义，
-检索质量只能用真实 embedding 评估。
-"""
+`--dry-run` 只到切片不连库；用法: uv run python scripts/index_corpus.py [--dry-run] [--embedder hash] [--reset]（--reset 清库）"""
 
 from __future__ import annotations
 

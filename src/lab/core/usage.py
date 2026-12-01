@@ -1,18 +1,6 @@
-"""W3-D2：按请求记录 token 用量与成本。
+"""按请求记录 token 用量与成本（进程级累加器，并旁路落盘）。
 
-W2 的响应里已经有 `usage`，但那是“这一条响应”的快照；
-要回答“服务跑了一天一共花了多少钱、哪个模型最贵”，需要一个
-进程级累加器。`UsageLedger` 就是这个累加器：
-
-- 线程安全：FastAPI 的同步路由跑在线程池里，多个请求会并发写；
-- 内存有界：`recent` 只保留最近 N 条，避免长期运行撑爆内存；
-- 记录即日志：每次成功调用打一行 key=value 结构化日志，带 request_id。
-
-边界：
-- 非流式与流式都记账。流式靠 provider 的 `stream_options.include_usage`
-  在最后一帧取 usage；客户端中途断开时拿不到，那一次就不记（不估算、不猜）；
-- 一个请求重试多次时有几行就记几行（`request_id` 相同，看上一条说明）；
-- 进程重启归零；W3 后续会把明细落 Postgres，而不是现在假装它是持久化。
+线程安全（同步路由跑线程池）；`recent` 只保留最近 N 条；流式靠最后一帧 usage，客户端中途断开时不记。
 """
 
 from __future__ import annotations
@@ -46,14 +34,9 @@ class UsageRecord:
     cached_tokens: int
     cost_usd: float
     latency_ms: int
-    #: 这条记录**被记下来的时刻**（`time.time()`）。有默认值，所以四个构造点
-    #: （聊天、流式、抽取、ask）全是关键字参数，一行都不用改。
-    #:
-    #: 语义要注意：**流式那条是「收尾」时刻**，不是首字时刻 ——
-    #: `stream_options.include_usage` 要到最后一帧才把 usage 送过来，在那之前
-    #: 我们既不知道 tokens 也不知道成本，只能等。所以相邻两条记录的
-    #: `created_at` 差**不是**吞吐量，单次请求的快慢要看 `latency_ms`。
-    #: 这个字段的用途是「按时间轴对齐日志/指标」与「界面显示相对时间」。
+    #: 这条记录**被记下来的时刻**（`time.time()`）。
+    #: 流式那条是「收尾」时刻而非首字时刻（usage 在最后一帧才到），所以相邻记录的差值
+    #: 不是吞吐量，单次快慢看 `latency_ms`；用途是按时间轴对齐日志/指标与显示相对时间。
     created_at: float = field(default_factory=time.time)
 
     @property
@@ -73,11 +56,7 @@ class UsageRecord:
 
 
 class UsageLedger:
-    """线程安全的进程内用量账本。
-
-    它只负责“记账”，不负责“计价”：成本由 `core/cost.py` 算好后传进来。
-    这样价格表和聚合逻辑解耦，测试也能直接构造任意金额。
-    """
+    """线程安全的进程内用量账本：只记账不计价（成本由 `core/cost.py` 算好后传入）。"""
 
     def __init__(self, *, max_recent: int = _MAX_RECENT) -> None:
         if max_recent < 1:
@@ -119,14 +98,12 @@ class UsageLedger:
             )
             bucket["cached_tokens"] = int(bucket["cached_tokens"]) + record.cached_tokens
             bucket["cost_usd"] = float(bucket["cost_usd"]) + record.cost_usd
-            # 价格来源：只要有一次请求的模型在价格表里，这个桶就算「有价」。
-            # 用价格表判断而不是用 `cost_usd > 0`：0.000000 既可能是「没价格」
-            # 也可能是「tokens 太少」，但界面需要区分这两件事。
+            # 只要有一次请求的模型在价格表里，这个桶就算「有价」：0.000000 既可能是没价格，
+            # 也可能是 tokens 太少，界面要靠它区分。
             if is_priced(f"{record.provider}/{record.model}"):
                 bucket["cost_source"] = "price_table"
 
-        # 放在锁外：日志 I/O 不应阻塞其他请求记账。
-        # message 保留人读文本；extra 提供机器可检索的字段，JSON 模式下会平铺到顶层。
+        # 日志放锁外：日志 I/O 不应阻塞其他请求记账。extra 提供机器可检索字段，JSON 模式下平铺到顶层。
         logger.info(
             "llm_usage request_id=%s route=%s model=%s provider=%s "
             "prompt_tokens=%d completion_tokens=%d cached_tokens=%d "
@@ -156,9 +133,7 @@ class UsageLedger:
             },
         )
 
-        # 落盘（D1）：进程内账本只回答「这个进程现在干了多少活」，
-        # 重启就归零；日志页要的是跨重启的历史，所以这里旁路写 SQLite。
-        # `usage_store.record` 自己吞异常 —— 历史写不进去不能让聊天失败。
+        # 落盘（旁路）：进程内账本重启归零，日志页要的是跨重启历史；usage_store 自己吞异常。
         usage_store.record(record)
 
     def snapshot(self, *, recent: int = 20) -> dict[str, Any]:
@@ -169,8 +144,7 @@ class UsageLedger:
                 model: {
                     **bucket,
                     "cost_usd": round(float(bucket["cost_usd"]), 10),
-                    # 成本从哪来（`price_table` / `none`）在 `record()` 里按价格表
-                    # 写好存在桶里，这里只负责透出；界面靠它区分「$0」和「没收录」。
+                    # cost_source 在 record() 里按价格表写好，这里只透出；界面靠它区分「$0」与「没收录」。
                     "cost_source": bucket.get("cost_source", "none"),
                 }
                 for model, bucket in self._by_model.items()

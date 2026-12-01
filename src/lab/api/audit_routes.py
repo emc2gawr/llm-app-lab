@@ -1,9 +1,4 @@
-"""D 段：审计日志的查询接口。
-
-只读，没有写接口 —— 审计记录只能由业务动作产生，不能由 HTTP 请求直接写入。
-给一个 `POST /admin/audit` 等于让"审计"变成一份谁都能伪造的日志，
-而它存在的全部意义就是"记录是真的"。
-"""
+"""审计日志的只读查询；没有写接口 —— 审计记录只能由业务动作产生。"""
 
 from __future__ import annotations
 
@@ -30,13 +25,7 @@ class AuditEventOut(BaseModel):
 
 
 class AuditListOut(BaseModel):
-    """一页审计。
-
-    字段名刻意叫 `count` + `has_more` 而不是 `total`：这个接口**不数全表**。
-    `COUNT(*)` 在审计表长到几十万行之后会变成一次全表扫，而调用方真正要知道的
-    只有"还有没有下一页"。名字里带 `total` 却返顺本页条数，是在骗读代码的人 ——
-    那种骗法会让前端画出"共 50 条"然后把 3 万条历史藏掉。
-    """
+    """一页审计；叫 `count` + `has_more` 而不是 `total`：本接口不数全表。"""
 
     events: list[AuditEventOut]
     #: 本页条数。
@@ -48,12 +37,7 @@ class AuditListOut(BaseModel):
 
 
 class AuditStatsOut(BaseModel):
-    """按动作分组的计数 + 动作/结局的闭集。
-
-    把闭集回传是刻意的：前端要画筛选下拉框，硬编码在 TS 里就会和
-    `lab.audit.ACTIONS` 漂 —— 加一个动作时后端改了、前端忘了，
-    那个动作的审计在界面上永远筛不出来。
-    """
+    """按动作分组的计数 + 动作/结局闭集（前端据此画筛选下拉框，避免与后端漂移）。"""
 
     counts: dict[str, int]
     actions: list[str]
@@ -83,14 +67,7 @@ def register_audit_routes(app: FastAPI) -> None:
             int | None, Query(ge=1, description="游标：只要 id 小于它的（翻页用）")
         ] = None,
     ) -> dict[str, Any]:
-        """查审计。
-
-        `limit` 的上限由 `audit.MAX_LIMIT` 兜（500）：审计表会一直长，
-        不设上限的话一次 `limit=1000000` 就能把进程内存打满。
-
-        多取一条来判断"还有没有下一页"，省掉一次 `COUNT(*)`：审计表是只增的，
-        全表计数会随历史线性变慢，而这个接口是**打开审计页就会调**的。
-        """
+        """查审计；`limit` 上限 `audit.MAX_LIMIT`（500），多取一条判断 `has_more`，不做 `COUNT(*)`。"""
         events = audit.query(
             action=action,
             outcome=outcome,
@@ -114,11 +91,7 @@ def register_audit_routes(app: FastAPI) -> None:
         dependencies=[Depends(require_token)],
     )
     def audit_stats() -> dict[str, Any]:
-        """各动作多少条，以及筛选框该显示什么。
-
-        `counts` 里只出现"至少有一条记录"的动作；`actions` 才是闭集全集 ——
-        前端要用后者画下拉框，前者只用来显示数字，两者用途不同。
-        """
+        """各动作计数 + 闭集；`counts` 只含至少一条的动作，`actions` 才是全集。"""
         return {
             "counts": audit.counts(),
             "actions": list(audit.ACTIONS),

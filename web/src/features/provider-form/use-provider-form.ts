@@ -45,24 +45,13 @@ export type UseProviderFormOptions = {
   discoverSaved: DiscoverSaved
   discoverDraft: DiscoverDraft
   onSaved: () => void
-  /**
-   * 保存失败的额外通知（可选）。
-   *
-   * 用来区分「输入错了」（422，留在表单上改）与「目标没了」（404，该关掉
-   * 表单刷新）。错误文案本身仍然由 `saveError` 显示，这里只做副作用。
-   */
+  /** 保存失败的额外通知：区分「输入错了」（422，留在表单上改）与「目标没了」（404，关掉并刷新）。 */
   onSaveError?: (error: unknown) => void
 }
 
 /**
- * 表单的全部状态与动作。
- *
- * 抽成 hook 是为了让**设置页与控制台共用一套字段语义**（F1）：两边可以各自
- * 组装布局，但「留空=不改密钥」「balance 关闭=提交 null」「手填与候选合并后
- * 去重」这些容易写歪的规则只有一份实现。
- *
- * 返回的字段名与原先 `providers-section.tsx` 里的局部变量**逐字一致**，所以
- * 设置页那一侧的 JSX 可以一行不改地搬到 `form.xxx` 上。
+ * 表单的全部状态与动作：设置页与控制台共用一套字段语义（F1）——「留空=不改密钥」「balance 关闭=提交 null」
+ * 「手填与候选合并后去重」这些容易写歪的规则只有一份实现。
  */
 export type ProviderFormApi = {
   creating: boolean
@@ -146,8 +135,7 @@ export function useProviderForm({
   const [id, setId] = useState(editing?.id ?? "")
   const [label, setLabel] = useState(editing?.label ?? "")
   const [baseUrl, setBaseUrl] = useState(editing?.base_url ?? "")
-  // 默认协议固定成最常见的 `openai-chat`：`data.protocols` 是按 id 排序的，
-  // 直接取第一个会让「添加」表单默认停在 Anthropic 上（字母序在前）。
+  // 默认协议固定成最常见的 `openai-chat`：`data.protocols` 按 id 排序，取第一个会停在 Anthropic 上。
   const [protocol, setProtocol] = useState(
     editing?.protocol ??
       (data.protocols.includes(PROTOCOL_OPENAI_CHAT)
@@ -161,8 +149,7 @@ export function useProviderForm({
   const [manualText, setManualText] = useState("")
   const [manualOpen, setManualOpen] = useState(false)
 
-  // 余额查询（可选）：默认收起。`balanceOn=false` 时提交 `null` ——
-  // 对后端来说「null = 关掉」，对用户来说就是「我不需要这个功能」。
+  // 余额查询（可选）默认收起；`balanceOn=false` 时提交 `null`，对后端就是「关掉」。
   const [balanceOpen, setBalanceOpen] = useState(false)
   const [balanceOn, setBalanceOn] = useState(editing?.balance != null)
   const [balancePreset, setBalancePreset] = useState(
@@ -306,7 +293,6 @@ export function useProviderForm({
           models: mergedModels,
         }
         // 没动过余额配置就不带这个字段：PATCH 里「不传」= 后端保持原配置。
-        // 原样回传表单值也能用，但那样一旦表单没覆盖到某个字段就会把它写回去。
         const nextBalance = balancePayload()
         if (!sameBalanceConfig(nextBalance, editing.balance)) {
           patch.balance = nextBalance

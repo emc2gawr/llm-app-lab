@@ -1,35 +1,6 @@
-"""W8-B3：「向量与精排」的运行期覆盖（落 `data/rag.json`）。
+"""「向量与精排」的运行期覆盖（落 `data/rag.json`）：改完下一个请求生效，不必重启。
 
-设置页要能改这几件事：用哪个 embedding provider、哪个 embedding 模型、用哪个
-rerank provider、哪个 rerank 模型、精排候选数、精排开关。它们和工作目录一样属于
-**运行期设置**，不是部署配置，所以单独落一个文件，而不是让用户去改 `.env` 再重启：
-
-1. `.env` 是部署配置。改它必须重启进程，而这里的目标是「改完下一个请求就生效」
-   —— 用户是在界面里点保存，不是在服务器上 vim。
-2. 回滚语义不同。`.env` 回滚 = 恢复到上一次部署的状态；`rag.json` 回滚 = 换回上一个
-   模型。混在一起以后，「恢复到之前」这句话就没人敢执行了。
-3. `.env` 里放用户输入要处理引号、换行、转义，而模型名经常带 `/` 与 `.`
-   （`text-embedding-v3`、`qwen/qwen3-embedding`），靠人工编辑的出错面太大。
-
-为什么不塞进 `data/settings.json`（那里已经有工作目录）：
-
-1. 那个文件的形状被两条**全等断言**钉住了
-   （`tests/api/test_api_settings.py::test_get_settings_reports_unset` 与
-   `tests/unit/test_workspace.py::test_saved_file_is_plain_json_with_version`），
-   往里加键会让「读工作目录」这种完全无关的地方先红。
-2. 两者的失败方式不同。`settings.json` 坏了 → 文件工具不注册，用户立刻发现；
-   `rag.json` 坏了 → 降级成 `.env` 的值，检索仍然可用，只是模型可能不是用户挑的。
-   一个文件一种坏法，排查时不用同时怀疑两件事。
-
-结构与 `lab.workspace` 保持一致（本项目对「落 `data/` 的运行期配置」的既定范式）：
-`settings_path()` 是**函数**（测试 monkeypatch 到 tmp_path）、原子写（临时文件 +
-`os.replace`）、坏文件降级而不报废、`load_with_problem()` 把「值」和「问题」一起返回。
-**不 chmod**：这里没有密钥，强制 0600 只会让换 OS 用户跑变成手工 chmod 的坑。
-
-**维度不在这里改**：`chunks.embedding` 是迁移里写死的 `vector(1024)`
-（`lab.db.models.EMBEDDING_DIM`），换维度要新增迁移并重灌全部向量。所以
-`effective_settings()` **永远不覆盖 `embedding_dim`**，手写在这个文件里的
-`embedding_dim` 会被忽略（见 `IGNORED_FIELDS`），界面拿响应里的 `dim` 显示。
+坏文件降级成 `.env` 的值并只记 warning；`embedding_dim` 由数据库迁移决定，这里永不覆盖。
 """
 
 from __future__ import annotations
@@ -47,13 +18,11 @@ from lab.paths import app_data_dir
 
 logger = logging.getLogger(__name__)
 
-#: 文件格式版本。目前只有 1；读的时候不做版本分支（没有历史版本要迁移），
-#: 写的时候带上是为了让手改的人一眼看出这是生成文件。
+#: 文件格式版本；目前只有 1，读时不做版本分支。
 RAG_SETTINGS_VERSION: Final[int] = 1
 
-#: 允许的取值，和 `lab.core.config` 里的 `Literal` 一一对应。这里再列一遍是必要的：
-#: `Settings.model_copy(update=...)` **不做校验**，非法值会被原样塞进去，然后
-#: `make_embedder` 在请求路径上抛一个 500。在这一层拦下来才能给出 422。
+#: 允许的取值，与 `lab.core.config` 的 `Literal` 一致。
+#: `model_copy(update=...)` 不校验，非法值必须在这一层拦成 422，否则请求路径上 500。
 EMBEDDING_PROVIDERS: Final[tuple[str, ...]] = ("api", "local", "hash")
 RERANK_PROVIDERS: Final[tuple[str, ...]] = ("api", "local")
 
@@ -61,12 +30,10 @@ RERANK_PROVIDERS: Final[tuple[str, ...]] = ("api", "local")
 MIN_RERANK_CANDIDATES: Final[int] = 1
 MAX_RERANK_CANDIDATES: Final[int] = 100
 
-#: 这个文件里**故意不认**的键。写进来不报错（手改文件的人不该被 4xx 挡住），
-#: 但也不会生效：维度由数据库迁移决定，不是运行期能改的。
+#: 故意不认的键：写进来不报错但不生效（维度由数据库迁移决定）。
 IGNORED_FIELDS: Final[frozenset[str]] = frozenset({"embedding_dim", "dim"})
 
-#: 覆盖字段的**固定顺序**：`overridden` 列表、落盘顺序、报错顺序都靠它，
-#: 这样同一份配置在不同路径下产出的 JSON 与列表完全一致（便于 diff 和断言）。
+#: 固定字段顺序：`overridden_fields`、落盘与报错都靠它，保证输出可 diff。
 FIELD_NAMES: Final[tuple[str, ...]] = (
     "embedding_provider",
     "embedding_model",
@@ -88,11 +55,7 @@ def settings_path() -> Path:
 
 @dataclass(frozen=True)
 class RagOverrides:
-    """`data/rag.json` 的内容。
-
-    字段全部可空，`None` 的语义是「没覆盖，走 `.env`」——不是「设成空值」。
-    这样「只改 rerank、不动 embedding」这种局部修改才有正确的默认行为。
-    """
+    """`data/rag.json` 的内容；字段可空，`None` = 没覆盖、走 `.env`（不是空值）。"""
 
     embedding_provider: str | None = None
     embedding_model: str | None = None
@@ -115,12 +78,7 @@ class RagOverrides:
 
 
 def _field_problem(name: str, value: Any) -> str | None:
-    """检查单个字段的**类型**（不检查取值是否在枚举里，那条留给 `effective_settings`）。
-
-    为什么类型错误让整份文件失效、取值错误只忽略单个字段：类型不对说明文件
-    结构已经不可信（可能被别的程序写过），继续信它不如退回 `.env`；而
-    `embedding_provider: "dashscope"` 只是写错了一个值，其余字段仍然有参考价值。
-    """
+    """检查单字段类型；类型错让整份文件失效，取值错只忽略该字段。"""
     if value is None:
         return None
     if name in _STRING_FIELDS:
@@ -136,11 +94,10 @@ def _field_problem(name: str, value: Any) -> str | None:
 
 
 def load_with_problem() -> tuple[RagOverrides, str | None]:
-    """读覆盖文件：返回 `(覆盖, 问题描述)`，**任何情况下都不抛异常**。
+    """读覆盖文件，返回 `(覆盖, 问题描述)`；任何情况下都不抛异常。
 
-    坏文件（不是 JSON / 顶层不是对象 / 字段类型不对 / 读不了）一律降级成
-    「没有任何覆盖」，问题文本交给界面显示。这里刻意不「修复」也不「重写」坏文件：
-    用户手改出来的东西，我们悄悄覆盖掉比报错更难查。
+    坏文件（非 JSON / 顶层非对象 / 字段类型不对 / 读不了）降级成「没有任何覆盖」，且不修复、
+    不重写 —— 手改内容被悄悄覆盖比报错更难查。
     """
     path = settings_path()
     if not path.exists():
@@ -228,11 +185,7 @@ def save(overrides: RagOverrides) -> RagOverrides:
 
 
 def set_fields(**fields: Any) -> RagOverrides:
-    """局部修改：只改传进来的字段，`**fields` 里**出现**的才动。
-
-    `set_fields(embedding_model=None)` = 清掉这条覆盖（回落到 `.env`）；
-    `set_fields()` = 什么都不改（但仍然会重写一份文件，无害）。
-    """
+    """局部修改：只改传进来的字段；传 `None` 表示清掉这条覆盖（回落 `.env`）。"""
     unknown = sorted(set(fields) - set(FIELD_NAMES))
     if unknown:
         raise TypeError(f"set_fields 收到不认识的字段：{unknown}")
@@ -243,11 +196,7 @@ def set_fields(**fields: Any) -> RagOverrides:
 
 
 def clear() -> RagOverrides:
-    """删掉整份覆盖，全部回落到 `.env`。
-
-    直接 `unlink` 而不是写一份全 null 的文件：**文件不存在**是「没有任何覆盖」
-    最不容易误读的表达（也对得上 `load_with_problem` 的第一个分支）。
-    """
+    """删掉整份覆盖，全部回落 `.env`；文件不存在即「没有任何覆盖」。"""
     settings_path().unlink(missing_ok=True)
     return RagOverrides.empty()
 
@@ -258,15 +207,10 @@ def overridden_fields(overrides: RagOverrides) -> list[str]:
 
 
 def effective_settings(settings: Settings | None = None) -> Settings:
-    """把覆盖叠到 `.env` 出来的 `Settings` 上，返回**新对象**（不改入参）。
+    """把覆盖叠到 `.env` 的 `Settings` 上，返回新对象（不改入参，也不重新构造 Settings）。
 
-    `settings` 参数给「手里已经有一份 Settings」的调用方用（也方便测试对多组
-    配置做断言）；不传时取进程级单例 `get_settings()` —— **不要**在这里
-    `Settings()`：`.env` 只该读一次，重复构造会让 monkeypatch/缓存语义变复杂。
-
-    `model_copy(update=...)` 不做校验，所以取值合法性全部在这一层自己判：
-    非法枚举**忽略并记 warning**，候选数**clamp** 到 1..100，绝不把非法值交给
-    pydantic 或下游的 `make_embedder`（那会在请求路径上变成 500）。
+    `model_copy(update=...)` 不校验：非法枚举忽略并记 warning、候选数 clamp 到 1..100，
+    绝不把非法值交给下游 `make_embedder`（否则变成请求路径上的 500）。`embedding_dim` 永不覆盖。
     """
     base = settings if settings is not None else get_settings()
     overrides, problem = load_with_problem()
@@ -287,10 +231,8 @@ def effective_settings(settings: Settings | None = None) -> Settings:
             )
     resolved_embedding_provider = updates.get("embedding_provider", base.embedding_provider)
     if overrides.embedding_model is not None:
-        # 关键：「真正干活的字段」取决于 provider。`EMBEDDING_PROVIDER=local` 时被调用的是
-        # `local_embedding_model`，`embedding_model` 仍然是 DashScope 的默认值 ——
-        # 写错那个字段的后果是「界面里改了模型，检索还用旧模型」，而且不报错。
-        # （见 `lab.rag.embedding.base.Embedder.model` 的注释）
+        # 真正干活的字段取决于 provider：provider=local 时用的是 local_embedding_model，
+        # 改错字段的后果是「界面改了模型、检索还用旧模型」且不报错。
         key = (
             "local_embedding_model" if resolved_embedding_provider == "local" else "embedding_model"
         )
@@ -327,8 +269,7 @@ def effective_settings(settings: Settings | None = None) -> Settings:
     if overrides.rerank_enabled is not None:
         updates["rerank_enabled"] = overrides.rerank_enabled
 
-    # `embedding_dim` 从来不覆盖：它是数据库 DDL 的一部分（vector(1024)），
-    # 只能靠新增迁移改，改配置只会让 INSERT 在很远的地方炸。
+    # embedding_dim 永不覆盖：它是 DDL（vector(1024)）的一部分，改配置只会在入库时炸。
     if not updates:
         return base
     return base.model_copy(update=updates)

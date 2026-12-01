@@ -1,15 +1,6 @@
-"""PDF 解析：PyMuPDF 抽文字 + 保页码 + 留 bbox。
+"""PDF 解析：PyMuPDF 抽文字 + 保页码 + 留 bbox（单位 point，原点左上、y 向下）。
 
-为什么选 PyMuPDF（`pymupdf`，老名字 `fitz`）：
-- 纯 C 实现，抽文本比 pdfplumber 快一个量级，而且**不需要宿主机装 Poppler/Java**；
-- `get_text("dict")` 一次给出 block→line→span 三层 + 每层 bbox，
-  D3 去页眉页脚、判双栏要的坐标全在里面；
-- 自带 `find_tables()`（M4 把表格转 Markdown 时用），不必再引入 camelot/tabula。
-代价：**AGPL-3.0**。个人项目和开源仓库用得起；真要商用要么买商业授权，
-要么换 pypdfium2（BSD）+ pdfplumber（MIT）的组合。
-
-版本钉在 `>=1.26,<2`：PyMuPDF 2.x 会把 `pymupdf-layout`（含 onnxruntime，镜像要多 ~200MB）
-和 `pymupdf4llm` 一起装进来。W4 用不上它的版式模型，1.26 的 `find_tables()` 已经够。
+版本钉在 `>=1.26,<2`：2.x 会连带装 `pymupdf-layout`（含 onnxruntime，镜像 +~200MB）。许可证 AGPL-3.0。
 """
 
 from __future__ import annotations
@@ -38,8 +29,7 @@ def parse_pdf(path: str | Path) -> ParsedDocument:
     try:
         doc = pymupdf.open(source)
     except (RuntimeError, ValueError) as exc:
-        # 坏文件 / 空文件 / 假 PDF：pymupdf 抛的是 FileDataError / EmptyFileError，
-        # 两者都是 RuntimeError 的子类。这里只包住 open()，不会吞掉后面的逻辑错误。
+        # 坏/空文件抛 RuntimeError 子类（FileDataError/EmptyFileError）；只包住 open()，不吞后续错误。
         raise ParseError(f"无法打开 PDF：{source.name}", detail=str(exc)) from exc
 
     try:
@@ -48,8 +38,7 @@ def parse_pdf(path: str | Path) -> ParsedDocument:
                 f"PDF 有密码，无法解析：{source.name}",
                 detail="W4 不猜密码；这类文件在上传接口里应该直接拒收（M7）",
             )
-        # 用 load_page(i) 而不是 `for page in doc`：pymupdf 1.28 的类型存根没给 Document
-        # 声明 __iter__（运行时其实可迭代），mypy 会报 attr-defined。
+        # 用 load_page(i)：1.28 的类型存根没给 Document 声明 __iter__，mypy 会报 attr-defined。
         pages = tuple(_parse_page(doc.load_page(index)) for index in range(doc.page_count))
         if all(page.is_empty for page in pages):
             raise EmptyTextLayerError(

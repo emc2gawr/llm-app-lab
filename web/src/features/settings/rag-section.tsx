@@ -1,32 +1,4 @@
-/**
- * 设置弹窗里的「向量与精排」分区。
- *
- * ## 这一页的主要产出不是「改了什么」，而是「改完会发生什么」
- *
- * 后端 `GET /v1/index-info` 的 docstring 把话说得很直：换了 embedding 之后，
- * 新查询与库里的旧向量不在同一个空间里 —— 余弦距离照样算得出来、接口照样
- * 返回 200，但排序是噪声。「看起来正常的错答案」比直接报错恶劣。所以这一页
- * 最显眼的位置放的是**索引状态**（`fresh` / `stale` / `unknown`），而不是表单：
- * 用户先要知道自己现在处在哪种情况，再决定要不要动。
- *
- * `unknown`（没连上数据库、核对不了）在本机没有 postgres 时是必然出现的，
- * 所以它不是错误态：不说「一致」也不说「不一致」，只说核对不了。
- *
- * ## 草稿态
- *
- * 所有控件改的是本地 `draft`，**点保存之前不写入任何东西**。这不是洁癖：
- * 这一页有六个字段会一起决定一条检索链路，改一半（比如只换了模型名、没换
- * provider）比不改更糟。动作行里的「取消」把草稿丢回服务端值，不需要二次确认
- * —— 被丢弃的只是还没保存的输入。
- *
- * 写操作走 `use-rag-settings.ts`（`save` / `clear`）。它们成功时用响应体直接
- * 替换 state，不再补一次 GET（同 `lib/app-state.ts` 的 `applyWorkspace`）。
- *
- * ## 为什么不导出别的东西
- *
- * `react-refresh/only-export-components`：这个文件只导出 `RagSection`，
- * 小工具（`draftFrom` / `buildPatch`）与子组件都留在文件内部不导出。
- */
+/** 「向量与精排」分区：最显眼的是索引状态（`fresh` 可放心检索 / `stale` 已与配置分叉、检索是噪声 / `unknown` 核对不了，不是错误态）；控件只改本地 draft，点保存前不写入任何东西。 */
 
 import { useState } from "react"
 import {
@@ -92,11 +64,7 @@ const RERANK_OPTIONS: Array<{
   { value: "local", label: "本地服务" },
 ]
 
-/**
- * 表单草稿。`rerank_candidates` 存字符串而不是数字：
- * 数字框被清空时值是 `""`，存 number 就得拿一个哨兵值表示「空」，
- * 而空在这个字段里是合法中间态（用户正在重打）。
- */
+/** 表单草稿：`rerank_candidates` 存字符串，空串是「用户正在重打」的合法中间态，不能用哨兵值表示空。 */
 type Draft = {
   embedding_provider: RagEmbeddingProvider
   embedding_model: string
@@ -138,13 +106,7 @@ function sameDraft(a: Draft, b: Draft): boolean {
   )
 }
 
-/**
- * 只提交真的变了的字段。
- *
- * 两个必须分开的语义（见 `RagSettingsInput` 的注释）：字段**缺省** = 不改；
- * 传 `null` = 清掉这条覆盖、回落到 `.env`。所以「我把模型名清空了」应该是
- * `null`（明确表达「我要默认值」），而不是 `""`（那会被当成一个空模型名）。
- */
+/** 只提交变了的字段：字段缺省 = 不改，`null` = 清掉覆盖回落到 `.env`，所以清空模型名要传 `null` 而不是空串。 */
 function buildPatch(draft: Draft, data: RagSettingsResponse): RagSettingsInput {
   const base = draftFrom(data)
   const patch: RagSettingsInput = {}
@@ -194,7 +156,7 @@ function messageOf(error: unknown): string {
   return "无法连接到后端服务"
 }
 
-/** 一次「获取可用模型」的结果。**不进任何 hook 的 state**，理由见 hook 头注释。 */
+/** 一次「获取可用模型」的结果。不进任何 hook 的 state，只对这次点击有意义。 */
 type Discovery =
   | { phase: "idle" }
   | { phase: "loading" }
@@ -231,7 +193,6 @@ export function RagSection() {
 
   return (
     <RagEditor
-      // key 用不到：保存成功时后台 state 与本地 draft 一起换，见 handleSave。
       data={state.data}
       save={save}
       clear={clear}
@@ -288,10 +249,7 @@ function RagEditor({
     }
   }
 
-  /**
-   * 保存成功后**同时**换掉本地草稿：服务端可能规范化了模型名（比如按
-   * `provider/model` 补前缀），本地还拿着原始输入就会立刻显示成「未保存」。
-   */
+/** 保存成功后同时换掉本地草稿：服务端可能规范化了模型名，否则会立刻显示成「未保存」。 */
   async function handleSave() {
     const patch = buildPatch(draft, data)
     if (!hasPatch(patch)) {
@@ -317,11 +275,7 @@ function RagEditor({
     }
   }
 
-  /**
-   * 恢复单个字段的默认值：只把这一个字段传 `null`。
-   *
-   * 不用 `clear()` 全清 —— 那样会把用户另外几条还没想还原的覆盖一起抹掉。
-   */
+/** 恢复单个字段的默认值：只把这个字段传 `null`，不用 `clear()` 全清，免得抹掉别的还没还原的覆盖。 */
   async function handleRestore(field: "embedding_model" | "rerank_model") {
     setSaving(true)
     setError(null)
@@ -616,14 +570,7 @@ function RagEditor({
   )
 }
 
-/**
- * 索引状态。整页最显眼的一块，也是唯一会「替用户判断现在危不危险」的地方。
- *
- * 三态各自说三件不同的事，别合并：
- * - `fresh`：库里能证明一致 —— 可以放心检索，改动是安全的；
- * - `stale`：库里已经和配置分叉 —— 现在检索出来的是噪声，必须重灌；
- * - `unknown`：核对不了（没有数据库）—— 既不绿也不红，不说「一致」。
- */
+/** 索引状态三态：`fresh` 可放心检索、`stale` 已与配置分叉、`unknown` 核对不了（没有数据库），不合并也不说「一致」。 */
 function IndexStatusBlock({ data }: { data: RagSettingsResponse }) {
   const { index } = data
 
@@ -701,13 +648,7 @@ function StaleOverride({
   )
 }
 
-/**
- * 「获取可用模型」的结果 —— 只对这一次点击有意义，所以由行自己持。
- *
- * 注意它列的是该服务上的**全部**模型：LM Studio 的 `/v1/models` 没有类型
- * 字段，embedding / reranker / chat 混在一起。界面只能让用户自己挑，不能假装
- * 能替他筛。
- */
+/** 「获取可用模型」的结果只对这一次点击有意义，由行自己持；列的是该服务全部模型（`/v1/models` 无类型字段），只能让用户挑。 */
 function CandidateList({
   discovery,
   onPick,

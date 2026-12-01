@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# D5 真库冒烟：起 postgres → 迁移 → 用离线 HashEmbedder 索引 3 份真实文档 → 逐项断言。
-# 为什么用 hash embedder：没有 EMBEDDING_API_KEY 也要能验证"向量真的进了 vector(1024) 列"。
+# 真库冒烟：起 postgres → 迁移 → 用离线 HashEmbedder 索引 3 份真实文档 → 逐项断言。
+# 用法: bash scripts/index_smoke.sh
+# 用 hash embedder：没有 EMBEDDING_API_KEY 也要能验证向量真的进了 vector(1024) 列。
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 1
 

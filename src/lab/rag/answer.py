@@ -1,17 +1,7 @@
-"""W5-D4：生成答案、强制引用、低置信拒答。
+"""生成答案、强制引用、低置信拒答：只做「命中 → 答案」，不碰 HTTP 与数据库。
 
-这一层只做"命中 → 答案"的翻译，不碰 HTTP、不碰数据库（检索结果由调用方传进来），
-所以可以用一个假 LLM 客户端把三种情形全测到：正常引用、越界引用、拒答。
-
-三条设计：
-
-1. **引用由后端生成，不让模型自由发挥**。模型只负责在句尾标 `[n]`，`n` 是资料编号；
-   `[n]` → `{filename, page, section, quote, chunk_id}` 的映射在 `parse_citations()` 里做。
-   越界编号（`[99]`）不静默丢弃，单独放进 `invalid_citations`，让调用方知道模型在乱指。
-2. **拒答用绝对量尺，不用模型自述**。`distance > ANSWER_DISTANCE_THRESHOLD` 就不调模型、
-   直接回"知识库里没有找到足够依据"——省一次生成费用，也让拒答可量化、可回归。
-   BM25 模式没有向量距离，此时不拒答（硬判会误杀），`abstain_reason()` 返回 None。
-3. **温度 0**。这不是写作任务，是要"照着资料复述+标注来源"，任何采样创意都是幻觉来源。
+模型只在句尾标 `[n]`，`[n]` → 引用元数据由 `parse_citations()` 解析；拒答用距离阈值
+这个绝对量尺，不依赖模型自述。
 """
 
 from __future__ import annotations
@@ -25,7 +15,7 @@ from typing import Any, Protocol
 
 from lab.core.config import Settings, get_settings
 
-#: 系统提示词：四条规则对应课程里的"强制引用 + 不确定要说不知道"。
+#: 系统提示词：强制引用，资料不足要说不知道。
 ANSWER_SYSTEM_PROMPT = (
     "你是一个只依据给定资料回答问题的助手，必须遵守以下规则：\n"
     "1. 只能使用【资料】里的内容回答，不得引入资料以外的知识，不得推测。\n"
@@ -34,34 +24,24 @@ ANSWER_SYSTEM_PROMPT = (
     "4. 用中文简洁作答（不超过 200 字），不要整段复制资料原文。"
 )
 
-#: 拒答时返回的固定文案（不调用模型）。
+#: 拒答文案（不调用模型）。
 ABSTAIN_ANSWER = "知识库里没有找到足够依据来回答这个问题。"
 
-#: 模型自陈"没有依据"时用的固定话术，会出现在答案正文里。
-#: 这是**第二拒答信号**：后端阈值拒答（`abstain_reason`）和"零引用"（`uncited`）
-#: 都是结构化的，但模型经常一边说"资料未给出 X"一边把找到的那部分照常引用上 ——
-#: 此时 `uncited=False`，只看前两个信号会把它算成"作答了"。
-#:
-#: W6 实测（120 条评测集）：只按距离阈值判拒答，准确率 0.8250（漏拒 21 条）；
-#: 加上这个信号后 0.9583（漏拒 1 条）。漏掉的 21 条全是无答案题，
-#: 答案正文都写着"知识库里没有找到足够依据"，只是距离没过 0.55。
+#: 模型自陈「没有依据」的固定话术，第二拒答信号（`uncited=False` 时也能识别）。
+#: W6 实测（120 条）：只看距离阈值准确率 0.8250（漏拒 21 条），加上它 0.9583（漏拒 1 条）。
 ABSTAIN_MARKER = "没有找到足够依据"
 
 
 def looks_abstained(answer: str) -> bool:
-    """答案正文里有没有自陈"找不到依据"。
+    """答案正文里有没有自陈「找不到依据」。
 
-    宁可漏判不可误判：只认这一句固定话术（`ANSWER_SYSTEM_PROMPT` 规则 3 要求模型
-    资料不足时直接这么说），不做"未提及/无法"之类的宽松匹配 ——
-    宽松匹配会把"资料未提及 X，但 Y 是 5%"这种正常作答误判成拒答。
-
-    调用方拿到 True 时应当：保留答案与引用（它们是真的），
-    但把这一轮标记成"拒答"，而不是当成一次成功作答。
+    宁可漏判不可误判：只认规则 3 要求的固定话术，不做宽松匹配（否则「资料未提及 X，但
+    Y 是 5%」这类正常作答会被误判）。返回 True 时保留答案与引用，但这一轮记为拒答。
     """
     return ABSTAIN_MARKER in answer
 
 
-#: 引用片段的最大长度：太长会把响应撑大，太短又定位不到原文。
+#: 引用片段最大长度：太长撑大响应，太短定位不到原文。
 QUOTE_MAX_CHARS = 240
 
 _CITATION_RE = re.compile(r"\[(\d{1,3})\]")
@@ -127,7 +107,7 @@ class GeneratedAnswer:
 
     @property
     def uncited(self) -> bool:
-        """模型说了话却一个有效引用都没给 —— 幻觉的高危信号，要暴露给调用方。"""
+        """有答案却没有任何有效引用 —— 幻觉高危信号。"""
         return not self.citations
 
 
@@ -153,13 +133,9 @@ def build_messages(
     *,
     history: str = "",
 ) -> list[dict[str, str]]:
-    """拼成 LLMClient 吃的消息列表：system 放规则，user 放历史 + 资料 + 问题。
-
-    `history` 为空时与 D4 的消息完全一致 —— 多轮是增量，不改变单轮行为。
-    """
+    """拼成 LLMClient 的消息：system 放规则，user 放历史 + 资料 + 问题。"""
     parts = [f"【资料】\n{format_context(hits)}"]
     if history:
-        # 历史放在资料之前：模型先看"刚才聊到哪"，再看"这次给了什么依据"。
         parts.insert(0, f"【对话历史】\n{history}")
     user = "\n\n".join(parts) + f"\n\n【问题】\n{question}\n\n请按规则作答。"
     return [
@@ -169,14 +145,12 @@ def build_messages(
 
 
 def abstain_reason(hits: Sequence[AnswerHit], threshold: float) -> str | None:
-    """低置信拒答：最相关片段的余弦距离超过阈值就判定"知识库里没有"。
+    """低置信拒答：最相关片段的余弦距离超过阈值即拒答，返回原因或 None。
 
-    返回 None 表示可以作答。BM25 模式没有距离（全为 None）时不拒答：
-    缺量尺时宁可答（并允许引用为空告警），也不要凭一个不存在的阈值硬杀。
+    BM25 模式没有距离时一律不拒答（缺量尺时宁可答，允许引用为空告警）。
     """
     if not hits:
         return "检索没有命中任何片段"
-    # 显式收窄成一个 `list[float]`：直接写列表推导的话 mypy 看不到过滤后的类型。
     available: list[float] = []
     for hit in hits:
         distance = getattr(hit, "distance", None)
@@ -212,10 +186,7 @@ def _to_citation(hit: AnswerHit, index: int) -> Citation:
 
 
 def parse_citations(answer: str, hits: Sequence[AnswerHit]) -> tuple[list[Citation], list[int]]:
-    """把答案里的 `[n]` 解析成引用，返回 (有效引用, 越界编号)。
-
-    有效引用按"在答案里首次出现的顺序"排列；同一编号只算一次。
-    """
+    """把答案里的 `[n]` 解析成引用，返回 (有效引用, 越界编号)；同编号只算一次。"""
     seen: list[int] = []
     invalid: list[int] = []
     for match in _CITATION_RE.finditer(answer):
@@ -239,13 +210,8 @@ def answer_from_hits(
 ) -> GeneratedAnswer:
     """调一次模型生成答案并解析引用。
 
-    `client` 只需有 `complete(messages, *, temperature, max_tokens, model) -> LLMResponse`，
-    因此单测可以直接塞一个假客户端，不用碰网络。
-
-    `model` 是可选的目标模型（`provider/name` 全名）。不传就用客户端的默认部署，
-    与之前一字不差；传了就由 `LLMClient` 决定，未知的具名前缀在那里抛
-    `UnknownModelError` → 422。**只影响生成段**：检索段的 embedding 模型不能
-    按请求切换。
+    `client` 只需 `complete(messages, *, temperature, max_tokens, model) -> LLMResponse`。
+    `model` 只影响生成段：检索段的 embedding 模型不能按请求切换。
     """
     resolved = settings or get_settings()
     started = time.perf_counter()

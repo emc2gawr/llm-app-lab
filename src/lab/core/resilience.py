@@ -1,21 +1,4 @@
-"""W3-D1：韧性原语 —— 熔断器（Circuit Breaker）。
-
-为什么需要它？
-- 重试解决「偶发失败」；熔断解决「持续失败」。
-- 当下游连续失败时，继续重试只会把线程/连接和请求预算浪费在必然失败的调用上。
-- 熔断器在连续 N 次失败后「短路」一段时间：这期间直接拒绝调用，让它快速失败；
-  冷却结束后只放一个「探针」请求过去，成功就恢复，失败就继续短路。
-
-与 W1 `CooldownRegistry` 的关系：
-- 旧实现只有「失败 N 次 → 冷却 M 秒」，没有半开探针，也没有并发保护。
-- 本模块是更完整的实现；W3 后续会让 `FallbackChain` 改用它，旧类只保留兼容。
-
-状态机（面试可画）：
-    CLOSED --连续失败达到阈值--> OPEN
-    OPEN --冷却时间到--> HALF_OPEN（只允许一个探针）
-    HALF_OPEN --探针成功--> CLOSED
-    HALF_OPEN --探针失败--> OPEN
-"""
+"""韧性原语：线程安全的熔断器（`CircuitBreaker`）与本地并发闸门（`ConcurrencyLimiter`）。"""
 
 from __future__ import annotations
 
@@ -37,11 +20,9 @@ class CircuitState(StrEnum):
 
 
 class CircuitBreaker:
-    """按 key（通常是 `provider:model`）隔离的线程安全熔断器。
+    """按 key（通常是 `provider:model`）隔离的熔断器。
 
-    参数：
-    - failure_threshold：连续失败多少次后打开熔断（>=1）
-    - recovery_timeout：打开后冷却多少秒，再放一个探针（>0）
+    failure_threshold：连续失败多少次后打开（>=1）；recovery_timeout：冷却多少秒再放探针（>0）。
     """
 
     def __init__(self, *, failure_threshold: int = 3, recovery_timeout: float = 30.0) -> None:
@@ -53,28 +34,22 @@ class CircuitBreaker:
         self.failure_threshold = failure_threshold
         self.recovery_timeout = recovery_timeout
 
-        # FastAPI 的同步路由会在线程池里跑，多个请求可能同时读写这些字典，
-        # 所以用一把锁保护全部状态；锁内只做 O(1) 操作，不会成为瓶颈。
+        # FastAPI 的同步路由跑在线程池里，多个请求会并发读写，用一把锁保护全部状态（锁内只做 O(1)）。
         self._lock = threading.Lock()
         self._failures: dict[str, int] = {}
         self._states: dict[str, CircuitState] = {}
         self._opened_at: dict[str, float] = {}
-        # 半开状态下，只允许一个探针请求；其余请求继续快速失败。
+        # 半开状态下只允许一个探针请求，其余继续快速失败。
         self._probe_in_flight: set[str] = set()
 
-    # ------------------------------------------------------------------ 查询
     def state(self, key: str, *, now: float | None = None) -> CircuitState:
         """返回当前状态；OPEN 且冷却已过时返回 HALF_OPEN（只读，不占用探针）。"""
         with self._lock:
             return self._effective_state_locked(key, self._clock(now))
 
     def is_available(self, key: str, *, now: float | None = None) -> bool:
-        """调用前询问：这个 key 现在能不能发请求？
-
-        - CLOSED：可以
-        - OPEN 且未到冷却时间：不可以
-        - OPEN 且冷却已过：切换到 HALF_OPEN，并只放行一个探针
-        - HALF_OPEN：已有探针在飞时，其他请求不可以
+        """调用前询问能不能发请求：CLOSED 可以；OPEN 且未到冷却时间不可以；
+        OPEN 且冷却已过转 HALF_OPEN 并只放行一个探针；HALF_OPEN 已有探针在飞时不可以。
         """
         with self._lock:
             current = self._clock(now)
@@ -85,13 +60,12 @@ class CircuitBreaker:
             if state is CircuitState.OPEN:
                 return False
 
-            # HALF_OPEN：同一时刻只允许一个探针，避免恢复瞬间被流量打爆。
+            # 同一时刻只允许一个探针，避免恢复瞬间被流量打爆。
             if key in self._probe_in_flight:
                 return False
             self._probe_in_flight.add(key)
             return True
 
-    # ------------------------------------------------------------------ 记录
     def record_success(self, key: str) -> None:
         """一次成功调用：清零失败计数，直接回到 CLOSED（探针成功也走这里）。"""
         with self._lock:
@@ -107,8 +81,7 @@ class CircuitBreaker:
             state = self._effective_state_locked(key, current)
 
             if state is CircuitState.OPEN:
-                # 可能是一个在熔断前就发出的请求刚刚失败；保持打开即可，
-                # 不重置 opened_at，避免失败请求不断延长冷却时间。
+                # 可能是熔断前就发出的请求刚失败；保持打开，不重置 opened_at（否则失败会不断延长冷却）。
                 return
 
             if state is CircuitState.HALF_OPEN:
@@ -129,7 +102,6 @@ class CircuitBreaker:
             keys = set(self._states) | set(self._failures) | set(self._opened_at)
             return {key: self._effective_state_locked(key, current).value for key in sorted(keys)}
 
-    # ------------------------------------------------------------------ 内部
     @staticmethod
     def _clock(now: float | None) -> float:
         return time.monotonic() if now is None else now
@@ -158,18 +130,7 @@ class CircuitBreaker:
 class ConcurrencyLimiter:
     """本地并发闸门：限制同一时刻在飞的 LLM 请求数。
 
-    为什么需要：
-    - FastAPI 的同步路由跑在线程池里，上游慢时线程会被占满；
-    - 上游通常也有 RPM/TPM 限制，无上限并发只会把 429 放大；
-    - 这是「保护自己」而不是「限制用户」：排队超时就快速 503。
-
-    实现用的是 `threading.BoundedSemaphore`，而不是 asyncio.Semaphore：
-    当前 provider 的 `complete()` / `complete_stream()` 都是同步阻塞调用，
-    真正的并发发生在 Starlette 的线程池里，用线程信号量才能跨线程计数。
-
-    注意：acquire 失败抛 `ConcurrencyLimitError`，它不属于 `ProviderError`，
-    所以 FallbackChain 不会把它当成「上游故障」去切备用 provider——切换也没用，
-    本地已经满了，继续打上游只会更糟。
+    用 `threading.BoundedSemaphore` 而非 asyncio 版（provider 同步阻塞，并发在 Starlette 线程池里）；超时抛 `ConcurrencyLimitError`（不属于 `ProviderError`，`FallbackChain` 不会因此切备用——本地已满，切了更糟）。
     """
 
     def __init__(self, max_concurrency: int = 8, *, acquire_timeout: float = 5.0) -> None:
@@ -191,10 +152,7 @@ class ConcurrencyLimiter:
             return self._in_flight
 
     def acquire(self, *, timeout: float | None = None) -> None:
-        """占用一个名额；`timeout=0` 表示不等待，正数表示最多等多少秒。
-
-        默认使用构造时的 `acquire_timeout`，避免请求无限期挂住。
-        """
+        """占用一个名额；`timeout=0` 不等待，默认用构造时的 acquire_timeout，避免请求无限期挂住。"""
         wait = self.acquire_timeout if timeout is None else timeout
         if wait < 0:
             raise ValueError("timeout 必须 >= 0")
@@ -218,11 +176,7 @@ class ConcurrencyLimiter:
 
     @contextmanager
     def slot(self, *, timeout: float | None = None) -> Iterator[None]:
-        """上下文管理器版本：`with limiter.slot(): ...` 自动释放。
-
-        流式场景尤其重要：调用方提前 close 生成器时，finally 里也会执行 release，
-        不会因为客户端断开而泄漏名额。
-        """
+        """上下文管理器版本：`with limiter.slot(): ...` 自动释放；流式提前 close 时 finally 也会释放。"""
         self.acquire(timeout=timeout)
         try:
             yield

@@ -1,19 +1,7 @@
-"""D5：把一份文件走完 解析 → 清洗 → 切片 → 向量化 → 入库。
+"""把一份文件走完 解析 → 清洗 → 切片 → 向量化 → 入库，不含 HTTP 与 CLI。
 
-这一层的职责只有"把已经验证过的四步串起来 + 管住向量复用"，不包含 HTTP 和 CLI。
-三个设计选择：
-
-1. **幂等以"整份文件"为单位**：`documents.content_hash` 唯一，同一份字节重复索引
-   直接跳过（`skipped=True`），不会产生第二份向量。想重算就删掉那条 document（级联删切片）。
-2. **向量复用分两层**：进程内缓存（同一轮里的重复文本）+ 库里已有向量（跨次运行）。
-   第二层只认 `content_hash` 且 `embedding IS NOT NULL` 的切片 —— 解析失败留下的
-   NULL 向量不会被误当成"算过了"。
-3. **事务边界留给调用方**：这里只 `flush()`（拿到自增 id），不 `commit()`。
-   一旦中途抛错，调用方的回滚会把 document + 全部 chunks 一起撤掉，
-   **不会留下"文档有记录但切片缺失"的半成品**。
-
-代价：失败的文档在库里查不到（`documents.status='failed'` 这条路径属于 D6 的上传接口，
-那时是"先建记录再异步处理"，才有必要一边失败一边留痕）。这一取舍写进了决策文档 D15。
+幂等以整份文件为单位（`content_hash` 唯一，重复索引 `skipped=True`，重算要删 document
+级联删切片）；事务边界留给调用方：这里只 `flush()`，失败时回滚会一起撤掉 document + chunks。
 """
 
 from __future__ import annotations
@@ -43,7 +31,7 @@ from lab.rag.parsing import parse_document
 
 @dataclass(frozen=True, slots=True)
 class EmbeddingPlan:
-    """一次索引里"要花钱算的"和"能白捡的"各是哪些。"""
+    """一次索引里要调用 API 算的、和能复用已有向量的各是哪些。"""
 
     to_embed: tuple[str, ...]
     reused: Mapping[str, tuple[float, ...]]
@@ -73,10 +61,9 @@ def plan_embeddings(
     *,
     known: Mapping[str, Sequence[float]],
 ) -> EmbeddingPlan:
-    """纯函数：给定切片的内容哈希序列，算出需要调用 API 的唯一哈希。
+    """纯函数：算出需要调用 API 的唯一内容哈希。
 
-    先去重**再**看 known：同一份文档里 200 个切片可能有 30 个重复文本，
-    重复的只该算一次钱。顺序保持首次出现顺序，便于日志对照。
+    先去重再看 `known` —— 同文重复切片只该算一次钱；顺序按首次出现。
     """
     unique = list(dict.fromkeys(hashes))
     reused: dict[str, tuple[float, ...]] = {}
@@ -91,7 +78,7 @@ def plan_embeddings(
 
 
 def file_content_hash(path: Path) -> str:
-    """整份文件的 sha256（十六进制）。用 `hashlib.file_digest` 分块读，不把大文件读进内存。"""
+    """整份文件的 sha256；分块读，不把大文件读进内存。"""
     with path.open("rb") as handle:
         return hashlib.file_digest(handle, "sha256").hexdigest()
 
@@ -125,16 +112,14 @@ async def index_document(
     chunk_size: int | None = None,
     chunk_overlap: int | None = None,
 ) -> IndexStats:
-    """索引一份文件。调用方负责事务（`async with session.begin():`）。
+    """索引一份文件；调用方负责事务（`async with session.begin():`）。
 
-    `chunk_size` / `chunk_overlap` 显式传入时覆盖配置，并且**原样**记进
-    `documents.meta`。同一份文件已经用别的参数索引过时抛
-    `IndexParamsMismatchError` 而不是静默 `skipped` —— 见该异常类的说明。
+    `chunk_size` / `chunk_overlap` 显式传入时覆盖配置并原样记进 `documents.meta`；同一文件
+    已用别的参数索引过时抛 `IndexParamsMismatchError`，而不是静默 `skipped`。
     """
     started = time.perf_counter()
     settings = settings or get_settings()
-    # 启动即校验：配置的维度和表结构不一致时，早在调用 API 之前就失败，
-    # 而不是等到 INSERT 报 "expected 1024 dimensions"。
+    # 启动即校验：维度与表结构不一致时在调用 API 前失败，而不是等 INSERT 报错。
     ensure_embedding_dim(settings.embedding_dim)
 
     source = Path(path)
@@ -195,8 +180,6 @@ async def index_document(
     if plan.to_embed:
         texts = [text_by_hash[content_hash] for content_hash in plan.to_embed]
         vectors = await embedder.embed(texts)
-        # 变量名别复用上面的 `vector`：那一个是 tuple（来自库/缓存），
-        # 这一个是 list（来自 embedder），mypy 会判"同一个变量两种类型"。
         for content_hash, computed in zip(plan.to_embed, vectors, strict=True):
             memory_cache.put(content_hash, computed)
             known[content_hash] = tuple(float(value) for value in computed)
@@ -233,8 +216,7 @@ async def index_document(
     session.add_all(chunk_rows)
     await session.flush()
 
-    # 关键词索引（W5-M1）：切片主键要 flush 之后才拿得到，所以词频只能写在这里。
-    # 与向量同一事务——要么都写进去，要么一起回滚，不会留下"有向量没词频"的半成品。
+    # 词频与向量同一事务：要么都写入，要么一起回滚，不会留下「有向量没词频」的半成品。
     await store_terms(session, [(chunk.id, chunk.content) for chunk in chunk_rows])
 
     return IndexStats(
@@ -259,18 +241,13 @@ def _document_meta(
     chunk_size: int,
     chunk_overlap: int,
 ) -> dict[str, Any]:
-    """把"这份文档是怎么被处理出来的"记进 `documents.meta`（JSONB）。
-
-    不记这些，三个月后看到一条 `indexed` 记录，没人说得清它用的是哪套参数、
-    清洗删了多少块。D6 的调试页会直接展示这个字段。
-    """
+    """把处理参数与统计记进 `documents.meta`（JSONB）。"""
     stats = cleaned.stats
     return {
         "page_mode": cleaned.document.meta.get("page_mode", "unknown"),
         "clean": stats.as_dict(),
         "chunk": {
-            # 记的是"这一次实际用的值"，不是 settings 的值：显式传参时两者不同，
-            # 而 documents.meta 是 W6 判断"这份文档属于哪一组实验"的唯一依据。
+            # 记实际用的值而不是 settings：documents.meta 是 W6 判定文档属于哪组实验的依据。
             "chunk_size": chunk_size,
             "chunk_overlap": chunk_overlap,
             "count": len(drafts),
@@ -278,9 +255,7 @@ def _document_meta(
             "tables": sum(1 for draft in drafts if draft.kind == "table"),
             "notes": sum(1 for draft in drafts if draft.kind == "notes"),
         },
-        # 这三行必须来自"实际算向量的那个对象"。写过 `settings.embedding_model`
-        # 一次，结果整库的 meta 都记着一个从来没被调用过的模型名 —— 之后所有
-        # "这批向量是哪个模型算的"排查都建立在脏数据上。
+        # 必须取实际算向量的对象，否则 meta 会记下一个从未被调用过的模型名。
         "embedding": {
             "provider": embedder.provider,
             "model": embedder.model,

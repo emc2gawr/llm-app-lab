@@ -1,9 +1,6 @@
-"""W4-D1：等到 Postgres 真的能接受查询（幂等，最多等 ~30s）。
+"""等到 Postgres 真能接受查询（幂等，最多等 ~30s）。
 
-为什么需要它：`docker compose up -d postgres` 返回 0 只代表容器起来了，
-`pg_isready` 也可能在"已经在 listen、但还没准备好接受连接"的瞬间返回 0。
-`alembic upgrade head` 撞上这个时间差，报的是一个和真因（还差 200ms）无关的错误。
-"""
+`compose up -d` 返回 0 不代表能连；`pg_isready` 在「已在 listen 但还没准备好」时也会返回 0。"""
 
 from __future__ import annotations
 

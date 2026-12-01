@@ -1,15 +1,4 @@
-/**
- * 「更多」分区：通往网关管理台（`/console/`）的入口。
- *
- * 为什么放在设置弹窗里而不是侧栏：控制台是**第二个前端**，不是聊天的第七个页面。
- * 侧栏塞一条「管理台」会把两条产品线混在同一列导航里（聊天页的侧栏讲的是"这次对话
- * 用什么工具"，管理台的侧栏讲的是"这个网关现在怎么样"）；而设置弹窗本来就是
- * 「这台机器/这个服务的配置面」，多一个跨前端入口在这里语义自洽。
- *
- * 决策记录：C1（令牌沿用 `API_TOKEN`，不做登录页）+ R1（开发期控制台跑 5174 的
- * 独立 Vite 入口，生产由后端 `/console/` 提供）—— 所以这里必须按 `import.meta.env.DEV`
- * 分两种地址，写死一个都会在另一种环境里 404。
- */
+/** 「更多」分区：通往网关管理台（`/console/`）的入口。 */
 
 import { CopyIcon, ExternalLinkIcon } from "lucide-react"
 import { toast } from "sonner"
@@ -24,16 +13,7 @@ import {
 } from "@/features/settings/settings-chrome"
 import { useAppState } from "@/lib/app-state"
 
-/**
- * 控制台地址。
- *
- * - 生产/安装版：后端把 `dist-console` 挂在 `/console/`，与聊天页同源；
- * - 开发期：控制台是 `vite.console.config.ts` 的独立进程（5174，入口 `console.html`），
- *   聊天页是 5173。两者不同源，所以必须带上端口与 `.html`。
- *
- * 用 `window.location.hostname` 而不是写 `127.0.0.1`：用户在 WSL / 局域网 / 端口转发
- * 下访问时，主机名不一定是 localhost，写死会把控制台指到"他自己那台机器"上。
- */
+/** 控制台地址：生产是同源 `/console/`，开发期是 5174 端口的 `console.html`；用 `window.location.hostname` 而非写死 127.0.0.1，WSL / 局域网 / 端口转发下都成立。 */
 const CONSOLE_URL = import.meta.env.DEV
   ? `http://${window.location.hostname}:5174/console.html`
   : `${window.location.origin}/console/`

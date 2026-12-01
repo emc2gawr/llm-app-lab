@@ -1,20 +1,4 @@
-/**
- * ② 检索页：一个药丸输入行 + 平铺的命中列表。
- *
- * **查询词与数据状态都由页面持有**（`query` / `search` 两个 prop）。
- * 原因是「查看同页上下文」这个交互：点引用上的按钮要把片段送回这里再查一次，
- * 如果 state 在本组件内部，外部就没法触发，也没法让输入框显示"实际查了什么"。
- *
- * ## 为什么不套 Panel
- *
- * 检索页只有一件事：**问一句，看五条**。原来外面那层 Panel 带标题、内边距、
- * 一圈边框，把"输入"和"结果"包成一块卡片 —— 而这两者本来就是这一页的全部
- * 内容，再包一层只是让 832px 的窄列里又少掉 32px。现在输入行直接坐在页面上，
- * 结果列表用自己的 `border-y` 框起来：一张纸，上下两段。
- *
- * 输入从两行 textarea 改成单行药丸（与设计稿一致）。参数栏并到同一行右侧，
- * 因为它调的就是这一行的行为 —— 分开两个行，用户会以为它们和结果有关。
- */
+/** ② 检索页：药丸输入行 + 平铺命中列表；`query` / `search` 由页面持有，供「同页上下文」从外部触发重查。 */
 
 import { SearchIcon, SearchXIcon, XIcon } from "lucide-react"
 
@@ -33,14 +17,7 @@ import { useSearch } from "@/features/rag/use-rag"
 import type { RagParams } from "@/features/rag/use-rag"
 import { cn } from "cn"
 
-/**
- * 输入框剥成"一行文字"。
- *
- * `ui/textarea` 的默认外观（淡底、`rounded-xl`、`min-h-16`、聚焦环）在药丸里
- * 会变成"胶囊里嵌了一块灰"，所以底色、边框、圆角、内边距、聚焦环全部清掉，
- * 只留字号和行高。`field-sizing-content` 保留：内容变长时它撑高而不是出滚动条，
- * 但 `max-h-*` 又把它压回两行以内 —— 超出部分 `overflow-y-auto` 自己滚。
- */
+/** 输入框剥成一行文字：去掉 textarea 默认底色/边框/圆角/聚焦环，保留 field-sizing。 */
 const bareQueryInput =
   "min-h-0 flex-1 resize-none overflow-y-auto border-0 bg-transparent px-0 py-0 text-[13.5px] leading-5 text-foreground shadow-none placeholder:text-muted-foreground/60 hover:bg-transparent focus-visible:bg-transparent focus-visible:ring-0 md:text-[13.5px] dark:bg-transparent dark:hover:bg-transparent dark:focus-visible:bg-transparent"
 

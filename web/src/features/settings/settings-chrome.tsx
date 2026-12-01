@@ -1,31 +1,10 @@
-/**
- * 设置弹窗的排版原语 —— **纯展示，不放 hook**。
- *
- * 为什么单独一个文件：这个仓的 oxlint 开了
- * `react-refresh/only-export-components`，一个文件里同时导出组件和 hook
- * 会新增 warning，而基线是 10 warnings / 0 errors，新增即回归。所以
- * 排版组件集中在这里，数据逻辑全在各自的 `use-*.ts` 里。
- *
- * 视觉全部落到 `web/DESIGN.md` 那套语言里：
- * - 只有一档表面（`paper`）与一档淡底（`field`），不做第三种底色；
- * - 字重用 `font-medium` + 字号分级，绝不用 `font-semibold` 拉层级；
- * - 颜色只标状态（绿=成功、红=失败、蓝=进行中），其余走前景透明度阶；
- * - 圆角只有 `rounded-full` / `rounded-2xl` / `rounded-xl` / `rounded-lg` 四档。
- *
- * 行的结构照 unsloth 的设置弹窗：左边标题 + 说明小字，右边控件，
- * 上下留白靠 `py-3`，行之间用父容器的 `divide-y`，不每行一个卡片。
- */
+/** 设置弹窗的排版原语（纯展示，不放 hook）：只有一档表面 `paper` 与一档淡底 `field`，行间用父容器 `divide-y`。 */
 
 import * as React from "react"
 
 import { cn } from "cn"
 
-/**
- * 一组设置项：小标题 + 说明 + 一个 `divide-y` 的行容器。
- *
- * `note` 画在小标题右侧（比如「库里有 3 份文档是旧模型算的」这种状态），
- * 不放底部：用户扫的时候眼睛在标题行，警示必须在同一行。
- */
+/** 一组设置项：小标题 + 说明 + `divide-y` 行容器；`note` 画在小标题右侧。 */
 export function SettingsGroup({
   title,
   description,
@@ -57,12 +36,7 @@ export function SettingsGroup({
   )
 }
 
-/**
- * 一行设置：左标题 + 说明，右控件。
- *
- * `align="start"` 用于右侧是「一块内容」（模型列表、折叠面板）而不是
- * 单行控件时 —— 那时垂直居中对齐会让左侧标题飘在中间，读起来断线。
- */
+/** 一行设置：左标题 + 说明，右控件；`align="start"` 用于右侧是整块内容时。 */
 export function SettingsRow({
   label,
   description,
@@ -99,9 +73,7 @@ export function SettingsRow({
   )
 }
 
-/**
- * 一行说明/警示。`tone` 只有三种，对应「颜色只标状态」那条纪律。
- */
+/** 一行说明/警示；`tone` 三种，对应「颜色只标状态」。 */
 export function SettingsNote({
   tone = "muted",
   children,
@@ -125,12 +97,7 @@ export function SettingsNote({
   )
 }
 
-/**
- * 状态点 —— 两档，缺一档就不画（`state="unknown"` 返回 `null`）。
- *
- * 照 DSH 的语义：**确认配好了**才绿、**确认缺失**才红，不确定时既不绿也不红。
- * 拿不到信息就画个灰点，会让用户以为「已配置但有问题」，比不画更糟。
- */
+/** 状态点：确认配好才绿、确认缺失才红；`state="unknown"` 返回 `null`，不画灰点（会被读成「已配置但有问题」）。 */
 export function StatusDot({
   state,
   label,
@@ -158,9 +125,7 @@ export function StatusDot({
   )
 }
 
-/**
- * 分区页头：标题 + 一句说明。内容区滚动时它不吸顶（整页一起滚）。
- */
+/** 分区页头：标题 + 一句说明；内容区滚动时不吸顶。 */
 export function SettingsPageHeader({
   title,
   description,
@@ -180,10 +145,7 @@ export function SettingsPageHeader({
   )
 }
 
-/**
- * 内容区里的一组「小节之间的间距」。整页所有分组都用它包，间距才不会
- * 靠每个人记得手写 `mt-6`。
- */
+/** 分组间距容器：整页所有分组都用它包，避免各自手写 `mt-6`。 */
 export function SettingsStack({
   children,
   className,

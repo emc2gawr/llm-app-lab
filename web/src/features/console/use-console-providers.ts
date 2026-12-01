@@ -1,20 +1,6 @@
 /**
- * 渠道页的数据接到哪。
- *
- * 设置里的 `useProviders()` 不能用：它从 `AppStateProvider` 拿 token 和
- * `reportHealth`，控制台是独立入口，没有那个 Provider。
- * `lib/api.ts` 的取数函数本身不依赖 app-state（token 直接读 localStorage），
- * 所以这里只是重写「并行取 + 分类处理 + 可取消」那层骨架。
- *
- * 两个接口分工：
- * - `GET /admin/providers`：必选，渠道清单（**没有 api_key 明文**，只有 `has_key` / `key_hint`）。
- * - `GET /admin/balance`：旁路，余额概览（读本地样本，不打外部账单接口）。
- *   拉不到就降级成 null，渠道列表照常显示 —— 余额是「有更好」的信息。
- *
- * 写操作（新建 / 编辑 / 删除）在 P2 的 `provider-write.tsx` 抽屉里：
- * 那个文件是懒加载的独立 chunk，表单状态不经过这里 —— 但表单的「获取可用
- * 模型」需要两个发现函数，签名与设置页 `useProviders()` 完全一致，所以从
- * 这里透出去，省得页面自己再 import 一层 `lib/api`。
+ * 渠道页数据：`/admin/providers` 必选（无 api_key 明文，只有 `has_key` / `key_hint`），
+ * `/admin/balance` 旁路（拉不到降级 null）；不复用设置里的 `useProviders()`，控制台没有 `AppStateProvider`。
  */
 
 import { useCallback, useEffect, useState } from "react"

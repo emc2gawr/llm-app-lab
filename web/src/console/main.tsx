@@ -7,9 +7,7 @@ import { ThemeProvider } from "@/components/theme-provider"
 import { TokenGate } from "@/features/console/token-gate"
 import { ConsoleApp } from "./app"
 
-// 控制台（网关管理台）的第二个入口。样式与主题和聊天页共用 `index.css` 与
-// `ThemeProvider`，所以两边的视觉变量天然一致 —— 首屏防闪靠 `console.html` 里的
-// 同步脚本（React 渲染出来的 script 不会被执行）。
+// 控制台入口：与聊天页共用 index.css / ThemeProvider；首屏防闪靠 console.html 的同步脚本。
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
     {/* 与 `main.tsx` 同序：ThemeProvider 在最外层（运行期切换主题），Toaster 挂在

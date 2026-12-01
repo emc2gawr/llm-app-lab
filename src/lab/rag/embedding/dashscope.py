@@ -1,17 +1,7 @@
-"""D5：通义 `text-embedding-v3`（DashScope 的 OpenAI 兼容接口）。
-
-三个必须自己处理的点，每个都在真机上踩过或者会踩：
-
-1. **单批最多 10 条**（`EMBEDDING_BATCH_SIZE` 的上界就是它）。超了服务端直接
-   `InvalidParameter`，不会"自动帮你截断"，所以分批是我们的事。
-2. **重试只对"可能会好"的错误**：429（限流）、5xx、超时/连接错误值得退避重试；
-   401（key 错）、400（请求体错）重试一百次也是错的，只会把账单翻倍、把问题掩盖得更久。
-3. **响应顺序不保证**：OpenAI 兼容接口的 `data[]` 带 `index`，必须按它还原顺序，
-   否则第 3 段文本拿到第 7 段的向量 —— 这种错误不会报错，只会让检索结果莫名其妙。
-
-维度也要校验：服务端返回 768 维而表里是 `vector(1024)` 时，`INSERT` 会失败在
-数据库层，报错信息离现场很远（`expected 1024 dimensions, not 768`）。在解析响应时就拦下，
-错误信息里直接带上"配置的 dim 是多少、服务端给了多少"。
+"""通义 `text-embedding-v3`（DashScope 的 OpenAI 兼容接口）。
+单批最多 10 条，超了服务端直接报 `InvalidParameter`、不会自动截断，分批必须自己做；重试只对
+429/5xx/超时/连接错误，401/400 重试也是错的；响应按 `data[].index` 还原顺序（否则不报错但错位）；
+维度在解析响应时校验：表里是 `vector(EMBEDDING_DIM)`，服务端给了别的维度要在入库前拦下。
 """
 
 from __future__ import annotations
@@ -35,14 +25,13 @@ _MAX_BATCH = 10
 
 
 class _Retryable(Exception):
-    """内部信号：这个错误值得再试一次。不对外暴露。"""
+    """内部信号：这个错误值得再试一次。"""
 
 
 class DashScopeEmbedder:
     """批量 embedding 客户端。
 
-    `sleep` 可注入：测试里传一个记录调用的假 sleep，就不用真的等退避
-    （否则"重试 4 次"的用例要跑 3.5 秒，还会让 CI 变慢、变脆）。
+    `sleep` 可注入：测试传假 sleep 就不必真的等退避。
     """
 
     def __init__(
@@ -132,9 +121,6 @@ class DashScopeEmbedder:
             connect_timeout_s=settings.connect_timeout_s,
         )
 
-    # ------------------------------------------------------------------
-    # 内部
-    # ------------------------------------------------------------------
     async def _embed_batch(self, batch: Sequence[str]) -> list[list[float]]:
         last: Exception | None = None
         for attempt in range(1, self._max_attempts + 1):
@@ -231,21 +217,17 @@ class DashScopeEmbedder:
 
 
 def make_embedder(settings: Settings, *, kind: str | None = None) -> Embedder:
-    """按 `kind` 造一个 embedder；`kind=None` 时用 `Settings.embedding_provider`。
+    """按 `kind` 造 embedder；`kind=None` 时用 `Settings.embedding_provider`。
 
-    `kind="hash"` 是**离线确定性**实现（见 `hash.py`），只用来在没有 key 的环境里
-    验证"入库 + 检索"链路；它产出的向量没有语义，不能用来评估检索质量。
-
-    为什么默认值走 settings 而不是写死 `"api"`：D6 的 HTTP 端点也要造 embedder，
-    若它写死 `"api"`，`EMBEDDING_PROVIDER=hash` 就只对命令行脚本生效，
-    接口冒烟在无 key 的环境里根本跑不起来。
+    `kind="hash"` 是离线确定性实现，向量没有语义，只能验证链路；
+    默认走 settings 而非写死 `"api"`：D6 的 HTTP 端点也要造 embedder，否则 `EMBEDDING_PROVIDER=hash`
+    只对命令行生效，无 key 环境的接口冒烟跑不起来。
     """
     resolved = settings.embedding_provider if kind is None else kind
     if resolved == "api":
         return DashScopeEmbedder.from_settings(settings)
     if resolved == "local":
-        # 延迟导入：只有真的用本地方案时才加载 httpx 客户端与配置读取，
-        # 也让"本地方案"与"云端方案"在依赖上互不影响。
+        # 延迟导入：只有真的用本地方案时才加载它的依赖，两个方案在依赖上互不影响。
         from lab.rag.embedding.local import LocalEmbedder
 
         return LocalEmbedder.from_settings(settings)

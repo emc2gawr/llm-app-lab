@@ -1,40 +1,5 @@
 /**
- * 输入框左下角的工作目录选择器（W8-F2 第二轮：两个动作，不用手打路径）。
- *
- * 这一版把原来的"输入框里贴绝对路径"整个删掉了。理由是用户提的那句话：
- * 让人手打路径这件事本身就是设计错误 —— Windows 上 `E:\\learn` 与
- * `e:/learn` 与 `E:\\learn\\` 都能用，但用户不知道哪个对；macOS/Linux 上更
- * 容易把 `~` 当成会被展开的东西。既然这是一个**跑在用户本机的应用**，
- * 它完全有能力做两件浏览器做不到的事：
- *
- * 1. **新建工作区**：在程序数据目录的 `workspaces/` 下建一个目录，一问名字
- *    就完事，不需要任何路径知识。
- * 2. **打开本地文件夹**：由后端弹系统原生的资源管理器风格对话框。浏览器
- *    永远拿不到文件夹的绝对路径（`webkitdirectory` 只给相对路径、
- *    `showDirectoryPicker` 给的是句柄），所以这条路**只能**走后端。
- *
- * 两个动作都是"点了就有结果"，没有第三种状态（既没有输入框待填，也没有
- * 保存按钮要记得点）。
- *
- * **只在任务档出现**（`chat-page.tsx` 里按 `mode === "task"` 渲染）。对话档
- * 不调用任何工具，把这个入口摆在那里会让人以为这次提问能读文件；而且它
- * 占的是输入框下方最显眼的位置，比一句解释更有说服力。
- *
- * 关于「打开本地文件夹」的等待：这个请求会一直挂到用户关掉对话框，期间
- * 按钮显示"等待选择…"。不做乐观更新 —— 用户取消时必须什么都没发生。
- *
- * 数据直接从 `useAppState()` 取（不再走 `features/settings/use-working-directory`）：
- * 那个薄封装存在的理由是给三个使用点统一形状，现在设置页和侧栏都各走各的，
- * 只剩这里一个使用点，多一层就只是多一层。
- *
- * 样式上（DESIGN.md）：触发器是一枚 `size="sm"` 的药丸 ghost 按钮，图标 14px、
- * 文字 12.5px —— 它和输入框底部同处一行，比正文小半档才不跟消息正文抢注意力。
- * 失效状态走红色（`text-red-600 dark:text-red-400`），不用琥珀色：这套设计里
- * 琥珀色全域禁用。菜单内容的 `rounded-2xl border-border/60 p-1.5`、菜单项的
- * `rounded-xl text-[13px]` 全由 `ui/dropdown-menu.tsx` 提供，这里只补宽度与
- * 内边距对齐，不重复描一遍基件已经写好的东西。
- * 路径用 `truncate` 而不是 `break-all`：绝对路径动辄七八十字符，换行会把
- * 菜单撑成一段散文；截断后鼠标悬停还能从 `title` 读到全路径。
+ * 工作目录选择器（仅任务档）：新建工作区 / 打开本地文件夹；浏览器拿不到绝对路径，只能走后端对话框。
  */
 
 import { useState } from "react"
@@ -104,11 +69,9 @@ export function WorkspacePicker({ className }: { className?: string }) {
 
   const Icon = broken ? FolderXIcon : path ? FolderIcon : FolderOpenIcon
 
-  /** 把写接口的结果落地；两个动作共用。 */
+  /** 落地写接口结果；`null` 表示用户取消，什么都不改也不提示。 */
   function settle(data: WorkingDirectoryResponse | null, message: string) {
     if (data === null) {
-      // 用户取消了。什么都不改，也不提示 —— 他刚刚主动关掉那个窗口，
-      // 再弹一句"已取消"是在复述他刚做的事。
       return
     }
     apply(data)
@@ -164,8 +127,7 @@ export function WorkspacePicker({ className }: { className?: string }) {
     <DropdownMenu
       open={open}
       onOpenChange={(next) => {
-        // 等待对话框期间不许关；关掉下拉但对话框还开着，用户会不知道
-        // 自己还要去处理哪个窗口。
+        // 等对话框期间不许关：关掉下拉但对话框还开着，用户会不知道要处理哪个窗口。
         if (busy === "pick") {
           return
         }

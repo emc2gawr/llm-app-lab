@@ -1,27 +1,5 @@
 /**
- * 控制台共用的小构件：页面工具条、小节、读数药丸、筛选条外框。
- *
- * ## 版式借自哪里
- *
- * 结构照 new-api 抄（`E:\learn\_ref\new-api`，AGPL，只看不拷）：
- *
- * - `features/dashboard/components/ui/panel-wrapper.tsx` —— 块头是
- *   「标题 / 描述 / 右侧动作」三段一行的结构，正文铺在下面；
- * - `features/usage-logs/components/common-logs-stats.tsx` 的 `StatBadge` ——
- *   一排「标签 + 等宽数字」的小药丸，放在工具条上与筛选结果同一视线；
- * - `features/usage-logs/components/logs-filter-toolbar.tsx` —— 筛选条是
- *   「控制簇一格浅底 + 左侧统计 / 右侧动作」的排布，不是散落的表单控件。
- *
- * ## 为什么没有照抄它的外框
- *
- * new-api 的每个面板都是 `rounded-2xl border bg-card shadow-xs` 的独立卡片，
- * 而我们这边 `DESIGN.md` 规则 1 是**一屏只有一层纸**（页面外壳已经是那张纸），
- * 纸里再套带边框的圆角块就变成双层容器 —— 那正是 `DESIGN.md` 开头几行
- * 列出的第一个问题。
- *
- * 折中：借它的**内容结构**（块头三段、药丸读数、控制簇排布），
- * 不借**容器外框**（改用 `border-t` 分隔 + 浅底控制簇）。pixel 上不同，
- * 信息架构一致。
+ * 控制台共用小构件：页面工具条、小节、读数药丸、筛选条外框。
  */
 
 import type { ReactNode } from "react"
@@ -31,14 +9,7 @@ import { Button } from "@/components/ui/button"
 import { formatUnixTime } from "@/lib/format"
 import { cn } from "@/lib/utils"
 
-/**
- * 页面顶部工具条：左边一句话说清这页是什么，右边「刷新 + 更新时间」。
- * 右侧还可以塞一个 `actions`（渠道页的「新建渠道」主按钮）：它和刷新按钮
- * 同一行，比塞进正文更早被看到 —— 与 new-api 的页头主按钮位置一致。
- *
- * 七个页面都用同一份，改一次全站一致 —— 之前每页各写一遍，
- * 时间戳的灰阶和按钮的尺寸已经漂过一次了。
- */
+/** 页面顶部工具条：左边一句话说明这页，右边「刷新 + 更新时间」；`actions` 排在刷新左边。 */
 export function ConsoleToolbar({
   description,
   busy,
@@ -84,12 +55,7 @@ export function ConsoleToolbar({
   )
 }
 
-/**
- * 一个小节：块头（标题 + 可选说明 / 右侧动作）+ 正文。
- *
- * `divided` 默认开：除第一节外都在上面加一条 `border-t`。
- * 用分隔线而不是给每块加框，是同一条「一层纸」规则的结果。
- */
+/** 一个小节：块头（标题 + 可选说明 / 右侧动作）+ 正文；`divided` 用 `border-t` 分隔。 */
 export function ConsoleSection({
   title,
   hint,
@@ -123,12 +89,7 @@ export function ConsoleSection({
   )
 }
 
-/**
- * 一枚读数药丸：标签 + 等宽数字。
- *
- * `tone="danger"` 只给「真的出事了」的读数用（比如失败条数 > 0）。
- * 正常的 0 不要染色 —— 满屏彩色数字等于没有重点。
- */
+/** 读数药丸：标签 + 等宽数字；`tone="danger"` 只给真出事的读数，正常的 0 不染色。 */
 export function StatPill({
   label,
   value,
@@ -175,12 +136,7 @@ export function StatPillRow({
   )
 }
 
-/**
- * 筛选条外框：控制簇（动作左、按钮右）统一的浅底一格。
- *
- * 浅底而不是描边：`DESIGN.md` 不欢迎第三档表面，而 `bg-foreground/[0.03]`
- * 与模型 chip 的 `bg-foreground/[0.06]` 是同一族的半透明前景叠加。
- */
+/** 筛选条外框：控制簇统一的浅底一格。 */
 export function Toolbar({
   className,
   children,

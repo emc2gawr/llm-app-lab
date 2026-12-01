@@ -1,27 +1,6 @@
-"""W8-B2：用户设置（目前只有「工作目录」一项）。
+"""用户设置（目前只有「工作目录」一项）：`data/settings.json`，JSON 明文、原子写、坏文件降级。
 
-为什么要单独落 `data/settings.json`，而不是塞进 `.env`：
-
-1. `.env` 是**部署**配置（数据库地址、密钥、上游地址），改它必须重启进程；
-   而工作目录是用户在界面上随时改的**运行时**设置，改完下一个请求就该生效。
-2. 两者的回滚语义不同：`.env` 回滚是「把服务恢复到上次部署的样子」，
-   `settings.json` 回滚是「把沙箱根换回上一个目录」。混在一起之后，
-   「恢复配置」就变成一件没人敢做的事。
-3. `.env` 里放用户输入还得处理引号、换行、转义 —— 而路径带空格是常态。
-
-风格照 `lab.providers.store`：JSON 明文、原子写、坏文件降级而不报废整个应用。
-这里**不** chmod 0600：文件里没有密钥，只有用户自己选的路径，目录权限已经够了；
-强制 0600 反而会让「换一个 OS 用户跑」变成需要手工 chmod 的坑。
-
-状态分三种（对应 DSH `working-directory.md` 的 `get` / `ensure` 二分法再加
-「没配」）：
-
-- `unset`：从没配过。此时**不注册**文件工具（见 `agent/file_tools.py`），
-  用户不会看到三个永远报错的工具。
-- `ok`：配了，目录还在，可以正常用。
-- `missing`：配过，但目录现在不在（被移动、改名、所在磁盘没挂上）。
-  这时仍然注册工具，每次调用返回「目录不存在，请到设置页重新选择」——
-  比「工具凭空消失」更容易排查。
+用 settings.json 而不是 `.env`：运行期设置改完下一个请求生效，回滚语义不同；不 chmod 0600（没有密钥）。
 """
 
 from __future__ import annotations
@@ -42,9 +21,7 @@ logger = logging.getLogger(__name__)
 SETTINGS_VERSION: Final[int] = 1
 
 #: 「新建工作区」把新目录建在这下面（相对 `app_data_dir()`）。
-#: 名字用英文 `workspaces` 而不是 `工作区`：它是个路径片段，会出现在
-#: `list_directory` 的输出和模型看到的工具结果里，混排中文在某些等宽
-#: 字体里对不齐，也会让模型的路径拼接更容易出错。
+#: 名字用英文 `workspaces`：它会出现在工具结果与模型拼出的路径里。
 WORKSPACES_DIRNAME: Final[str] = "workspaces"
 
 #: 新建工作区时名字的长度上限。定成一个明确的值而不是靠文件系统报错。
@@ -55,21 +32,15 @@ WorkingDirectoryState = Literal["unset", "ok", "missing"]
 
 
 def settings_path() -> Path:
-    """运行期数据目录下的 `settings.json`（见 `lab.paths.app_data_dir`）。
-
-    仍然是**函数**而不是模块级常量：测试靠 monkeypatch 这个名字指向 tmp_path
-    来隔离（`tests/unit/test_workspace.py`），常量就替换不掉了。
-    """
+    """运行期数据目录下的 `settings.json`；保持函数形式，测试靠 monkeypatch 它指向 tmp_path。"""
     return app_data_dir() / "settings.json"
 
 
 @dataclass(frozen=True)
 class WorkingDirectory:
-    """工作目录的当前值 + 它此刻的状态。
+    """工作目录当前值 + 状态（path/state 分开：路径存在不等于目录存在）。
 
-    `path` 与 `state` 分开而不是只存路径：路径存在不等于目录存在。
-    `to_public()` 就是设置页 GET 的响应体，前端靠 `state` 决定是显示
-    「未设置」、正常路径，还是「这个目录找不到了，请重新选择」。
+    `to_public()` 就是设置页 GET 的响应体，前端靠 `state` 区分未设置 / 正常 / 目录已丢失。
     """
 
     path: Path | None = None
@@ -93,11 +64,9 @@ def _state_of(path: Path | None) -> WorkingDirectoryState:
 
 
 def load_with_problem() -> tuple[WorkingDirectory, str | None]:
-    """读设置；返回 (值, 问题说明)。问题说明只给设置页看，不发给模型。
+    """读设置；返回 (值, 问题说明)，问题说明只给设置页看。
 
-    为什么不像 `providers.store` 那样把坏记录静默跳过：这里只有一个字段，
-    读不出来就是「用户设置失效了」，而失效会直接表现成「文件工具不见了」。
-    静默跳过的话，用户看到的症状和「从来没配过」一模一样，没法排查。
+    读不出来按「未设置」处理但把问题带出去：静默跳过的话，症状和「从来没配过」一样，没法排查。
     """
     path = settings_path()
     if not path.exists():
@@ -139,19 +108,14 @@ def load() -> WorkingDirectory:
 
 
 def configured_root() -> Path | None:
-    """配过的目录（**不保证还在**）。
-
-    调用方要自己判断 `is_dir()`：文件工具需要在「配了但目录没了」时仍然注册，
-    好让每次调用返回一条能照着修的错，而不是让工具凭空消失。
-    """
+    """配过的目录（**不保证还在**）；调用方自己判断 `is_dir()`：目录没了时工具仍要注册。"""
     return load().path
 
 
 def validate_working_directory(value: str) -> Path:
-    """校验并归一化用户提交的目录，返回 `resolve()` 之后的绝对路径。
+    """校验并归一化用户提交的目录，返回 `resolve()` 后的绝对路径。
 
-    校验放在这里而不是 `set_working_directory` 里：路由层需要**先**校验，
-    好把「不是绝对路径」「不存在」「是个文件」分别映射成 422 / 404 / 422。
+    校验放在这里好让路由把「不是绝对路径 / 不存在 / 是个文件」分别映射成 422 / 404 / 422。
     """
     text = value.strip()
     if not text:
@@ -180,11 +144,7 @@ def validate_working_directory(value: str) -> Path:
 
 
 def _write(value: str | None) -> None:
-    """原子写回整份文件。
-
-    半截 JSON 会让下一次启动读不出设置 —— 而这类故障发生的时间点恰好是
-    「刚在界面上选完目录、正要去用」，最难联想到是文件坏了。
-    """
+    """原子写回整份文件：半截 JSON 会让下一次启动读不出设置。"""
     path = settings_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = {"version": SETTINGS_VERSION, "working_directory": value}
@@ -201,11 +161,8 @@ def workspaces_dir() -> Path:
 
 
 def validate_workspace_name(name: str) -> str:
-    """校验「新建工作区」的名字，返回清洗后的结果。
-
-    这里必须比 `validate_working_directory` 更严，因为名字是要拼进路径的一段：
-    `..`、`/`、`\\`、以及 Windows 上非法的字符都不能进去。否则「新建工作区」
-    就变成了「在任意位置创建目录」的接口 —— 那正是沙箱要防的事。
+    """校验「新建工作区」名字：它要拼进路径，`..`、分隔符、Windows 非法字符都必须拦掉，
+    否则这个接口就成了「在任意位置创建目录」—— 正是沙箱要防的事。
     """
     cleaned = name.strip()
     if not cleaned:
@@ -216,8 +173,7 @@ def validate_workspace_name(name: str) -> str:
         )
     if cleaned in (".", ".."):
         raise InvalidWorkingDirectory(f"「{cleaned}」不能用作工作区名字，请换一个。")
-    # 路径分隔符与 Windows 保留字符。控制字符（含 \x00）也一并拦掉：
-    # 它们既会让目录名在资源管理器里显示成方块，也会让日志难以阅读。
+    # 路径分隔符与 Windows 保留字符；控制字符一并拦掉（目录名会显示成方块，日志也难读）。
     forbidden = set('/\\:*?"<>|')
     bad = sorted({ch for ch in cleaned if ch in forbidden or ord(ch) < 32})
     if bad:
@@ -226,8 +182,7 @@ def validate_workspace_name(name: str) -> str:
             f"工作区名字里不能有这些字符：{shown}。用字母、数字、汉字、空格、- 或 _ 都可以。"
         )
     if cleaned.endswith("."):
-        # Windows 上 `foo.` 会被自动改成 `foo`，于是界面上显示的名字和磁盘上的
-        # 实际目录名不一致，下一次读取时对不上。
+        # Windows 上 `foo.` 会被自动改成 `foo`，界面显示的名字和磁盘目录对不上。
         raise InvalidWorkingDirectory("工作区名字不能以点结尾（Windows 会自动去掉这个点）。")
     return cleaned
 
@@ -235,9 +190,7 @@ def validate_workspace_name(name: str) -> str:
 def create_workspace(name: str) -> WorkingDirectory:
     """在 `workspaces/` 下新建一个目录并设为工作目录。
 
-    已存在同名目录时**直接复用它**而不是报错：用户点两次「新建」、或者先删除
-    了配置但目录还在，这两种情况下他想要的结果都是"用这个目录"，不是"报错"。
-    但名字校验失败必须报错 —— 那说明输入真的有问题。
+    已存在同名目录时**直接复用它**：点两次「新建」或配置删了目录还在，用户要的都是「用这个目录」。
     """
     clean = validate_workspace_name(name)
     target = workspaces_dir() / clean

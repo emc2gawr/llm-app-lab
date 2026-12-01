@@ -1,13 +1,5 @@
-"""D3 清洗的结果记录：删了什么、合并了多少、字符数怎么变的。
-
-为什么单独一层，而不是让 `clean_document` 只返回一个干净的 `ParsedDocument`：
-
-    清洗效果要写成数字（"删掉 37 个页眉页脚块、合并 214 处硬换行、字符 -6.8%"），
-    这些数字最终会进报告和 README。如果只返回文档，想再拿这些数字就得把清洗重跑一遍，
-    而且"删对了没有"也没法抽查。
-
-    `DroppedBlock` 保留被删块的原文（截断到 80 字符）和原因，
-    是为了让"误删正文"这种事一眼能看出来 —— 去页眉是启发式，一定会误删。
+"""清洗结果的数字与删块记录。
+`DroppedBlock` 保留被删原文（截断 80 字符）和原因：去页眉是启发式，一定会误删，必须能抽查。
 """
 
 from __future__ import annotations
@@ -29,7 +21,7 @@ class DroppedBlock:
 
 @dataclass(frozen=True, slots=True)
 class CleanStats:
-    """一次清洗的计数。全部是"能写进报告"的整数，没有浮点。"""
+    """一次清洗的计数。"""
 
     chars_before: int
     """清洗前的正文字符数（`ParsedDocument.text_length`）。"""
@@ -64,7 +56,7 @@ class CleanStats:
         return self.chars_removed / self.chars_before
 
     def as_dict(self) -> dict[str, int]:
-        """给 `clean_report.py` 和日志用；顺序固定，方便 diff。"""
+        """转成 dict，键序固定，方便 diff。"""
         return {
             "chars_before": self.chars_before,
             "chars_after": self.chars_after,

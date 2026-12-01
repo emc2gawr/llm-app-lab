@@ -1,21 +1,7 @@
-"""各格式解析器共用的中间结构。
+"""解析器统一输出：`ParsedDocument` / `ParsedPage` / `TextBlock`。
 
-为什么要这一层：PDF / Word / PPT / 图片的解析方式差别极大，但下游（清洗、切片、入库）
-只应该认识一种形状。这里是"解析器的出口"，也是 D2 验收里"统一 Document"的落点。
-
-四个刻意的设计：
-
-1. **解析阶段不做任何清洗。** 页眉页脚、双栏乱序、散开的表格，全都原样留着。
-   清洗是 D3（M4）的事，而且清洗需要 bbox 才知道"这行是不是页眉"。
-2. **保留 bbox。** 去页眉靠 y 坐标、判双栏靠 x 区间、判断表格要框线坐标；
-   在这里丢掉坐标，下游就再也拿不回来了。Word/PPT 的 bbox 是形状框换算来的，
-   语义同样的"位置"，只是精度不如 PDF。
-3. **页码 1-based 且必须存在。** 课程要求"元数据完整到页码"，D1 的 `chunks.page`
-   是 NOT NULL —— 这里的 `ParsedPage.page_number` 就是它的直接来源。
-   PDF 是物理页、PPT 是幻灯片、Word 是**按分页符 + 字数预算算出来的虚拟页**（见 D12）。
-4. **标题层级单独带出来。** `heading_level=1..6` 表示标题，0 表示正文。
-   D3 的"标题驱动切片"和 D5 的 `chunks.section` 都靠它；从文本里用正则猜 `第X章`
-   是最容易出错的做法，而 Word 的样式、PPT 的标题占位符本来就带着这个信息。
+约定：解析阶段不清洗；保留 bbox（去页眉靠 y、判双栏靠 x）；页码 1-based（Word 为
+分页符 + 字数预算算出的虚拟页）；`heading_level` 0=正文、1..6=标题。
 """
 
 from __future__ import annotations
@@ -42,11 +28,7 @@ BBox = tuple[float, float, float, float]
 
 @dataclass(frozen=True, slots=True)
 class TextBlock:
-    """一份文档里的一块内容，带原始坐标。
-
-    "块"的粒度跟随解析器：PyMuPDF 给的是"视觉上的一段"，Word 给的是"一个段落或一张表"，
-    PPT 给的是"一个段落或一张表"。D3 会按 `bbox` 的 y 坐标把明显偏离正文区域的块判成页眉/页脚。
-    """
+    """一份文档里的一块内容，带原始坐标。"""
 
     text: str
     bbox: BBox
@@ -83,10 +65,7 @@ class ParsedPage:
 
 @dataclass(frozen=True, slots=True)
 class TocEntry:
-    """一条大纲。PDF 来自书签，Word/PPT 来自标题或幻灯片标题。
-
-    `page_number` 是 `ParsedPage.page_number`，对 Word 来说是虚拟页（见 D12）。
-    """
+    """一条大纲；`page_number` 与 `ParsedPage.page_number` 同义。"""
 
     level: int
     title: str
@@ -111,12 +90,12 @@ class ParsedDocument:
 
     @property
     def text(self) -> str:
-        """全文（跳过空页），用于统计和兜底的分块。"""
+        """全文（跳过空页）。"""
         return "\n\n".join(page.text for page in self.pages if not page.is_empty)
 
     @property
     def text_length(self) -> int:
-        """字符数（不是 token）。切片的 token 数在 D4 才算。"""
+        """字符数（不是 token）。"""
         return len(self.text)
 
     @property

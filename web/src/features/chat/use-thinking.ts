@@ -1,13 +1,5 @@
 /**
- * 「让模型思考」这个开关：存在 localStorage 里，两个地方读（输入区的按钮、
- * 每条回答的思考块）。
- *
- * 关掉不只是不显示思考 —— 请求里会带 `thinking: false`，让上游**别**思考。
- * 推理模型想一遍要多花 0.5–1.5 秒和几十上百 token，问一句「今天几号」
- * 不值得付这份钱。
- *
- * 默认**打开**：不表态就让厂商按默认走（推理模型默认就在思考），
- * 与加这个开关之前的行为一致。
+ * 「让模型思考」开关：localStorage `lab.chat.thinking`，默认打开；关掉时请求带 `thinking: false`。
  */
 
 import { useSyncExternalStore } from "react"

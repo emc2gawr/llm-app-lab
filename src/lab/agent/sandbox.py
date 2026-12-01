@@ -1,38 +1,5 @@
-"""`run_code` 的隔离执行层：探测可用的隔离档位，把命令包进沙箱再跑。
-
-## 两档，按「能拿到多少隔离」降序探测
-
-| 档位 | 手段 | 启动开销 | 挡什么 |
-| --- | --- | --- | --- |
-| `bwrap` | bubblewrap 挂载命名空间 + 私有 PID + 断网 | ~2 ms | 写、进程可见性、网络 |
-| `landlock` | Landlock LSM（内核 5.13+） | ~1 ms | 写（读全部保留） |
-| — | 都没有 | — | **拒绝执行** |
-
-实测（WSL2、内核 6.18）bwrap 冷启动 **2.0 ms**、`landlock_create_ruleset` 探测是纯
-系统调用 —— 比容器那套 500~1000 ms 的冷启动低三个数量级，所以一次「写 → 跑 → 改
-→ 跑」的闭环里几乎感觉不到沙箱存在。
-
-**只有这两档，没有 docker 档。** 早期设计留过「用户自己装了 docker 且配
-`LAB_SANDBOX=docker` 才走」的设想，但它从未实现（`available_tier()` 只会返回
-`bwrap` / `landlock` / `None`）。与其留一条读起来像能用的死路，不如删掉：真需要
-「只读根 + 独立文件系统」的那天，再把它作为一个真实的第三档加进来。
-
-## fail-closed：没有隔离就拒绝，绝不裸跑
-
-这条抄的是 DSH `dsh-bash-sandbox` 的契约 ——「受限策略绝不会出现无隔离直通」。
-理由是威镜对比：裸跑一个模型写错的 `shutil.rmtree("~")` 与拒绝执行，代价差三个
-数量级；而拒绝执行是可解释的（错误信息里直接说「这台机器上没有可用的隔离机制」），
-模型会改用 `write_file` 之类的安全工具继续干活。
-
-**macOS 永久不考虑**（用户 2026-11-17 明确排除）：不探测 Seatbelt、不做
-`sandbox-exec` 分支。darwin 上 `available_tier()` 直接返回 `None`。
-
-## 为什么不把命令写进工作区的临时文件再跑
-
-`-c` / `-Command` 直接传代码，省掉「先落盘、跑完再删」的往返 —— 那会让
-「写 → 跑」变成「写文件 → 跑文件 → 删文件」三步，而 `max_steps` 是有限的。
-真正需要运行文件的场景模型本来就会用 `write_file` 落盘，`run_code` 的 `path`
-参数也支持直接跑工作区里已有的脚本。
+"""run_code 的隔离执行层：探测可用档位，把命令包进沙箱再跑。
+bwrap 优先（挂载/PID 命名空间+断网）；其次 Landlock（内核 5.13+，只挡写）；都没有则拒绝执行。
 """
 
 from __future__ import annotations
@@ -51,7 +18,7 @@ from lab.agent import _sandbox_runner
 #: 单次执行的默认墙钟上限（秒）。
 DEFAULT_TIMEOUT_S: Final[float] = 30.0
 
-#: 墙钟上限的天花板。给到 120 秒是因为「装个依赖 / 编译一下」确实会久一点，
+#: 墙钟上限的天花板：给到 120 秒是因为「装个依赖 / 编译一下」确实会久一点，
 #: 再长就不该在对话里做了 —— 用户会以为服务挂了。
 MAX_TIMEOUT_S: Final[float] = 120.0
 
@@ -62,8 +29,7 @@ MAX_OUTPUT_CHARS: Final[int] = 40_000
 HEAD_LINES: Final[int] = 200
 TAIL_LINES: Final[int] = 100
 
-#: 子进程的地址空间上限（字节）。给 2 GB：跑得动 numpy 级别的导入，
-#: 又不至于一个 `[0] * 10**10` 把宿主 OOM。
+#: 子进程的地址空间上限（字节）。给 2 GB：跑得动 numpy，又不至于一个 `[0] * 10**10` 把宿主 OOM。
 ADDRESS_SPACE_BYTES: Final[int] = 2 * 1024 * 1024 * 1024
 
 #: 能执行的三种语言。键是给模型看的值。
@@ -77,10 +43,10 @@ EXTENSION_LANGUAGES: Final[dict[str, str]] = {
     ".ps1": "pwsh",
 }
 
-#: 转给启动器的脚本文件名。它必须能在沙箱里被读到，所以 bwrap 档会单独 ro-bind 它。
+#: 启动器脚本路径。它必须能在沙箱里被读到，所以 bwrap 档会单独 ro-bind 它。
 _RUNNER_PATH: Final[str] = os.path.abspath(_sandbox_runner.__file__)
 
-#: bwrap 的只读根。`/etc/ld.so.cache` 是单文件，动态加载器要读它；
+#: bwrap 的只读根。`/etc/ld.so.cache` 是单文件、动态加载器要读它；
 #: 不给 `/etc` 整棵树是为了不在沙箱里暴露宿主的 passwd / hosts / 密钥。
 _BWRAP_ROOTS: Final[tuple[str, ...]] = (
     "/usr",
@@ -101,9 +67,7 @@ _detected: str | None | bool = False  # False = 还没探测过
 
 class SandboxUnavailable(RuntimeError):
     """这台机器上没有任何可用的隔离机制，因此拒绝执行。
-
-    **不是** `FileAccessError`：它不该被当成「路径写错了」那种可由模型自己纠正的
-    错误 —— 模型纠正不了「宿主机没装 bwrap」，它只该换一条路干活。
+    不是 FileAccessError：模型纠正不了「宿主机没装 bwrap」，它只该换一条路干活。
     """
 
 
@@ -128,15 +92,9 @@ class SandboxRun:
         return self.exit_code == 0 and not self.timed_out
 
 
-# --------------------------------------------------------------------- 档位探测
-
-
 def _bwrap_runs() -> bool:
     """真跑一次最小 bwrap 来判断它可用。
-
-    不用 `shutil.which("bwrap")` 单独判断：装是装了、但内核禁了 user namespace
-    （或被 seccomp 挡住）时，`bwrap` 会在启动时直接死掉，那时才知道不能用就晚了 ——
-    错误会伪装成「脚本执行失败」。
+    只 which 到不够：内核禁了 user namespace（或被 seccomp 挡）时它会直接死，错误伪装成脚本失败。
     """
     if shutil.which("bwrap") is None:
         return False
@@ -175,10 +133,8 @@ def _bwrap_runs() -> bool:
 
 
 def available_tier(*, refresh: bool = False) -> str | None:
-    """当前能用的最高档位；没有可用隔离时返回 `None`。
-
-    探测结果会缓存：每次工具调用都去 fork 一个 bwrap 试跑毫无意义。`refresh=True`
-    是为了让测试与 `/healthz` 能重新探测。
+    """当前能用的最高档位；没有可用隔离时返回 None。
+    结果缓存（每次工具调用都 fork 一个 bwrap 试跑没意义）；refresh=True 供测试与 /healthz 重探。
     """
     global _detected
     if _detected is not False and not refresh:
@@ -190,7 +146,7 @@ def available_tier(*, refresh: bool = False) -> str | None:
             tier = "bwrap"
         elif _sandbox_runner.abi_version() >= 1:
             tier = "landlock"
-    # darwin / win32：没有实现，就是没有。见模块 docstring「macOS 永久不考虑」。
+    # darwin / win32 不探测：没有实现就是没有（macOS 永久不考虑，见模块 docstring）。
     _detected = tier
     return tier
 
@@ -205,11 +161,8 @@ def describe_tiers() -> str:
     return "没有可用的隔离机制"
 
 
-# ---------------------------------------------------------------- 命令构造
-
-
 def _interpreter(language: str) -> tuple[list[str], str]:
-    """(argv 前缀, 代码参数名)。`pwsh` / `bash` 用 `-c`，PowerShell 用 `-Command`。"""
+    """（argv 前缀, 代码参数名）。python / bash 用 `-c`，pwsh 用 `-Command`。"""
     if language == "python":
         return [sys.executable], "-c"
     if language == "bash":
@@ -228,21 +181,8 @@ def _interpreter(language: str) -> tuple[list[str], str]:
 
 
 def _language_for(path: str, language: str) -> str:
-    """决定这次用哪个解释器。
-
-    三条优先级，最后一条是实测补的：
-
-    1. 显式 `language` 优先（模型知道自己在写什么）。
-    2. 有 `path` 时按扩展名推断。
-    3. **没有 `path`（直接给代码块）时默认 Python。**
-
-    第 3 条是踩出来的：模型写 `run_code({"code": "print(1+1)"})` 时压根没有
-    扩展名，原实现抛「没法从扩展名推断语言」，白烧一步 + 一次审批，下一轮它
-    才补上 `language`。而代码块里写的几乎总是 Python —— 它是模型最熟的语言，
-    也是这个仓的主要语言。
-
-    `path` 非空时**不**套用默认值：那个文件真有扩展名，推断不出来说明它不是
-    这三种脚本（比如 `.txt`），静默当 Python 跑会给出误导性的报错。
+    """决定这次用哪个解释器：显式 language > path 扩展名 > 无 path 时默认 python。
+    path 非空时不套默认值：推断不出来说明它不是脚本（如 .txt），静默当 Python 跑会误导。
     """
     if language:
         if language not in LANGUAGES:
@@ -260,13 +200,8 @@ def _language_for(path: str, language: str) -> str:
 
 
 def _interpreter_roots() -> list[str]:
-    """解释器需要被 ro-bind 进沙箱的目录。
-
-    venv 里的 `python` 是**符号链接**，指向 uv 管的真实解释器
-    （`~/.local/share/uv/python/cpython-3.x-.../bin/python3.12`）。只 bind venv
-    的话沙箱里 `execvp` 会报 `No such file or directory`：链接目标根本不在沙箱的
-    文件系统里。所以两处都要 bind，Landlock 档同理（实测只授权 venv 时 `execv`
-    直接 `EACCES`）。
+    """解释器需要被 ro-bind（Landlock 档是授权）进沙箱的目录。
+    venv 里的 python 是符号链接：只 bind venv 时沙箱里 execvp 会 ENOENT（Landlock 档 EACCES）。
     """
     roots: list[str] = []
     candidates = [Path(sys.prefix)]
@@ -291,16 +226,9 @@ def _bwrap_argv(
     timeout_s: float,
 ) -> list[str]:
     argv = ["bwrap"]
-    # `--tmpfs /tmp` **必须排在所有落在 /tmp 下的绑定之前**。bwrap 按参数顺序
-    # 应用挂载：tmpfs 一旦挂上，之前往 /tmp 里绑的东西就全被盖掉，后面 exec
-    # 那个路径会得到 `No such file or directory`。
-    #
-    # 这条是装 wheel 时踩出来的：验收用的 venv 在 `/tmp/wheelcheck/venv`，
-    # 解释器就在 `/tmp` 下，于是 `run_code` 在「本地能跑、装出来跑不动」——
-    # 最糟的一类 bug，因为开发机上的路径恰好不在 /tmp。
-    #
-    # 反过来把 tmpfs 放最后也不对：那样 `/tmp` 就是**宿主的 /tmp**，沙箱里的
-    # 代码能读到宿主临时文件（也能写），隔离等于破了一个口。
+    # `--tmpfs /tmp` **必须排在所有落在 /tmp 下的绑定之前**：bwrap 按参数顺序应用挂载，
+    # 先挂 tmpfs 会把之后绑到 /tmp 的东西全盖掉；放最后也不行 —— 那样 /tmp 就是宿主的
+    # /tmp，沙箱里的代码能读写宿主临时文件，隔离等于破了一个口。
     argv.extend(["--tmpfs", "/tmp"])
     for root in _BWRAP_ROOTS:
         if os.path.exists(root):
@@ -385,15 +313,9 @@ def _target_command(
     return [*prefix, "-File", sandbox_path]
 
 
-# ---------------------------------------------------------------- 输出裁剪
-
-
 def _clip_output(text: str) -> tuple[str, bool]:
-    """头 200 行 + 尾 100 行，中间写「省略 N 行」。
-
-    为什么必须留尾部：Python 的 traceback **最后一行**才是异常本身，`pytest` 的
-    失败摘要也在末尾。只留头部会得到一个「看起来没报错」的结果，模型据此得出
-    「跑通了」的结论，比直接报错更糟。
+    """头 200 行 + 尾 100 行，中间写「省略 N 行」；超字符上限时按字符对半切。
+    必须留尾：traceback 最后一行才是异常本身，只留头会让模型以为「跑通了」。
     """
     if len(text) <= MAX_OUTPUT_CHARS:
         lines = text.splitlines()
@@ -413,9 +335,6 @@ def _clip_output(text: str) -> tuple[str, bool]:
     )
 
 
-# ---------------------------------------------------------------- 执行入口
-
-
 def run(
     *,
     workspace: Path,
@@ -427,12 +346,7 @@ def run(
     tier: str | None = None,
 ) -> SandboxRun:
     """在沙箱里执行代码或脚本，返回 stdout / stderr / 退出码。
-
-    `tier` 只给测试用（可以钉死某一档或 `None` 表示强制失败路径）；生产一律走
-    `available_tier()` 的自动探测。
-
-    这个函数是**同步**的：调用方（工具）用 `asyncio.to_thread` 把它丢到线程池，
-    否则 `subprocess.run` 会卡住整个事件循环 —— 同进程的心跳、其他请求全停摆。
+    同步实现：调用方必须用 asyncio.to_thread，否则 subprocess.run 会卡住整个事件循环。
     """
     if not code and not path:
         raise SandboxLanguageError("要么给 code（直接执行的代码），要么给 path（脚本文件）。")
@@ -560,17 +474,7 @@ def _as_text(value: bytes | str | None) -> str:
 
 def _unshare_failure(stderr: str) -> str | None:
     """Landlock 档断网失败时，从 stderr 里认出「是 unshare 挂了」。
-
-    Landlock 这一档的断网靠 `unshare -Urn` 重新 exec 自己（见 `_sandbox_runner`）。
-    `unshare` 在两种情况下会先于真正的命令失败：这台机器没有 util-linux（那种情况
-    启动器会自己打 `landlock-run:` 标记），或者**内核禁止非特权 user namespace**
-    （容器里常见，`/proc/sys/user/max_user_namespaces` 为 0 或 seccomp 挡了
-    `unshare(CLONE_NEWUSER)`）。后一种里 `unshare` 是**以 1 退出并自己往 stderr 写
-    `unshare: …`**，不经过我们的标记协议 —— 父进程如果照直返回，模型会看到「退出码
-    1 + 一段它没写过的报错」，然后去改自己的代码，改多少轮都改不对。
-
-    所以这里把它认出来并升级成 `SandboxUnavailable`：请求了断网却没断成，属于
-    「这一层用不了」，不是「脚本失败」。
+    内核禁非特权 user namespace 时 unshare 以 1 退出并自写 stderr，不走标记协议 —— 这属于「这层用不了」。
     """
     for line in stderr.splitlines():
         if line.startswith("unshare: "):
@@ -587,10 +491,7 @@ def _extract_marker(stderr: str) -> str:
 
 def _clean_env(workspace: Path) -> dict[str, str]:
     """给子进程一份干净的环境。
-
-    不能直接继承 `os.environ`：里面有 `http_proxy` / `HTTP_PROXY`，脚本里随便一个
-    `requests.get` 就会走宿主代理；还有各种 `LAB_*` 密钥类变量，没必要让沙箱里的
-    代码看得见。只留语言运行时真正需要的几个，外加一个空白的 `HOME`。
+    不继承 os.environ：http_proxy 会让脚本走宿主代理，LAB_* 密钥不该被沙箱里的代码看见。
     """
     env = {
         "PATH": _SANDBOX_PATH,

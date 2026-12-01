@@ -1,20 +1,4 @@
-/**
- * 设置弹窗里的「使用量与账单」分区。
- *
- * 只作为 `settings-dialog.tsx` 的一个 tab 存在，不导出页面级组件（这个分区
- * 没有独立路由，也不该有）。
- *
- * ## 信息架构
- *
- * 一道纵轴，从粗到细：KPI 带（六个数）→ 两张走势图（怎么变的）→ 两张表
- * （具体是谁）→ 折叠的「运行健康」（后端自己的状态，默认不看）。
- *
- * ## 这里的数字是内存账本，不是账单
- *
- * 后端 `/admin/usage` 的 docstring 明写「内存账本，进程重启归零；生产要接
- * Postgres/Prometheus」。所以页头那句「本进程启动以来的累计。重启归零」是
- * 必要信息，不是客套 —— 少了它，读的人会把这页当成持久化用量账单。
- */
+/** 设置弹窗的「使用量与账单」分区；数字来自 `/admin/usage` 内存账本，进程重启归零。 */
 
 import { useState } from "react"
 import { ChevronRightIcon, RefreshCwIcon } from "lucide-react"
@@ -38,12 +22,7 @@ import { UsageKpiStrip } from "@/features/usage/usage-kpi-strip"
 import { UsageBalance, UsageTables } from "@/features/usage/usage-tables"
 import { useUsageData } from "@/features/usage/use-usage-data"
 
-/**
- * 熔断器状态的色点。
- *
- * 颜色只标状态、不标层级（`DESIGN.md` 规则 5）：绿=正常放行，蓝=半开试探，
- * 红=断开。只在本文件用，所以留在这里不导出。
- */
+/** 熔断器色点：绿=正常，蓝=半开，红=断开。 */
 const BREAKER_DOTS: Record<string, string> = {
   closed: "bg-emerald-500",
   half_open: "bg-blue-500 dark:bg-blue-400",
@@ -54,15 +33,6 @@ function breakerDot(state: string): string {
   return BREAKER_DOTS[state] ?? "bg-foreground/30"
 }
 
-/**
- * 折叠的「运行健康」。
- *
- * 从原来独立的运行状态页降级过来的：并发 / 排队 / 超时原本是那一页的主体，
- * 但对设置面板的读者来说属于"出问题时才看"的信息，所以默认收起。
- *
- * **没有**搬 `/metrics` 的 Prometheus 原文 —— 那段给运维抓取用，端点保留，
- * 但对用户没有可得出的结论。
- */
 function HealthBlock({ resilience }: { resilience: ResilienceSnapshot }) {
   const [open, setOpen] = useState(false)
   const breakers = Object.entries(resilience.circuit_breakers)

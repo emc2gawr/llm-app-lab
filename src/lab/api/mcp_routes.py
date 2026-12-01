@@ -1,27 +1,5 @@
-"""W8-F2：MCP 服务器的读写接口 + 连通性探测。
-
-为什么独立成 `register_mcp_routes(app)`：照 `register_provider_routes` /
-`register_settings_routes` 的既定模式，`create_app()` 里只加一行。
-
-四条设计约束：
-
-1. **GET 永不回传明文 env**。`McpServerConfig.to_public()` 只给 `env_keys` 与
-   `env_hints`（末四位），url 里的凭据也打码。前端渲染成 `TAVILY_API_KEY=…3456`，
-   用户能认出「填过哪个」但拿不回原文。
-2. **PATCH 里 `env` 缺省 = 不改，传 `{}` = 清空**。这是唯一的粒度：env 是一个整体
-   替换的字典，没法做「只改某一个键」而不先把原文读出来 —— 而原文我们绝不回传。
-   有意的摩擦，与 provider 的 `api_key` 同一条理由。
-3. **写操作之后立刻 reload 运行中的管理器**。`app.state.mcp_manager` 是启动时按
-   当时的配置建的；不 reload 的话「界面里加了服务器，对话里还是看不到那批工具」，
-   只能重启进程。reload 失败不阻断写操作 —— 配置已经落盘了，失败原因会以
-   diagnostic 的形式回到响应里。
-4. **探测是一条独立的 POST，不是 GET**。它真的会拉起一个 node 子进程（stdio）或
-   发一次 HTTP 握手，有外部副作用，也不该被任何中间层缓存。
-
-错误码为什么不直接用 `ConfigError`：它在 `api/errors.py` 里映射成 **500**，语义是
-「服务端配置坏了」。而界面里填错一个 command 是用户输入问题，必须是 422；重名是
-409；找不到是 404。三个都单独建类，而不是在路由里 `raise HTTPException` —— 后者
-会绕开统一错误体，前端就得为这几个接口写第二套错误解析。
+"""MCP 服务器读写接口 + 连通性探测（`/admin/mcp-servers`）。
+GET 永不回传明文 env；PATCH 里 `env` 缺省 = 不改、`{}` = 清空；写后 reload 管理器。
 """
 
 from __future__ import annotations
@@ -37,8 +15,7 @@ from lab.core.errors import AppError, ConfigError
 from lab.mcp import config as mc
 from lab.mcp.config import McpServerConfig
 
-#: 探测时等握手的最长时间。给 30 秒而不是 `CONNECT_TIMEOUT_S` 的 60：
-#: 这是在界面上「点了按钮在转圈」，超过半分钟用户会以为卡死了。
+#: 探测时等握手的最长时间：界面上点了按钮在转圈，超过半分钟用户会以为卡死。
 _PROBE_TIMEOUT_S = 30.0
 
 
@@ -61,10 +38,7 @@ class McpServerNotFoundError(AppError):
 
 
 class McpServerIn(BaseModel):
-    """新建 MCP 服务器的请求体。
-
-    `env` 里放密钥：**只写不读**，保存后 GET 只回末四位。
-    """
+    """新建 MCP 服务器的请求体；`env` 里放密钥，只写不读，GET 只回末四位。"""
 
     id: str = Field(description="服务器标识，会拼进工具名 mcp__{id}__{tool}")
     label: str = Field(default="", description="显示名；留空用 id")
@@ -81,10 +55,7 @@ class McpServerIn(BaseModel):
 
 
 class McpServerPatch(BaseModel):
-    """PATCH 请求体：所有字段可选，只改传了的。
-
-    `env` 的语义特殊：`None`（不传）= 不动；`{}` = 清空；非空字典 = 整体替换。
-    """
+    """PATCH 请求体：`env` 缺省 = 不动、`{}` = 清空、非空 = 整体替换。"""
 
     label: str | None = None
     transport: str | None = None
@@ -107,11 +78,7 @@ class ProbeResponse(BaseModel):
 
 
 def _validate(config: McpServerConfig) -> None:
-    """跑 `config.validate()`，但把 `ConfigError`（→500）翻成 422。
-
-    校验责任留在 `config.py`：它不知道调用方是命令行、`lab doctor` 还是 HTTP 路由。
-    翻译责任交给知道的那一层。
-    """
+    """跑 `config.validate()`，把 `ConfigError`（→500）翻成 422。"""
     try:
         config.validate()
     except ConfigError as exc:
@@ -126,11 +93,7 @@ def _require(server_id: str) -> McpServerConfig:
 
 
 def _diagnostics_by_id(request: Request) -> dict[str, dict[str, Any]]:
-    """把运行中管理器的诊断结果按 id 摊平。
-
-    没有管理器（应用没走 lifespan，比如某些测试）时返回空字典，而不是让整个
-    列表接口 500 —— 配置管理不该依赖「运行时连接是否建起来了」。
-    """
+    """把运行中管理器的诊断结果按 id 摊平；没有管理器时返回空字典而不是 500。"""
     manager = getattr(request.app.state, "mcp_manager", None)
     if manager is None:
         return {}
@@ -141,11 +104,7 @@ def _diagnostics_by_id(request: Request) -> dict[str, dict[str, Any]]:
 
 
 async def _reload_quietly(request: Request) -> str | None:
-    """写操作之后让运行中的管理器重新连一遍。
-
-    返回 `None` 表示成功或没有管理器；返回字符串表示 reload 抛了什么 ——
-    调用方把它放进响应里，而不是让写操作失败：配置已经落盘了。
-    """
+    """写操作之后重连；返回 `None` = 成功或没有管理器，字符串 = reload 的错误。"""
     manager = getattr(request.app.state, "mcp_manager", None)
     if manager is None:
         return None
@@ -176,8 +135,7 @@ def register_mcp_routes(app: FastAPI) -> None:
             servers.append(item)
         return {
             "servers": servers,
-            # 文件级问题（整个 json 坏了 / 某条记录坏了）单独给一栏，
-            # 它不属于任何一台服务器，塞进 servers 里任一项都会误导。
+            # 文件级问题（整个 json 坏了 / 某条记录坏了）单独给一栏，塞进 servers 任一项都会误导。
             "problems": problems,
             "transports": sorted(mc.SUPPORTED_TRANSPORTS),
             "kinds": sorted(mc.SUPPORTED_KINDS),
@@ -215,8 +173,7 @@ def register_mcp_routes(app: FastAPI) -> None:
         )
         _validate(config)
         # 先校验再查重：id 格式错时报「格式不对」比报「已存在」更有用。
-        # 查重必须在 upsert 之前 —— 它遇到同 id 是整体替换，放过去会把已有配置
-        # （含它的 env 密钥）悄悄覆盖掉。
+        # 查重必须在 upsert 之前 —— 它遇到同 id 是整体替换，会把已有 env 密钥悄悄覆盖掉。
         if mc.get_one(config.id) is not None:
             raise McpServerConflictError(
                 f"MCP 服务器已存在: {config.id}",
@@ -278,8 +235,7 @@ def register_mcp_routes(app: FastAPI) -> None:
                 if fields
                 else f"修改 MCP 服务器 {merged.id}（空提交）"
             ),
-            # env 的三种语义（不传/空字典/非空）在这里压成两档：
-            # 「动了 env」与「没动 env」。具体值不进审计。
+            # env 三种语义在这里压成两档：「动了 env」与「没动 env」；具体值不进审计。
             data={"fields": fields, "env": "set" if payload.env is not None else "unchanged"},
         )
         return {"server": merged.to_public(), "reload_error": reload_error}
@@ -318,17 +274,13 @@ def register_mcp_routes(app: FastAPI) -> None:
     ) -> ProbeResponse:
         """真起一次连接，问一遍工具列表，然后关掉。
 
-        为什么用已保存的配置而不是请求体里现传的：env 里的密钥只写不读，
-        前端手上没有原文，让它回传只会逼我们多开一条「回传明文」的路。
-        所以界面上的流程是「先保存，再测试」—— 保存不会因为连不上而失败，
-        连不上只是这条诊断里的一个失败项。
+        用已保存的配置而不是请求体里现传的：env 里的密钥只写不读，界面流程是「先保存再测试」。
         """
         config = _require(server_id)
         if not config.enabled:
             return ProbeResponse(ok=False, error="这台服务器被停用了（enabled=false）")
 
-        # 函数内 import：`lab.api.main` 在 `lab doctor` / `lab init` 里也会被
-        # import 进来，顶层拉 mcp SDK 会拖慢那两个命令的启动。
+        # 函数内 import：`lab.api.main` 也被 `lab doctor` / `lab init` import，顶层拉 SDK 会拖慢启动。
         from lab.mcp.client import McpConnectionError, McpError, open_connection
 
         connection = None
@@ -343,8 +295,7 @@ def register_mcp_routes(app: FastAPI) -> None:
         except Exception as exc:
             return ProbeResponse(ok=False, error=f"{type(exc).__name__}: {exc}")
         finally:
-            # 必须在 finally 里关：这台服务器是一个 node 子进程，
-            # 「点了测试但没关掉」会攒孤儿进程，而探测恰恰是最常被点的按钮。
+            # 必须在 finally 里关：这台服务器是 node 子进程，攒孤儿进程而探测是最常点的按钮。
             if connection is not None:
                 try:
                     await connection.close()

@@ -1,21 +1,5 @@
 /**
- * ② 检索结果：元信息条 + 平铺的命中行。
- *
- * 一行要回答四个问题：
- * 1. 这块内容是**哪份文档的哪一页**（`filename` / `page` / `section`）；
- * 2. 它是**什么类型**的切片（`kind`：正文 / 表格 / 备注）；
- * 3. 它**有多像**（`distance` → 相似度条；**不用 `score`**，见下面的注释）；
- * 4. 它**是怎么被捞回来的**（`matched_by` + `vector_rank` / `lexical_rank` + `rerank_score`）。
- *
- * ## 从「卡片」改成「行」
- *
- * 原来每条命中是一张带圆角、带悬停底色的卡片，上下还各留一段间距。问题不在
- * 单张好看不好看，在于**它把列表切碎了**：五条命中变成五个独立的块，眼睛得
- * 一次次重新找起点，而这里真正要比的是"这五条谁更靠前、相似度差多少"。
- *
- * 现在整份列表是一条连续的表：相邻两条之间一条 `divide-y` 细线，整组上下
- * 各一条 `border-y` 边界，序号用等宽数字贴在左边。扫读的路径变成一条竖线，
- * 相似度条全部对齐在右侧同一列 —— 这才是"比较"需要的形状。
+ * ② 检索结果：元信息条 + 平铺的命中行（哪份文档的哪一页、什么类型、多像、怎么被捞回来的）。
  */
 
 import { ChevronDownIcon, QuoteIcon } from "lucide-react"
@@ -34,11 +18,9 @@ import { formatInt, formatMs } from "@/lib/format"
 /** 折叠状态下展示的正文长度。够看出相关性，又不至于把一行撑成一屏。 */
 const PREVIEW_CHARS = 180
 
-/** 序号 chip：设计稿里的 `bg-foreground/[0.06]` 方角块，等宽数字右对齐。 */
 const rankChip =
   "mt-0.5 shrink-0 rounded-md bg-foreground/[0.06] px-1.5 py-0.5 font-mono text-[10.5px] tabular-nums text-muted-foreground"
 
-/** 单行内的等宽元信息：文件名 / 页码 / 小节 / 通道。 */
 const rowMeta = "font-mono text-[11px] text-muted-foreground"
 
 export function SearchMeta({ data }: { data: SearchResponse }) {
@@ -64,21 +46,14 @@ export function SearchMeta({ data }: { data: SearchResponse }) {
   )
 }
 
-/**
- * 精排元信息。
- *
- * 这块是"精排 +15.3pp 换 21 倍延迟"这个取舍的取证材料：
- * 关掉精排时 `rerank` 为 null，开着但没生效时 `applied=false` + `reason`，
- * 真正生效时才有 `candidates` / `took_ms` / `tokens` / `overlap` 四个数。
- */
+/** 精排元信息：`applied=false` 时显示 `reason`；关掉精排时 `rerank` 为 null。 */
 export function RerankNote({ rerank }: { rerank: SearchResponse["rerank"] }) {
   if (!rerank) {
     return null
   }
 
   if (!rerank.applied) {
-    // 原始 reason 是给排障用的（"本地重排没有返回 logprobs"），
-    // 界面上只留一句结论，详细信息挂在 title 里。
+    // 原始 reason 是给排障用的（如「本地重排没有返回 logprobs」）；界面只留结论，详细挂在 title 里。
     return (
       <p
         className="text-[11px] text-muted-foreground leading-relaxed"
@@ -111,9 +86,6 @@ export function HitCard({ hit, rank }: { hit: SearchHit; rank: number }) {
   const collapsible = hit.content.length > PREVIEW_CHARS
 
   return (
-    // 不加边框、不加圆角、不加间距：分隔线来自外层 `divide-y`，行只是
-    // 一格一格的"记录"。`px-1` 让悬停底色比文字多出 4px，同时保持与
-    // 上面元信息条的左边缘对齐。
     <div className="flex items-start gap-3 px-1 py-3 transition-colors duration-200 hover:bg-foreground/[0.03] motion-reduce:transition-none">
       <span className={rankChip}>{formatInt(rank)}</span>
 
@@ -164,8 +136,6 @@ export function HitCard({ hit, rank }: { hit: SearchHit; rank: number }) {
             </dl>
           </CollapsibleContent>
           {collapsible ? (
-            // 折叠开关做成一个无名的小药丸：它是"查看更多"而不是一个动作按钮，
-            // 和周围的 13px 正文比，它必须明显更轻。
             <CollapsibleTrigger className="group/trigger mt-1 inline-flex w-fit items-center gap-1 rounded-full px-1.5 py-0.5 text-[11px] text-muted-foreground transition-colors duration-200 hover:bg-foreground/[0.04] hover:text-foreground motion-reduce:transition-none">
               <ChevronDownIcon className="size-3 transition-transform duration-200 group-aria-expanded/trigger:rotate-180 motion-reduce:transition-none" />
               展开
@@ -190,7 +160,6 @@ function collapseWhitespace(text: string): string {
 
 export function HitList({ hits }: { hits: SearchHit[] }) {
   return (
-    // 整组上下各一条边界、中间一条条分隔线：这是一张表，不是一个卡片堆。
     <div className="flex flex-col divide-y divide-border/60 border-y border-border/60">
       {hits.map((hit, index) => (
         <HitCard key={hit.chunk_id} hit={hit} rank={index + 1} />
@@ -207,11 +176,7 @@ function num(value: number | null): string {
   return value.toFixed(4)
 }
 
-/**
- * 名次是整数，不能套 `num()`。
- * 用 `toFixed(4)` 会把它渲染成「1.0000」，读起来像一个小数分数，
- * 而它其实只是"这条在向量通道里排第 1"。
- */
+// 名次是整数，不能套 `num()`：`toFixed(4)` 会把它渲染成「1.0000」，像小数分数。
 function formatRank(value: number | null): string {
   if (value === null || !Number.isFinite(value)) {
     return "—"

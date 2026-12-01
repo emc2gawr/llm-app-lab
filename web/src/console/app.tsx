@@ -14,10 +14,7 @@ import { SystemPage } from "@/features/console/pages/system-page"
 import type { ConsoleRoute } from "@/features/console/routes"
 import { navigate, useHashRoute } from "@/console/router"
 
-/**
- * 路由 id → 页面组件。用 `Record<ConsoleRoute, ...>` 而不是普通的对象字面量：
- * 少写一页时 tsc 直接报「属性缺失」，不需要跑起来点一遍才发现点进去是空白。
- */
+/** 路由 id → 页面组件；用 `Record<ConsoleRoute, ...>` 保证漏写一页时 tsc 直接报错。 */
 const PAGES: Record<ConsoleRoute, ComponentType> = {
   dashboard: DashboardPage,
   providers: ProvidersPage,
@@ -31,12 +28,7 @@ const PAGES: Record<ConsoleRoute, ComponentType> = {
 
 /**
  * 控制台外壳：左侧栏 + 右侧内容区。
- *
- * 结构和聊天页（`App.tsx`）保持一致，理由是同一套 `ui/sidebar.tsx` 的约束：
- * - `TooltipProvider` 必须包住整棵树：`SidebarMenuButton` 只要传了 `tooltip` 就会渲染
- *   Radix Tooltip，缺 Provider 直接抛错、整页白屏；
- * - `h-svh + overflow-hidden` 把外壳锁成视口高度，滚动交给内容区自己；
- * - 内容区 `mx-auto max-w-5xl` 控制阅读宽度，各页只管画自己的纸。
+ * `TooltipProvider` 必须包住整棵树：`SidebarMenuButton` 传了 tooltip 就渲染 Radix Tooltip，缺 Provider 直接抛错白屏。
  */
 export function ConsoleApp() {
   const route = useHashRoute()

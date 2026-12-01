@@ -1,19 +1,7 @@
 """切片器：标题驱动 + 语义边界 + 重叠。
 
-三条规则：
-
-1. **标题开新切片**。遇到标题块就 flush，标题本身成为新切片的开头。
-   这样"第三章 货币政策"下面的第一个切片一定带着它自己的标题，检索命中后
-   人能立刻知道这段话在讲哪一节 —— 这就是"切片要能溯源"的一半。
-2. **表格 / 备注独立成切片**。表格被拦腰切开等于信息全废；演讲者备注本来就
-   是另一种语义（口播词，不是正文），混进正文会让向量变味。
-3. **重叠只在同一个小节内、只在句末**。`chunk_overlap=60` 是为了"跨切片的问题
-   不会因为边界恰好切断而丢失"，但如果重叠跨过标题，下一个切片就会带着上一个小节
-   的尾巴，`section` 字段直接说谎。所以**标题处不重叠，只在 size 处重叠**。
-
-另一个取舍：`chunk_size` 的默认值来自 `Settings`（400 token），但函数签名允许
-显式传参 —— 因为 W6 要做 24 组参数实验（chunk_size × top_k × rerank × hybrid），
-切片器必须是可复现的纯函数，不能"从环境变量里偷偷读"。
+标题开新切片且不带重叠（跨节重叠会让 `section` 字段说谎）；表格/备注整块独立、不可切开；
+overlap 只在同一小节内、句末相邻 unit 上携带。
 """
 
 from __future__ import annotations
@@ -27,7 +15,7 @@ from lab.rag.chunking.types import ChunkDraft, content_hash
 from lab.rag.errors import EmptyTextLayerError
 from lab.rag.types import BlockKind, ParsedDocument
 
-#: 切分原因，写进 ChunkDraft.reasons，D6 调试页按它分组。
+#: 切分原因，写进 ChunkDraft.reasons。
 REASON_HEADING = "heading"
 REASON_SIZE = "size"
 REASON_TABLE = "table"
@@ -50,7 +38,7 @@ class _Unit:
 
 @dataclass(frozen=True, slots=True)
 class _Planned:
-    """打包结果：一组 unit + 为什么在这里切。"""
+    """打包结果：一组 unit + 切分原因。"""
 
     units: tuple[_Unit, ...]
     reason: str
@@ -112,7 +100,7 @@ def _build_units(document: ParsedDocument) -> list[_Unit]:
 
 
 class _Packer:
-    """贪心打包 + 重叠。状态都在实例里，便于测试单点断言。"""
+    """贪心打包 + 重叠。"""
 
     def __init__(self, *, chunk_size: int, overlap: int, counter: TokenCounter) -> None:
         self.chunk_size = chunk_size
@@ -218,7 +206,7 @@ def _to_draft(index: int, planned: _Planned, counter: TokenCounter, chunk_size: 
         content_hash=content_hash(content),
         heading_path=units[0].heading_path,
         block_numbers=tuple(sorted({unit.block_number for unit in units})),
-        # 表格/备注超过预算时我们选择"不切"，但必须留下标记，别让人以为是 bug。
+        # 表格/备注超过预算时选择"不切"，但必须留下 oversized 标记。
         oversized=kind != "text" and token_count > chunk_size,
         reasons=(planned.reason,),
     )
@@ -233,8 +221,7 @@ def chunk_document(
 ) -> list[ChunkDraft]:
     """把清洗后的文档切成入库用的 `ChunkDraft` 列表。
 
-    参数缺省时取 `Settings`（`CHUNK_SIZE=400` / `CHUNK_OVERLAP=60`），显式传参
-    覆盖 —— W6 的参数实验靠这个，不靠改环境变量。
+    缺省取 `Settings`（`CHUNK_SIZE=400` / `CHUNK_OVERLAP=60`），显式传参覆盖。
     """
     settings = get_settings()
     size = settings.chunk_size if chunk_size is None else chunk_size

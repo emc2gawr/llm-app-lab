@@ -8,8 +8,7 @@ authors = [
 ]
 requires-python = ">=3.11"
 
-# `license` 刻意不写：仓库是私有的、没有 LICENSE 文件，随便填一个 SPDX id 等于
-# 对外声明一个并不存在的授权。哪天要公开发布，先加 LICENSE 文件再回来补这一行。
+# 不写 `license`：仓库私有且无 LICENSE 文件，填 SPDX id 等于声明不存在的授权。
 keywords = ["llm", "rag", "agent", "mcp", "fastapi", "retrieval-augmented-generation"]
 classifiers = [
     "Development Status :: 4 - Beta",
@@ -38,8 +37,7 @@ dependencies = [
     "uvicorn[standard]>=0.54.0",
 ]
 
-# 仓库是私有的，这些 URL 只有本机和拿到访问权的人能打开 —— 仍然写上，
-# 是因为 `pip show lab` / PyPI 的元数据区会读它们，缺了会显示成一堆空行。
+# `pip show` 会读这些元数据。
 [project.urls]
 Homepage = "https://github.com/emc2gawr/llm-app-lab"
 Repository = "https://github.com/emc2gawr/llm-app-lab"
@@ -65,14 +63,12 @@ dev = [
     "ruff>=0.17.3",
 ]
 
-# ---------- 工具配置（W1-D4）----------
 [tool.ruff]
 line-length = 100
 target-version = "py312"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B"]
-# 行宽交给 ruff format，不手写换行，避免 E501 噪音
 ignore = ["E501"]
 
 [tool.ruff.format]
@@ -81,10 +77,7 @@ quote-style = "double"
 [tool.mypy]
 python_version = "3.12"
 files = ["src", "tests"]
-# 测试目录没有 __init__.py，而 tests/conftest.py 与 tests/integration/conftest.py
-# 同名 —— mypy 默认按 basename 猜模块名，会报 "Duplicate module named conftest"。
-# 下面三行让它按路径推模块名（tests.conftest vs tests.integration.conftest），
-# mypy_path=src 保证 `lab.*` 仍能解析。
+# tests 没有 __init__.py，两个 conftest.py 同名；按路径推模块名避免 Duplicate module。
 mypy_path = "src"
 explicit_package_bases = true
 namespace_packages = true
@@ -99,23 +92,19 @@ strict_equality = true
 testpaths = ["tests"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
-# 覆盖率开关刻意不写进 addopts：单层跑（pytest tests/unit）会被整仓 60% 门槛判红。
-# 全量门禁用 `pytest --cov`（配置见下），单层调试用 `pytest tests/unit --no-cov`。
+# --cov 不写进 addopts：单层调试会被整仓门槛判红。
 addopts = "-q"
 
-# ---------- 覆盖率（W3-D2）----------
 [tool.coverage.run]
 source = ["src/lab"]
-# W1 的教学脚本只通过 `python -m lab.xxx` 手动跑，没有任何模块 import 它们。
-# 把它们算进覆盖率等于用「服务代码的门槛」考核 demo，数字会失去意义。
+# 教学脚本没有模块 import，计入覆盖率会失真。
 omit = [
     "src/lab/bench_concurrency.py",
     "src/lab/types_demo.py",
 ]
 
 [tool.coverage.report]
-# 60 不是「业界标准」，是这个仓当前结构下一条真的会咬人的线：
-# 实测基线 82%，低于 60% 只可能是新代码完全没测（而不是差几个分支）。
+# 基线约 82%，低于 60% 基本意味着新代码完全没测。
 fail_under = 60
 show_missing = true
 skip_covered = false

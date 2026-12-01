@@ -1,11 +1,4 @@
-"""W1-D5：LLMClient —— 唯一调用入口（SDK 核心）。
-
-从这里开始，新代码与你原来的 `hello.py` 开始汇合：
-- `hello.py::chat(prompt)` ≈ `LLMClient.complete(prompt)` 的单 provider 版本
-- `LLMClient` 额外组合了：模型路由 → provider → retry → fallback → 成本累计
-
-依赖方向（PATTERNS.md 第 5 节）：CLI / FastAPI `→ LLMClient → provider`，核心不 import 传输层。
-"""
+"""LLMClient：模型调用统一入口（路由 → provider → retry → fallback → 成本累计）。"""
 
 from __future__ import annotations
 
@@ -44,9 +37,8 @@ class LLMClient:
         limiter: ConcurrencyLimiter | None = None,
         balances: dict[str, ProviderConfig] | None = None,
     ) -> None:
-        # 空部署是**合法状态**（W12）：没配模型时客户端仍要能构造出来，
-        # 好让 `/v1/models`、设置页、体检这些不需要模型的接口继续工作。
-        # 真正要调模型时由 `default_model` 抛 `NoModelConfiguredError`（→409）。
+        # 空部署是合法状态：没配模型时客户端也要能构造，真正调用时由 default_model
+        # 抛 NoModelConfiguredError（→409）。
         self.settings = settings or get_settings()
         self.deployments = deployments
         self.policy = policy or RetryPolicy()
@@ -58,25 +50,14 @@ class LLMClient:
         self.chain = FallbackChain(deployments, self.policy, self.cooldown, self.limiter)
         self.total_cost_usd = 0.0
         self.call_count = 0
-        # 只有配了余额查询的 provider 才进这张表（W13）：没配的用户在请求
-        # 路径上零额外开销 —— 不是「查一次算一次」，而是连字典都不查。
+        # 只有配了余额查询的 provider 才进这张表；没配时请求路径上零额外开销。
         self.balances: dict[str, ProviderConfig] = dict(balances or {})
 
     @classmethod
     def from_providers(cls) -> LLMClient:
-        """按设置页里保存的 provider 构造客户端（`data/providers.json`）。
+        """按 `data/providers.json` 里的 provider 构造客户端；顺序即 fallback 顺序，首个模型是默认模型。
 
-        **模型只来自这一个文件**（W12 起 `.env` 里不再有 `LLM_*`）：加一家第三方
-        中转站不用改文件、不用重启进程 —— 设置页保存时路由会
-        `get_client.cache_clear()`，下一次请求就重新构造。
-
-        顺序 = 文件里的顺序 = 用户在设置页添加的顺序，**第一个模型就是默认模型**。
-        不做「设为默认」标记：多存一个字段就多一种悬空状态（标记的模型被删了），
-        而文件顺序天然有效 —— 删掉第一个，第二个自动顶上。
-
-        一个模型都没有时返回**空部署**的客户端而不是抛异常：设置页要能打开、
-        `/v1/models` 要能返回空列表好让前端引导用户去添加。真正调模型时才会撞上
-        `NoModelConfiguredError`（→409）。
+        一个模型都没有时返回空部署客户端而不是抛异常（真正调用时才抛 `NoModelConfiguredError` →409）。
         """
         settings = get_settings()
         deployments: list[Deployment] = []
@@ -92,17 +73,12 @@ class LLMClient:
 
     @property
     def has_model(self) -> bool:
-        """有没有可用的模型。给启动横幅 / 体检 / 前端空态用 —— 它不抛异常。"""
+        """有没有可用的模型；不抛异常，给启动横幅 / 体检 / 前端空态用。"""
         return bool(self.deployments)
 
     @property
     def default_model(self) -> str:
-        """默认模型 = 配置里第一个 provider 的第一个模型。
-
-        没有模型时抛 `NoModelConfiguredError`（→409）：这是**还没配置**，
-        不是服务坏了。前端拿到 409 应该直接引导「去设置页添加模型提供商」，
-        而不是显示一句「服务器错误」。
-        """
+        """默认模型 = 第一个 provider 的第一个模型；没有模型时抛 `NoModelConfiguredError`（→409，不是 500）。"""
         if not self.deployments:
             raise NoModelConfiguredError(
                 "还没有配置任何模型",
@@ -114,23 +90,13 @@ class LLMClient:
         return self.deployments[0].model
 
     def _resolve_requested(self, model: str | None) -> str:
-        """决定这次请求用哪个模型名，并拦下「点名了不存在的 provider」。
+        """决定本次请求用哪个模型名。
 
-        分层的理由（这是本方法存在的全部原因）：
-
-        - **带 `/`**：`acme/gpt-4o-mini` 是具名前缀，说的是「我要走 acme 这个
-          provider」，不是「我偏好某个模型」。匹配不上任何 deployment 时必须报错 ——
-          退回默认部署等于把请求静默转给另一个厂商，用户以为在跟自己的网关对话，
-          实际拿到默认厂商的回复，成本还记在默认 key 上。这种「看起来成功」的
-          失败比 500 难查得多。
-        - **裸名**：`gpt-4o-mini` 是 OpenAI 风格的模型名，没有 provider 语义。
-          它永远匹配不上 `provider/model` 形式的 deployment 名，退回默认部署
-          是兼容行为（`_ordered()` docstring 里的「偏好不是硬约束」保留在这条上）。
-
-        典型触发场景：前端 localStorage 里存着已被删除的 `provider/model`。
+        带 `/` 的具名 `provider/model` 匹配不上必须报错，不能静默退回默认部署（等于把请求
+        转给另一个厂商，成本也记错）；裸模型名匹配不上则退回默认部署（兼容 OpenAI 风格，
+        偏好不是硬约束）。
         """
-        # 先取一次默认模型：没配模型时就在这一行抛 409，
-        # 而不是等 `_ordered()` 去索引一个空列表（那是 IndexError → 500）。
+        # 先取默认模型：没配时在这里抛 409，而不是让 _ordered() 索引空列表变成 500。
         default = self.default_model
         if not model:
             return default
@@ -153,18 +119,9 @@ class LLMClient:
         tools: list[dict[str, Any]] | None = None,
         thinking: bool | None = None,
     ) -> LLMResponse:
-        """调一次模型：字符串会自动包装成 user message。
+        """调一次模型；字符串 prompt 会包装成 user message。
 
-        `response_format` 透传给 provider；例如 `{"type": "json_object"}` 会启用
-        OpenAI 兼容的 JSON mode。是否真正遵守格式仍靠上层再做 Pydantic 校验。
-
-        `tools` 是 W7 新增的 Function Calling 工具清单（OpenAI 的 `tools` 数组）。
-        传了它上游可能返回 `tool_calls` 而不是文本，那时代理循环（`lab.agent`）
-        要自己执行工具再回填；本方法只负责透传，不判断内容也不执行工具。
-
-        `model` 是 W6.5 二期新增的**可选**目标模型（`provider/name` 全名）。
-        不传 = `self.default_model`，与之前完全一致；传了就在 `FallbackChain`
-        里优先尝试它（见 `router.FallbackChain._ordered`）。
+        `response_format` / `tools` 只透传给 provider，不执行工具、不校验格式；`model` 不传则用默认模型。
         """
         messages = [{"role": "user", "content": prompt}] if isinstance(prompt, str) else prompt
         request = LLMRequest(
@@ -200,11 +157,9 @@ class LLMClient:
         model: str | None = None,
         thinking: bool | None = None,
     ) -> Iterator[str]:
-        """流式调一次模型：逐块 yield 文本增量。
+        """流式调一次模型，逐块 yield 文本增量。
 
-        用量通过 `on_usage` 单独回传（不是从文本里猜）：上游在最后一帧给 usage，
-        `BaseProvider.parse_stream_usage` 取出来后在这里透传。传了回调但整条流
-        没有 usage（例如客户端中途断开）时，回调不会被调用。
+        用量由 `on_usage` 从最后一帧的 usage 回传；客户端中途断开、整条流没有 usage 时不会被调用。
         """
         messages = [{"role": "user", "content": prompt}] if isinstance(prompt, str) else prompt
         request = LLMRequest(
@@ -220,20 +175,18 @@ class LLMClient:
         try:
             yield from self.chain.complete_stream(request, on_usage=on_usage)
         finally:
-            # 客户端中途断开也会走到这里；流式时拿不到 `response.provider`，
-            # 只能按「请求的 provider」记 —— 发生 fallback 时会记到别家账上，
-            # 已知近似（非流式那条路径会用真实 provider 校验）。
+            # 客户端中途断开也会走到这里；流式拿不到真实 provider，fallback 时会记到请求的
+            # provider 账上（已知近似，非流式那条路径会用真实 provider 校验）。
             if before is not None:
                 self._balance_after(before, served_by=None)
 
-    # ---------------------------------------------------------- 余额快照
     @staticmethod
     def _provider_of(model_name: str) -> str:
-        """`acme/gpt-4o-mini` -> `acme`。没有 `/` 的名字（理论上到不了这里）原样返回。"""
+        """`acme/gpt-4o-mini` -> `acme`；没有 `/` 的名字原样返回。"""
         return model_name.split("/", 1)[0]
 
     def _balance_before(self, provider_id: str) -> balance_probe.BalanceReading | None:
-        """请求前读一次余额；没配查询或查询失败返回 None（整条路径短路）。"""
+        """请求前读一次余额；没配查询或读取失败返回 None（整条路径短路）。"""
         config = self.balances.get(provider_id)
         if config is None:
             return None
@@ -254,17 +207,15 @@ class LLMClient:
         *,
         served_by: str | None,
     ) -> None:
-        """请求后**在后台线程**再读一次并落库。
+        """请求后在后台线程再读一次并落库。
 
-        为什么丢线程：这是一次外部 HTTP（8 秒超时），放进响应路径上就是把
-        聊天的尾延迟交给另一个无关的服务。线程是 daemon，进程退出时不等它；
-        丢掉的采样点会被窗口首尾差补上，不影响花钱总额。
+        外部 HTTP（8 秒超时）不能放进响应路径；线程是 daemon，丢掉的采样点由窗口首尾差补上。
         """
         config = self.balances.get(before.provider_id)
         if config is None:
             return
         # fallback 换到了别家：这一对 before/after 量的是另一台服务器上的钱，
-        # 记下来只会让「单次花费」看起来忽大忽小。
+        # 记下来只会让「单次花费」忽大忽小。
         if served_by is not None and served_by != before.provider_id:
             return
         request_id = request_scope.current()

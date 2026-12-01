@@ -1,25 +1,6 @@
 /**
- * 系统页（只读）。
- *
- * ## 这一页回答什么
- *
- * 「这个网关现在是什么状态」：健康检查、鉴权开关、工作目录、熔断与超时预算。
- * 全是**只读**读数 —— 改配置要回聊天页（设置弹窗），这一页不提供任何按钮。
- *
- * 版式照 new-api 的「系统信息」页：左侧分组导航 + 右侧平铺的两列「标签 + 值」。
- * 我们只有一页，所以把分组压成两张面板，但保留了「标签在上、值在下、同排两列」
- * 的密度 —— 一屏能读完，不用滚。
- *
- * ## 为什么把熔断器一个个列出来
- *
- * `/admin/resilience` 的 `circuit_breakers` 是 `{provider: state}` 的映射，
- * state 是 `closed` / `open` / `half-open`。只显示「N 个开着」会让排查
- * 停在「哪个开着」这一步；按行铺出来才是一眼能定位的。
- *
- * ## 工作目录为什么要显示 state
- *
- * `missing` 与 `unset` 是两件事（配过但没了 / 从来没配），
- * 合并显示会让人重配一遍还搞不清为什么模型读不到文件。
+ * 系统页（只读）：健康检查、鉴权开关、工作目录、熔断与超时预算；改配置回聊天页设置弹窗，这里没有按钮。
+ * 熔断器按行铺开才定位得到「哪个开着」；工作目录 `missing` 与 `unset` 必须分开显示。
  */
 
 import { useEffect, useState } from "react"
@@ -61,12 +42,7 @@ const DIRECTORY_LABELS: Record<WorkingDirectoryResponse["state"], string> = {
   unset: "从未配置",
 }
 
-/**
- * 熔断器状态的两种写法都认。
- *
- * 后端字段是 `half_open`，早期的示意写法是 `half-open`；两者都归到 `half_open`，
- * 免得界面上漏出一个下划线英文单词。
- */
+/** `half_open` 与 `half-open` 两种写法都归到 `half_open`。 */
 function normalizeBreakerState(state: string): string {
   return state.replace("-", "_")
 }

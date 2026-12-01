@@ -1,39 +1,13 @@
 /**
- * 聊天列的宽度：可拖动、可记住。
- *
- * ## 为什么不再写死 36rem
- *
- * 36rem（576px）是按「一行约 60 个汉字，眼睛不用来回找行首」定的。但它对两类
- * 场景都不合适：宽屏上想一屏看完长表格 / 长代码的人要反复横向滚，小笔记本上
- * 576 又几乎贴着两侧留白。所以宽度变成**跟着这台浏览器记住的偏好**：默认还是
- * 576，拖到多少下次打开还是多少。
- *
- * ## 拖一侧，两侧一起动
- *
- * 列是居中（`mx-auto`）的，把右边界往外拖 d，总宽要加 2d（左边界同时往外让
- * d）。乘 2 不是为了「更灵敏」，而是为了让**被拖的那条线跟着指针走**：只加 d
- * 的话指针会跑得比线快一倍，手感是错的。
- *
- * ## 「想要的宽度」和「能显示的宽度」是两件事
- *
- * 存下来的是意图（`preference`），显示的是 `resolveChatColumnWidth(意图, 容器宽)`
- * 现算的。这样窗口变窄时列跟着变窄，但用户当初拖到 900 的意图不会被永久改写
- * 成 600 —— 窗口再拉宽，列自己就回去了。
+ * 聊天列宽：可拖动、按浏览器记住；存的是用户意图，显示宽度按容器现算。
  */
 
 import { useCallback, useRef, useState } from "react"
 import type { PointerEvent } from "react"
 
-/**
- * 下限：原来写死的 576px 太窄，收紧一点给「专心读一段话」留个位置。
- * 再窄正文就开始频繁换行了。
- */
+  /** 下限：再窄正文就开始频繁换行。 */
 export const CHAT_COLUMN_MIN = 480
-/**
- * 上限。比原定的 1024 放开得多：1024 在 27 寸屏上看着还是「一条细缝」，
- * 而想一屏对齐看表格 / 长代码的人确实需要更宽。1440 是「再宽就真的读不下去」
- * 那条线，不是窗口极限 —— 窗口装不下时按容器裁（见 `resolveChatColumnWidth`）。
- */
+  /** 上限：再宽就读不下去；装不下时按容器裁（见 `resolveChatColumnWidth`）。 */
 export const CHAT_COLUMN_MAX = 1440
 /** 两侧手柄和页面留白要占掉的横向空间。 */
 const CHAT_COLUMN_EDGE_BUDGET = 64
@@ -71,10 +45,7 @@ function capPreference(width: number): number {
 }
 
 /**
- * 把意图解成这一刻能显示的宽度。
- *
- * `available` 为 0 表示还没量到（首帧）：这时只按常量 clamp，不按容器裁 ——
- * 先按 576 渲染、量到之后修正，比首帧先闪一版全宽好。
+ * 把意图解成这一刻能显示的宽度；`available` 为 0 表示还没量到，只按常量 clamp。
  */
 export function resolveChatColumnWidth(
   preference: number | null,
@@ -112,17 +83,11 @@ type DragState = {
 
 export type ChatColumn = {
   /**
-   * 挂到最外层那块（`relative flex flex-col`）上，宽度按它量。
-   *
-   * 是回调 ref 而不是 `RefObject`：量宽度要开 `ResizeObserver`，回调 ref 的
-   * 挂载/卸载时机正好是它该开该关的时机，比再配一个 `useEffect` 少一次同步。
+   * 挂到最外层的 `relative flex flex-col` 上量宽度；用回调 ref 承载 ResizeObserver 生命周期。
    */
   measure: (node: HTMLDivElement | null) => void
-  /** 这一刻实际显示的宽度（px）。 */
   width: number
-  /** 容器宽到能放手柄（窄屏不显示）。 */
   canResize: boolean
-  /** 正在拖哪一侧；`null` 表示没在拖。 */
   draggingSide: ChatColumnSide | null
   onPointerDown: (
     side: ChatColumnSide,
@@ -147,10 +112,8 @@ export function useChatColumnWidth(): ChatColumn {
   const width = resolveChatColumnWidth(preference, available)
   const drag = useRef<DragState | null>(null)
 
-  // 量容器宽：侧栏展开/收起、窗口缩放都会改它，所以要用 ResizeObserver
-  // 而不是只监听 `resize` —— 侧栏折叠不触发 window resize。
-  // 用回调 ref 承载观察器的生命周期：拿到节点就开、节点置 null 就关。
-  // 另存一份节点宽度没用 —— `clientWidth` 是同步读的，VirtualDOM 里存不住。
+  // 量容器宽用 ResizeObserver：侧栏折叠不触发 window resize。
+  // 观察器生命周期挂在回调 ref 上：拿到节点就开、置 null 就关。
   const observerRef = useRef<ResizeObserver | null>(null)
   const measure = useCallback((node: HTMLDivElement | null) => {
     observerRef.current?.disconnect()
@@ -200,6 +163,7 @@ export function useChatColumnWidth(): ChatColumn {
       state.moved = true
     }
     // 拖得比起点还小是正常的（用户想收窄），所以不判方向。
+    // 列居中：拖一侧另一侧同时让，*2 是为了让被拖的那条线跟着指针走。
     const outward = state.side === "right" ? dx : -dx
     const next = capPreference(state.base + outward * 2)
     state.latest = next
@@ -216,8 +180,7 @@ export function useChatColumnWidth(): ChatColumn {
     }
     drag.current = null
     setDraggingSide(null)
-    // 只点一下、指针没动，就不能把「窗口挤出来的显示宽度」当成偏好写下去：
-    // 否则窗口一窄，原本更宽的偏好就被小值永久覆盖。
+    // 只点一下不落盘：否则窗口一窄，更宽的偏好会被显示宽度永久覆盖。
     if (state.moved) {
       writeStoredWidth(state.latest)
     }

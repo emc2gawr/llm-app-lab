@@ -1,57 +1,5 @@
-"""W8-B2：内置文件工具的沙箱与 IO 实现（列目录 / 读 / 搜 / 写 / 改 / 删）。
-
-## 为什么内置一套，而不是「装个 MCP filesystem server 就够了」
-
-MCP 是**用户可选**接的能力，不是所有人都有 node、有网、愿意配一份
-`mcp-servers.json`。把基础能力挂在一个可选扩展上，等于告诉一半用户
-「你没有文件功能」。所以这里在进程内实现，MCP 版本是额外的。
-
-## 威胁模型（决定了这里为什么不需要 OS 级沙箱）
-
-**这一段只对文件工具成立。** 文件工具收到的输入是**路径**，而路径能在进程内被判死：
-进程内 `pathlib` + 一次 `resolve()` 后的包含性判断就足够，多一层 OS 沙箱只是多一处
-「在 Windows 上不生效」的分支。
-
-同一个包里还有 `run_code`（见 `sandbox.py`），那一个收到的输入是**代码** ——
-它可以 `os.chdir("/")`、可以 `while True`、可以开一堆线程。同一个进程里没有任何
-路径判断能约束一段代码，所以那条路必须交给内核（bubblewrap / Landlock），
-并且两者都不可用时拒绝执行。**不要把这里的结论外推到 `run_code`。**
-
-判断顺序是「先解析、后包含」，不能反过来做字符串前缀匹配：
-`/root/../../etc/passwd` 的字面前缀是 `/root/`，但它解析之后在 `/etc` 下。
-`Path.resolve()` 会把 `..` 与符号链接一起抹平，接着 `is_relative_to(root)` 就可靠了。
-
-## 为什么 `search_content` 是纯 Python 实现的
-
-原来这里写的是「为什么没有 `grep_files`」。改掉它的直接原因是真实用法：模型要查
-「这个函数在哪儿被调用」，只能 `read_file` 一个个翻，翻到第三个文件上下文就满了；
-而用 `run_code` 跑 `grep -rn` 每条命令都要过一次审批，一个五步任务弹五次卡。
-
-但**没有**引入 ripgrep：那意味着发布包里多一个二进制、多三套平台的下载与校验，
-而 `run_code` 的沙箱是内核给的隔离，跟「在宿主进程里读一个文件」是两件事（见上面
-那段威胁模型）。纯 Python 的 `re` + `os.walk` 在几万个文件上确实慢一些，但慢的
-地方有明确的截止时刻兜底，而且**它在任何平台都同样工作** —— 和路径那套防线的理由
-是同一条。
-
-代价要写清楚：它没有上下文行（`grep -C`），不做 `.gitignore` 解析（固定剪
-`IGNORED_DIR_NAMES` 那十三个目录），也不做大小写折叠之外的语言相关处理。真需要
-这些的时候，用 `run_code` 跑一次 `grep` 仍然是一条路。
-
-## 慢操作要能自己停下来
-
-`asyncio.wait_for` 只能放弃**等待**，停不掉已经跑起来的线程：文件工具全走
-`asyncio.to_thread`，过去「超时」只意味着我们不再等它，那个线程还在扫目录。共享
-默认线程池只有 `min(32, cpu+4)` 条，被几个这样的调用占满之后，进程里所有
-`to_thread` 都会排队，症状是「服务整体变慢」，而没有任何一处日志说得出原因。
-
-所以遍历型工具现在认一个 `CALL_DEADLINE`：到点就收尾，并在正文里明说「结果不
-完整」。这是**能做到**的事；「强制杀死」做不到，也就不假装做到。
-
-## 上限的由来
-
-所有上限都朝「宁可拒绝也别卡死」偏：读一个 10 MB 的日志会把上下文窗口烧掉，
-列一个 20 万文件的目录会让这一轮对话超时到用户以为服务崩了。拒绝时把
-「怎么继续」写清楚（用 `offset` 翻页、用 `root` 缩小范围），模型照做就行。
+"""内置文件工具的沙箱与 IO 实现（列目录 / 读 / 搜 / 写 / 改 / 删）。
+先 resolve 再 is_relative_to 判断包含（前缀比较会把 work2 当成 work 的子路径）。
 """
 
 from __future__ import annotations
@@ -85,7 +33,7 @@ MAX_LIST_ENTRIES: Final[int] = 500
 #: `search_files` 单次最多返回多少个匹配。
 MAX_SEARCH_RESULTS: Final[int] = 500
 
-#: 默认返回的匹配数（文档 6.2 定的 100）。
+#: 默认返回的匹配数。
 DEFAULT_SEARCH_RESULTS: Final[int] = 100
 
 #: `search_content` 单次最多返回多少处匹配。
@@ -95,9 +43,8 @@ MAX_GREP_RESULTS: Final[int] = 500
 DEFAULT_GREP_RESULTS: Final[int] = 100
 
 #: `search_content` 单个文件的大小上限。**故意和 `MAX_FILE_BYTES` 不同**：
-#: `read_file` 那 1 MB 是**上下文预算**（读进来的正文要塞给模型），而 grep 的
-#: 上限是**单文件解析时间**（读进来只吐几行匹配）。用同一个数会逼着模型为了搜
-#: 一个大日志先切片，反而更慢。
+#: 读文件那 1 MB 是**上下文预算**（正文要塞给模型），而 grep 的上限是**单文件解析
+#: 时间**（读进来只吐几行匹配）。用同一个数会逼着模型为了搜一个大日志先切片，反而更慢。
 MAX_GREP_FILE_BYTES: Final[int] = 5_000_000
 
 #: 判定「这是二进制文件」的探测字节数：前 8 KB 里有 NUL 就跳过。
@@ -128,8 +75,8 @@ IGNORED_DIR_NAMES: Final[frozenset[str]] = frozenset(
 )
 
 #: 工具的墙钟上限（秒）。文件 IO 本身不设超时（见 DSH `filesystem.md`
-#: `## No timeouts on file IO`），但**遍历**可能超：网络盘上列一个深目录
-#: 会卡几十秒，用户那边看到的是「服务没反应」。所以按操作给不同预算。
+#: `## No timeouts on file IO`），但**遍历**在网络盘或大目录上真的会卡住，
+#: 用户那边看到的是「服务没反应」，所以按操作给不同预算。
 LIST_TIMEOUT_S: Final[float] = 10.0
 READ_TIMEOUT_S: Final[float] = 15.0
 SEARCH_TIMEOUT_S: Final[float] = 20.0
@@ -138,10 +85,7 @@ GREP_TIMEOUT_S: Final[float] = 15.0
 
 class FileAccessError(Exception):
     """路径被拒或 IO 失败。
-
-    故意**不是** `AppError`：这类错误只会在工具内部产生并转成
-    `ToolResult(ok=False)`，不会走到 HTTP 错误映射。如果它漏到了路由层，
-    那说明我们漏了转换 —— 让它变成 500 比伪装成「用户输入错误」更好查。
+    故意不是 AppError：它只在工具内部转成 ToolResult(ok=False)；漏到路由层说明我们漏了转换。
     """
 
 
@@ -153,15 +97,9 @@ class FileOutcome:
     data: dict[str, Any] = field(default_factory=dict)
 
 
-# ------------------------------------------------------------------ 路径沙箱
-
-
 def resolve_in_root(root: Path, user_path: str) -> Path:
-    """把模型给的路径解析成 `root` 下的**真实**路径；越界一律抛 `FileAccessError`。
-
-    接受相对路径与绝对路径两种写法：模型经常把「刚才列出来的绝对路径」直接
-    塞回来，只认相对路径会让它反复失败。但两种写法都要过同一道包含性检查，
-    所以绝对路径不会成为后门。
+    """把模型给的路径解析成 root 下的真实路径；越界一律抛 FileAccessError。
+    相对/绝对都过同一道包含性检查，所以绝对路径不会成为后门。
     """
     base = root.resolve()
     text = (user_path or "").strip()
@@ -186,11 +124,7 @@ def resolve_in_root(root: Path, user_path: str) -> Path:
 
 
 def _is_within(path: Path, base: Path) -> bool:
-    """`path` 是 `base` 或它的后代。
-
-    用 `is_relative_to`（3.9+）而不是 `str(path).startswith(str(base))`：
-    后者会把 `/data/work2` 当成 `/data/work` 的子路径。
-    """
+    """path 是 base 或它的后代；用 is_relative_to（前缀比较会把 /data/work2 当成子路径）。"""
     try:
         return path == base or path.is_relative_to(base)
     except (OSError, ValueError):  # pragma: no cover - 不同盘符在 Windows 上会抛
@@ -218,12 +152,7 @@ def _human_size(size: int) -> str:
 
 
 def _decode(raw: bytes) -> tuple[str, bool]:
-    """按 UTF-8 解码；不是合法 UTF-8 时替换并**返回标记**。
-
-    静默替换是最坏的一种：模型读到的内容里夹着 `\ufffd`，它会以为原文就是这样，
-    从而引用出一个不存在的字符。所以这里必须把「替换过」这件事传出去，
-    由调用方在正文里明确写一句提示。
-    """
+    """按 UTF-8 解码；非法时替换并返回标记 —— 静默替换会让模型引用不存在的字符。"""
     try:
         return raw.decode("utf-8"), False
     except UnicodeDecodeError:
@@ -231,11 +160,7 @@ def _decode(raw: bytes) -> tuple[str, bool]:
 
 
 def _require_regular_file(path: Path, display: str) -> None:
-    """只允许普通文件。
-
-    没有这一条，`read_file("/root/dev/zero")` 会无限返回、`/root/fifo` 会一直阻塞
-    到超时 —— 两者都表现为「服务卡住」，而根因和「路径」这件事毫无关系，最难查。
-    """
+    """只允许普通文件：/dev/zero 会无限返回、fifo 会阻塞到超时，都表现为「服务卡住」。"""
     try:
         info = path.stat()
     except FileNotFoundError as exc:
@@ -247,12 +172,7 @@ def _require_regular_file(path: Path, display: str) -> None:
 
 
 def _read_bytes(path: Path, display: str) -> bytes:
-    """读文件内容。
-
-    带 `O_NOFOLLOW`：`resolve()` 与 `open()` 之间有一小段时间，符号链接可以被换掉
-    （TOCTOU）。单用户本机应用基本碰不到，但加一个 flag 就挡掉了，而且失败时
-    报的错能直接说明是「变成了符号链接」，不必去猜。
-    """
+    """读文件（多读 1 字节供判断超限）；O_NOFOLLOW 挡住 resolve 与 open 之间被换成软链。"""
     flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
     try:
         fd = os.open(path, flags)
@@ -263,9 +183,6 @@ def _read_bytes(path: Path, display: str) -> bytes:
             return handle.read(MAX_FILE_BYTES + 1)
     except OSError as exc:
         raise FileAccessError(f"读 {display} 时出错：{type(exc).__name__}: {exc}") from exc
-
-
-# ------------------------------------------------------------------ 工具 1：列表
 
 
 def list_directory(root: Path, path: str = ".", depth: int = 1) -> FileOutcome:
@@ -334,20 +251,14 @@ def list_directory(root: Path, path: str = ".", depth: int = 1) -> FileOutcome:
     )
 
 
-# ------------------------------------------------------------------ 工具 2：读取
-
-
 def read_file(
     root: Path,
     path: str,
     offset: int = 1,
     limit: int = MAX_READ_LINES,
 ) -> FileOutcome:
-    """按行读文件，正文带行号（`行号<TAB>内容`），支持 `offset` / `limit` 翻页。
-
-    正文最后一条说明里带**整份文件**的 sha256 前 12 位：`write_file` 的
-    `mode="overwrite"` 要用它当 `expected_hash`。写在正文而不是 `data` 里，
-    是因为模型只能看到正文。
+    """按行读文件，正文带行号（行号<TAB>内容），支持 offset / limit 翻页。
+    正文里带整份文件的 sha256 前 12 位（write_file 的 overwrite 要用它当 expected_hash）。
     """
     target = resolve_in_root(root, path)
     display = _relative_display(target, root) or path
@@ -380,10 +291,8 @@ def read_file(
 
     notes: list[str] = []
     # 哈希必须出现在**正文**里，不能只放进 `data`：`data` 不会进入给模型的
-    # `role="tool"` 消息（见 `ToolResult.to_tool_message()`），于是
-    # `write_file(mode="overwrite")` 要的 `expected_hash` 就成了模型永远拿不到
-    # 的东西 —— 那条路径会对任何已存在的文件必然失败。放第一行是因为它是整份
-    # 文件的属性，与「读到第几行」无关，跟着正文尾巴会让人以为只对这几行有效。
+    # `role="tool"` 消息（见 `ToolResult.to_tool_message()`），于是 `expected_hash` 就成了
+    # 模型永远拿不到的东西。放第一行是因为它是整份文件的属性，与「读到第几行」无关。
     notes.append(f"（整份文件的 sha256：{_digest(raw)}，整份覆盖它时作为 expected_hash 传入）")
     remaining = total - end
     if remaining > 0:
@@ -404,9 +313,6 @@ def read_file(
             "encoding_replaced": replaced,
         },
     )
-
-
-# ------------------------------------------------------------------ 工具 3：搜索
 
 
 def _validate_pattern(pattern: str) -> str:
@@ -482,16 +388,8 @@ def search_files(
     )
 
 
-# --------------------------------------------------------------- 工具 3b：搜内容
-
-
 def _validate_regex(pattern: str) -> re.Pattern[str]:
-    """把模型给的 pattern 编译成正则，失败时给一句能照着改的话。
-
-    这里的报错文案值钱：`re.error` 原文是 `missing ), unterminated subpattern`，
-    模型看到它不一定能联想到「你想搜 `(aaa)` 这种普通文本，得转义」。所以除了原文
-    还附一条最常见的成因 —— 想搜普通文本却带上了元字符。
-    """
+    """把 pattern 编译成正则，失败时附一句「想搜普通文本就别带元字符」。"""
     raw = (pattern or "").strip()
     if not raw:
         raise FileAccessError("pattern 不能是空的。想找某个词就直接写那个词，例如 TODO。")
@@ -507,10 +405,7 @@ def _validate_regex(pattern: str) -> re.Pattern[str]:
 
 
 def _validate_glob(glob: str) -> str:
-    """`search_content` 的 `glob` 过滤，空串表示「不筛」。
-
-    复用 `_validate_pattern` 的越界检查：`../../*.md` 这种模式同样能绕出工作目录。
-    """
+    """`search_content` 的 `glob` 过滤，空串表示「不筛」；复用 `_validate_pattern` 的越界检查。"""
     raw = (glob or "").strip()
     if not raw:
         return ""
@@ -518,19 +413,8 @@ def _validate_glob(glob: str) -> str:
 
 
 def _read_text_for_grep(path: Path) -> str | None:
-    """读一个待搜文件并解码；判定是二进制时返回 `None`。
-
-    **只开一次文件**：先读 8 KB 嗅探、判定是文本再读剩下的。反过来做（先整份读
-    进来再看有没有 NUL）会把时间浪费在图片和 `.pyc` 上 —— 工作目录里这类文件
-    不少，而且往往正是最大的那几个。
-
-    判定二进制为什么用 NUL 而不是「UTF-8 解码失败」：GBK 存的中文文件解码会抛，
-    但它是文本，跳过它等于**搜不到还不说**。NUL 更可靠，代价只是漏掉极少数恰好
-    前 8 KB 没有 NUL 的二进制文件 —— 它们随后解码成含 U+FFFD 的文本，匹配照样
-    能发生，只是显示难看。
-
-    超上限的文件返回 `None` 之外的信息由调用方从 `data` 里区分，这里不管：
-    它只负责「能读就读，读不了就明说读不了」。
+    """读一个待搜文件并解码；判定是二进制时返回 None。
+    只开一次文件（先读 8 KB 嗅探）；用 NUL 判二进制，GBK 中文解码失败但它是文本。
     """
     flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
     try:
@@ -553,11 +437,7 @@ def _read_text_for_grep(path: Path) -> str | None:
 
 
 def _clip_line(line: str) -> str:
-    """去掉行尾空白（含 `\r`），超长截断。
-
-    只去掉行尾、不去掉行首：缩进在代码里是有信息的（看得出在哪个块里），
-    而压缩过的 JS 一行几万字符才是真问题。
-    """
+    """去掉行尾空白（含回车）并截断超长行；行首不动，缩进是有信息的。"""
     body = line.rstrip()
     if len(body) <= MAX_GREP_LINE_CHARS:
         return body
@@ -565,23 +445,8 @@ def _clip_line(line: str) -> str:
 
 
 def _iter_files(base: Path, root: Path) -> Iterator[tuple[Path, Path]]:
-    """遍历 `base` 下的普通文件，产出 `(显示用路径, 实际打开路径)`。
-
-    用 `os.walk` 而不是 `base.rglob("*")`：`rglob` 没法剪枝，工作目录里有一个
-    `node_modules` 就会把里面几万个文件全枚举出来再逐个过滤 —— 慢，而且白白
-    把线程占着。`os.walk` 的 `dirnames` 是**原地修改生效**的，这是它剪枝的方式。
-
-    `followlinks=False` 顺带解决了一件事：符号链接指向的目录不会被展开，
-    所以「`root` 里放一个指向 `/` 的软链」不会让搜索跑遍整个文件系统。
-
-    ## 为什么要把两个路径分开
-
-    `_read_text_for_grep` 用 `O_NOFOLLOW` 打开，防的是「校验完到打开之间被换成
-    链接」这类竞态。代价是拿链接本身去 `open` 会直接 ELOOP —— 而指向工作目录
-    **内部**的链接是正常用法（`alias.md -> notes.md`），不该被当成越界丢掉。
-    所以内部链接拆成「显示 `alias.md`、打开 `notes.md`」两件事：显示的那个是
-    目录里真实存在的名字，模型拿它去 `read_file` 也读得到；打开的那个是真实
-    路径，`O_NOFOLLOW` 依然守得住。指向外面的链接在遍历阶段就丢掉，走不到打开。
+    """遍历 base 下的普通文件，产出 (显示用路径, 实际打开路径)。
+    用 os.walk 才能原地剪枝 node_modules；followlinks=False 挡软链，O_NOFOLLOW 需要真实路径。
     """
     root_resolved = root.resolve()
     for current, dirnames, filenames in os.walk(base, followlinks=False):
@@ -609,22 +474,8 @@ def search_content(
     glob: str = "",
     max_results: int = DEFAULT_GREP_RESULTS,
 ) -> FileOutcome:
-    """在文本文件里按正则搜内容，按文件分组返回「行号: 行内容」。
-
-    ## 为什么是「先按文件名分组」而不是 `path:line: text`
-
-    `path:line: text` 是 grep 的默认格式，人熟悉，但它有一个真实的二义性：
-    路径里本来就可以有冒号（Windows 的 `C:\a`、Unix 文件名里带 `:`），模型读到
-    `a:b:3: x` 时没法可靠地切回去。而模型接下来要做的事是「照这个路径去
-    `read_file`」—— 切错了就是一次注定的失败调用。分组写法没有这个问题，顺带
-    也好读：同一个文件里的多行挨在一起。
-
-    ## 结果不完整时必须说出来
-
-    三条路会让结果不完整：到 `max_results` 上限、到截止时刻、跳过了一些文件。
-    每一条都在正文里单独写一句 —— 模型看到「搜了 12 个文件、没有匹配」会得出
-    「这个仓库里没有」的结论，而如果实际只搜了 12 个里的 3 个，那就是一个会被
-    用户当成事实的错误答案。
+    """在文本文件里按正则搜内容，按文件分组返回「行号: 行内容」（路径本身可以有冒号）。
+    结果不完整（到 max_results / 到截止 / 跳过文件）必须逐条说明，否则模型把「只搜了 3 个」当结论。
     """
     regex = _validate_regex(pattern)
     base = resolve_in_root(root, path)
@@ -747,12 +598,10 @@ __all__ = [
     "search_files",
 ]
 
-# ---------------------------------------------------------------- 工具 4：写入
-
 #: 单次写入的内容上限。和读取用同一个数：能读多大就能写多大，不必记两套规则。
 MAX_WRITE_BYTES: Final[int] = MAX_FILE_BYTES
 
-#: 内容哈希在工具参数与结果里只出现前 12 位（48 bit）。碰撞概率远低于「模型抄错一位」，
+#: 内容哈希在工具参数与结果里只出现前 12 位（48 bit）：碰撞概率远低于「模型抄错一位」，
 #: 而完整 64 位十六进制模型几乎必然会抄漏。
 HASH_LEN: Final[int] = 12
 
@@ -768,11 +617,7 @@ def _digest(raw: bytes) -> str:
 
 def _to_lf(text: str) -> str:
     """把 CRLF / CR 归一到 LF。
-
-    **匹配和写入都必须先归一**：Windows 上的文件是 CRLF，而模型传进来的
-    `old_string` 是 LF。不归一会得到「文件里明明有这行，工具却说找不到」，
-    而根因是行尾 —— 用户和模型都无从判断。写入也统一用 LF：同一份内容在
-    Windows 和 Linux 上得到同一个哈希，版本守卫才有意义。
+    匹配和写入都要先归一：Windows 文件是 CRLF，不归一会得到「明明有这行，工具却说找不到」。
     """
     return text.replace("\r\n", "\n").replace("\r", "\n")
 
@@ -786,11 +631,7 @@ def _existing_digest(target: Path, display: str) -> str | None:
 
 
 def _check_parent(target: Path, display: str) -> None:
-    """写入前确认父目录存在且是目录。
-
-    不自动 `mkdir -p`：模型传 `a/b/c.txt` 时,到底该建 `a/b` 还是它打错了路径,
-    我们猜不出来。让父目录缺失变成一个明确的错误,模型会先 `list_directory` 确认。
-    """
+    """写入前确认父目录存在且是目录（不自动 mkdir：猜不出该建哪层，让模型先列目录）。"""
     parent = target.parent
     if not parent.exists():
         raise FileAccessError(
@@ -801,10 +642,8 @@ def _check_parent(target: Path, display: str) -> None:
 
 
 def _atomic_write(target: Path, data: bytes, display: str) -> None:
-    """先写同目录临时文件再 `os.replace`，避免「写了一半」留下残缺文件。
-
-    临时文件必须和目标同目录（跨盘 `os.replace` 会抛 OSError），并且要在
-    `finally` 里清掉 —— 写失败后留下 `.tmp` 残骸，下一次写入就可能读到它。
+    """先写同目录临时文件再 os.replace，避免「写了一半」留下残缺文件。
+    临时文件必须同目录（跨盘 replace 会抛 OSError），且要在 finally 里清掉。
     """
     tmp = target.with_name(f".{target.name}.tmp")
     try:
@@ -826,12 +665,8 @@ def write_file(
     mode: str = "create",
     expected_hash: str | None = None,
 ) -> FileOutcome:
-    """写一个文件。`mode="create"` 拒绝覆盖已存在的文件。
-
-    `mode="overwrite"` **必须**带上 `expected_hash`（先 `read_file` 拿到）。
-    这不是多此一举的仪式：用户让 agent 改代码时，常见的情况是 agent 读了文件 →
-    用户自己又改了一行 → agent 写回，用户的改动被静默覆盖且事后无人知道。
-    带上哈希之后变成「工具报错 → 模型重新读 → 模型看到用户的新改动」。
+    """写一个文件。create 模式拒绝覆盖已存在的文件。
+    overwrite 必须带 expected_hash（先 read_file），否则会静默覆盖用户在这期间的修改。
     """
     if mode not in ("create", "overwrite"):
         raise FileAccessError(f"mode 只能是 create 或 overwrite，收到的是 {mode!r}。")
@@ -887,14 +722,8 @@ def edit_file(
     new_string: str,
     replace_all: bool = False,
 ) -> FileOutcome:
-    """把文件里的 `old_string` 替换成 `new_string`。
-
-    `old_string` 必须**唯一匹配**（除非 `replace_all=True`）：多处命中时拒绝执行，
-    让模型带上更多上下文重来。「随便改第一处」在代码里是灾难 —— 改错一行不留痕迹。
-
-    唯一匹配本身就是一层版本校验：内容被改过之后往往就匹配不上了。但它的报错
-    会和「你写错了 old_string」混在一起，所以额外把当前内容的 sha256 一起返回，
-    让模型能自己判断是哪种情况。
+    """把文件里的 old_string 替换成 new_string。
+    old_string 必须唯一匹配（除非 replace_all）；报错附当前 sha256，便于区分「文件被改过」。
     """
     if not old_string:
         raise FileAccessError("old_string 不能是空的。要新建文件请用 write_file。")
@@ -957,10 +786,8 @@ def edit_file(
 
 
 def delete_file(root: Path, path: str) -> FileOutcome:
-    """删一个文件。**不删目录。**
-
-    `shutil.rmtree` 的误删范围太大：模型把 `path` 写成工作目录根，就是整棵树没了，
-    而且 git 之外无从恢复。要删目录请用户自己动手。
+    """删一个文件。不删目录。
+    rmtree 的误删范围太大：模型把 path 写成工作目录根，就是整棵树没了。
     """
     target = resolve_in_root(root, path)
     display = _relative_display(target, root) or path

@@ -1,65 +1,7 @@
 /**
- * ① 对话页 —— 开放布局的聊天界面。
- *
- * 布局按「对话产品」的样子来（参考 LobeChat），不是运维控制台：
- * - 整页没有边框大盒子，对话区就是页面本身，内容居中一列（默认 576px，
- *   两侧可拖，见 `use-chat-column-width.ts`）；
- * - 只有用户消息是淡底气泡，助手回答是正文（可选中、可换行、无边框）；
- * - 输入框常驻底部、浮起一层，不随消息滚走；
- * - 元信息压成一行小灰字，不占版面；
- * - 空对话时是**居中的 hero**（一句话 + 一行说明 + 示例），不是一句
- *   「开始新的对话」—— 空态是第一印象，它该看起来像这个产品，而不是像
- *   「还没有数据」的后台表格。
- *
- * **W6.5 补 4：会话列表搬到侧栏了**。原来这一页左边有一个 `w-56` 的常驻列，
- * 现在它在 `AppSidebar` 里（`chat-session-list.tsx` 的 `ChatSessionNav`），
- * 当前是哪通对话由 `ChatWorkspaceProvider` 持有。这一页只负责渲染消息与输入。
- *
- * 两种发送方式都留着（交接文档 §8.1 要求）：圆形箭头 = 流式，⋯ 菜单里
- * 「非流式」= 一次性返回。这是唯一能当场对照「流式逐字到达 / 非流式一次给全」
- * 的地方，删掉任何一个这页就从对照实验退化成聊天框。两条路径都记用量。
- *
- * **W8-F2：顶部加「对话 / 任务」两档模式，左下角加工作目录选择器。**
- *
- * 原来输入框里有一个「工具」开关，语义是"这次要不要让模型调工具"。实际用下来
- * 它的问题是**和别的东西挤在一起**：同一行里既有它、又有模型选择器、又有发送键，
- * 而它一旦开着就每轮多花几倍 token，藏在输入框里容易被忘掉。改成顶部的两档
- * 模式，是因为它其实是**整通对话的形态**，不是一条消息的参数：
- *
- * - 对话：纯聊天，不带任何工具。想快速问一句、翻译、改写时用它。
- * - 任务：模型可以调工具（知识库检索、算术、工单、文件、MCP）。它会自己决定
- *   调不调，但**只有这一档才提供工具**。
- *
- * 档位放在页面顶部而不是输入框里，还有一个实际理由：切换它意味着"接下来这通
- * 对话的性质变了"，用户应该在心里明确地做这个动作，而不是在按发送前顺手一点。
- *
- * ## 外观（2026-11 布局落版）
- *
- * 视觉真源是 demo 的 `chat-empty` / `chat-thread` 两屏，这一版把「药丸输入框 +
- * 通栏底部」换成了**圆角矩形输入框 + 居中一列 + 有内容时悬浮贴底**：
- *
- * 1. 输入框从药丸（`rounded-[26px]`）改成圆角矩形（`rounded-2xl`），并且
- *    **两行结构**：占位行独占一行（`px-4 pt-3.5`），工具行在下面
- *    （`flex items-center gap-1.5 overflow-hidden px-2 pt-2 pb-2`）。
- *    一行放不下"打字的地方 + 模型 + 发送"，挤在一行会让输入区永远只有一行高。
- * 2. 发送键不再是墨色实心：`bg-foreground/[0.10]` + hover `/[0.16]`。
- *    这一页唯一的强调色留给"正在流式"的蓝色，一颗黑色发送键会跟它抢。
- *    箭头与方块两个图标都常驻，靠 `iconSwap` 交叉淡入，不条件渲染（切换时会闪）。
- * 3. 内容居中一列，宽度**可拖**：默认 576px（约 60 个汉字，超过这个数眼睛
- *    就要来回找行首），两侧各有一条 16px 的透明拖拽带，可在 480–1440px 之间
- *    拖，选择记在 localStorage 里。见 `use-chat-column-width.ts`。
- * 4. **输入框有两种位置**，不是一种：空态时它贴着问候语（`mt-7`，和问候语一起
- *    垂直居中），**有内容时才**改成 `absolute` 贴底 + 一层渐变遮罩。空态就把
- *    输入框钉在底边，会让页面中上部空出半屏，看起来像加载失败。
- * 5. 消息区补 `pb-40`：贴底输入框是 absolute 的，不占流内高度，不补这层
- *    最后一条消息会被压在输入框下面。
- * 6. 用户消息右对齐气泡；助手回答**不套气泡**，正文直排
- *    `text-[13.5px] leading-[1.8] text-foreground/90`。
- *
- * 流式路径的三个坑（都是踩过的）：
- * 1. `: ping` 心跳注释行必须跳过 —— `JSON.parse("ping")` 会抛；
- * 2. 请求号只在响应头 `X-Request-ID` 里，响应体全是 chunk；
- * 3. 中途停止要 `AbortController`，并保留已经收到的文本。
+ * ① 对话页：内容居中一列（默认 576px，两侧可拖）、输入框常驻底部悬浮、空态是居中 hero；只负责渲染消息与输入。
+ * 顶部「对话 / 任务」两档：只有任务档提供工具（知识库检索、算术、工单、文件、MCP），对话档纯聊天。
+ * 流式的三个坑：`: ping` 心跳行必须跳过（`JSON.parse("ping")` 会抛）、请求号只在响应头 `X-Request-ID`、中途停止要 `AbortController` 并保留已收文本。
  */
 
 import { lazy, Suspense, useEffect, useRef, useState } from "react"
@@ -99,10 +41,8 @@ import { Spinner } from "@/components/ui/spinner"
 import { Textarea } from "@/components/ui/textarea"
 import { ApprovalCard } from "@/features/chat/approval-card"
 import { useChatWorkspace } from "@/features/chat/chat-workspace-context"
-// 正文渲染器是首包最重的一块：react-markdown + remark-gfm + remark-breaks
-// （还有它们背后的 micromark 全家桶）只为了「消息里有字要显示」才需要。
-// 空对话、第一屏、以及所有非对话页都不该等它 —— 所以拆成独立的懒加载 chunk。
-// 类型不受影响：`lazy` 只是换了个加载时机，props 还是原来那份。
+// 正文渲染器是首包最重的一块（react-markdown + remark-gfm + remark-breaks 及背后的 micromark），
+// 空对话/第一屏/非对话页都不该等它 —— 所以拆成独立懒加载 chunk；`lazy` 只换加载时机，props 还是原来那份。
 const MarkdownText = lazy(() =>
   import("@/features/chat/markdown-text").then((m) => ({ default: m.MarkdownText })),
 )
@@ -160,8 +100,7 @@ export function ChatPage() {
     setAgentEnabled(next === "task")
   }
 
-  // 列宽：默认 576px，两侧可拖。rootRef 挂到最外层那块上，用它的宽度
-  // 决定「这一刻最多能显示多宽」——窗口窄就跟着窄，但存下来的意图不变。
+  // 列宽：默认 576px，两侧可拖。rootRef 量的是「这一刻最多能显示多宽」—— 窗口窄就跟着窄，但存下来的意图不变。
   const {
     measure: measureColumn,
     width: columnWidth,
@@ -174,16 +113,14 @@ export function ChatPage() {
     grow: growColumn,
     reset: resetColumn,
   } = useChatColumnWidth()
-  // 两侧拖拽带的位置：贴着列的左右边界往外让。容器比列窄时（首帧还没
-  // 量到）退化成贴边，不会跑到负坐标去。
+  // 两侧拖拽带贴着列的左右边界往外让；容器比列窄时（首帧还没量到）退化成贴边，不会跑到负坐标去。
   const columnInset = `max(0px, calc((100% - ${columnWidth}px) / 2 - 12px))`
 
   const listRef = useRef<HTMLDivElement | null>(null)
   /** 用户是否贴着底部。往上翻看旧消息时，新字进来不该把他拽回底部。 */
   const stickToBottom = useRef(true)
 
-  // 新内容到达时贴住底部 —— 但只在用户本来就贴着底部的时候。
-  // 这里只写 DOM（scrollTop），不 setState，所以不受 set-state-in-effect 影响。
+  // 新内容到达时贴住底部 —— 但只在用户本来就贴着底部时。这里只写 DOM（scrollTop）不 setState，所以不受 set-state-in-effect 影响。
   useEffect(() => {
     const node = listRef.current
     if (node && stickToBottom.current) {
@@ -209,16 +146,12 @@ export function ChatPage() {
       node.scrollHeight - node.scrollTop - node.clientHeight < 40
   }
 
-  // 有内容之后输入框才离开流内、改成贴底悬浮。这一个布尔值决定两处结构：
-  // 消息区要不要补 pb-40、输入框是不是 absolute。
+  // 有内容之后输入框才离开流内、改成贴底悬浮：这一个布尔值决定两处结构 —— 消息区要不要补 pb-40、输入框是不是 absolute。
   const hasTurns = turns.length > 0
 
   /**
-   * 输入区整块（错误条 + 审批卡 + 档位开关 + 输入框 + 字数提示）。
-   *
-   * 抽成一个变量是因为它要出现在**两个位置**：空态时在居中 hero 里（问候语
-   * 下面 `mt-7`），有内容时在底部的 absolute 悬浮层里。两处共用同一份结构，
-   * 免得样式改一处忘一处。
+   * 输入区整块（错误条 + 审批卡 + 档位开关 + 输入框 + 字数提示）。抽成变量是因为它要在**两个位置**出现：
+   * 空态时在居中 hero 里（问候语下面 `mt-7`），有内容时在底部的 absolute 悬浮层里 —— 共用一份结构，免得改一处忘一处。
    */
   const composer = (
     <div className="flex flex-col">
@@ -303,13 +236,9 @@ export function ChatPage() {
             aria-label="提示词"
             onKeyDown={handleKeyDown}
             className={cn(
-              // 把 Textarea 自带的 field 表面整个盖掉：输入框已经在圆角矩形里，
-              // 里面不该再有自己的一层底色和圆角，否则是"盒子里套盒子"。
-              //
-              // `dark:bg-transparent` 不能省 —— 基件里写的是
-              // `dark:bg-foreground/[0.06]`，那是深色下的**近白色** 6% 底，
-              // 只盖 `bg-transparent` 挡不住它（`dark:` 变体优先级在同一个
-              // 属性上更高），结果深色模式里圆角矩形内又浮出一层浅色块。
+              // 把 Textarea 自带的 field 表面整个盖掉：输入框已经在圆角矩形里，里面不该再有自己的一层底色和圆角。
+              // `dark:bg-transparent` 不能省 —— 基件里写的是 `dark:bg-foreground/[0.06]`（深色下的近白色 6% 底），
+              // 只盖 `bg-transparent` 挡不住它（`dark:` 变体在同一属性上优先级更高），深色里会浮出一层浅色块。
               "max-h-40 min-h-0 resize-none rounded-none border-0 bg-transparent px-4 pt-3.5 pb-0",
               "text-[13.5px] leading-relaxed caret-blue-500 shadow-none dark:caret-blue-400",
               "placeholder:text-muted-foreground/60",
@@ -458,15 +387,13 @@ export function ChatPage() {
                   turn={turn}
                   isLast={index === turns.length - 1}
                   onRetry={() => {
-                    // 重试 = 撤回这一轮再重发一遍。先截断到那条提问之前：
-                    // 否则同一句话会在列表里出现两次，失败留下的空回复也会卡在中间。
+                    // 重试 = 撤回这一轮再重发：先截断到那条提问之前，否则同一句会在列表里出现两次、失败留下的空回复也会卡在中间。
                     const previous = turns[index - 1]
                     if (!previous || previous.role !== "user") {
                       return
                     }
-                    // 沿用这条消息**原来的**方式重跑，而不是读当前开关：
-                    // 用户改了开关再点重试时，用另一种方式重跑同一句提问会让
-                    // 两次结果不可比 —— 而「可比」正是重试按钮的意义。
+                    // 沿用这条消息**原来的**方式重跑，而不是读当前开关：用另一种方式重跑同一句提问会让两次结果不可比 ——
+                    // 而「可比」正是重试按钮的意义。
                     const wasAgent = turns[index]?.meta?.mode === "agent"
                     rewindTo(index - 1)
                     retryStream(previous.content, wasAgent)
@@ -497,11 +424,8 @@ export function ChatPage() {
           </div>
         </>
       ) : (
-        // 空态：整块（问候语 + 输入框）垂直居中。`pb-16` 让视觉重心略高于
-        // 几何中心 —— 完全居中看起来会偏低。
-        // `overflow-y-auto` 兜住矮屏（390px）：Grid 的 `place-items-center` 在
-        // 内容超高时是正常从顶部滚，不像 Flex 的 `justify-content:center`
-        // 会把上端裁掉。
+        // 空态：整块（问候语 + 输入框）垂直居中；`pb-16` 让视觉重心略高于几何中心（完全居中看起来会偏低）。
+        // `overflow-y-auto` 兜住矮屏（390px）：Grid 的 `place-items-center` 内容超高时正常从顶部滚，不像 Flex 的 center 会裁掉上端。
         <div className="grid min-h-0 flex-1 place-items-center overflow-y-auto px-6 pb-16">
           <div className="max-w-full" style={{ width: columnWidth }}>
             <h2 className="text-center text-[28px] leading-tight font-medium tracking-tight">
@@ -552,12 +476,7 @@ export function ChatPage() {
 }
 
 /**
- * 列的一侧拖拽带。
- *
- * 不用按住的边框，而是一条**悬停才出现**的细条：常态下它必须看起来像没有
- * 边界，否则每一页左右各多一根竖线，把「一层纸」的观感切碎。命中区比那条
- * 细条宽得多（16px），否则抓不住。
- *
+ * 列的一侧拖拽带：常态下必须看起来像没有边界，所以是一条悬停才出现的细条；命中区比细条宽得多（16px），否则抓不住。
  * 键盘也能调：拿到焦点后左右方向键一档 32px；双击回到默认宽度。
  */
 function ColumnHandle({
@@ -621,14 +540,8 @@ function ColumnHandle({
 }
 
 /**
- * 空态下方的示例（只在"任务"档给）。
- *
- * 示例只在任务档给：那一档要做的事是具体的（查知识库、读文件、算数），
- * 用户需要知道"它到底能干什么"；"对话"档就是聊天，给三条示例反而让这页
- * 看起来像一个通用聊天框 —— 而它本来不是。
- *
- * 位置从「问候语和输入框之间」挪到**输入框下面**：新版布局要求输入框紧贴
- * 问候语（`mt-7`），夹在中间会把那 28px 的间距撑成一大块。
+ * 空态下方的示例（只在「任务」档给）：对话档就是聊天，给三条示例反而让这页看起来像通用聊天框。
+ * 位置从「问候语和输入框之间」挪到**输入框下面** —— 输入框要贴着问候语（`mt-7`），夹在中间会把 28px 撑成一大块。
  */
 function EmptyHeroSuggestions({
   mode,
@@ -678,13 +591,11 @@ function TurnRow({
   onRetry: () => void
   previousUser: string | null
 }) {
-  // Hook 必须在任何早退之前调用：用户消息那条分支会 `return`，
-  // 把 useThinking() 放在后面就成了条件调用 Hook。
+  // Hook 必须在任何早退之前调用：用户消息那条分支会 `return`，把 useThinking() 放在后面就成了条件调用 Hook。
   const showThinking = useThinking()
 
   if (turn.role === "user") {
-    // 用户消息：右对齐淡底气泡。宽度上限 85% —— 再宽就和助手正文一样长了，
-    // 读起来分不清"我说的"和"它说的"。
+    // 用户消息：右对齐淡底气泡，宽度上限 85% —— 再宽就和助手正文一样长，读起来分不清「我说的」和「它说的」。
     return (
       <div className="flex justify-end">
         <div className="max-w-[85%] min-w-0 rounded-2xl bg-foreground/[0.06] px-3.5 py-2 dark:bg-foreground/[0.08]">
@@ -696,19 +607,13 @@ function TurnRow({
     )
   }
 
-  // 助手：不套气泡、不带头部行 —— 一条消息直接就是正文。
-  //
-  // 试过照参考图加「模型名 + 几秒前」，去掉了：这里一条回复只有一个来源，
-  // 头部那行信息在整页里重复出现，读起来像噪声；模型名与耗时本来就在底部
-  // 元信息行里，时间对「刚发的一条」也没有判断价值。参考图是给多智能体
-  // 场景设计的（每条消息可能来自不同 agent），这里没有那个问题。
+  // 助手：不套气泡、不带头部行 —— 一条回复只有一个来源，模型名与耗时本来就在底部元信息行里，
+  // 照参考图加「模型名 + 几秒前」只会让整页重复出现同一信息（参考图是给多智能体场景设计的）。
   const awaitingFirstToken = turn.content.length === 0
-  // 推理模型先吐几十片思考、正文要等 0.8–2.0 秒才出现。这段时间把思考内容
-  // 显示出来：内容本身不重要，重要的是「它在动」 —— 否则屏幕上只有一句
-  // "正在输入"，看起来就像卡住了。
+  // 推理模型先吐几十片思考、正文要等 0.8–2.0 秒才出现：这段时间把思考内容显示出来 —— 内容本身不重要，
+  // 重要的是「它在动」，否则屏幕上只有一句"正在输入"，看起来就像卡住了。
   const thinking = turn.reasoning?.trim() ?? ""
-  // 轨迹只来自 Agent 路径。`steps` 为空（或不在 agent 模式下）时组件本身
-  // 返回 null，所以这里不必再判断 mode。
+  // 轨迹只来自 Agent 路径；`steps` 为空时组件本身返回 null，所以这里不必再判断 mode。
   const steps = turn.meta?.steps ?? []
   return (
     <div className="flex min-w-0 flex-col gap-2">
@@ -720,8 +625,7 @@ function TurnRow({
       ) : null}
       {awaitingFirstToken ? (
         showThinking && thinking.length > 0 ? null : (
-          // 等第一个字：不打裸 Spinner，改成一串会走动的光（`shimmer`）。
-          // 转圈在这里是错的信息 —— 请求已经回来了，正在长的是文字。
+          // 等第一个字：不打裸 Spinner，改成一串会走动的光（`shimmer`）—— 转圈在这里是错的信息，请求已经回来了，正在长的是文字。
           <p className="text-muted-foreground flex items-center gap-2 text-[13.5px]">
             <ShimmerLabel active className="relative inline-block leading-none">
               正在输入
@@ -729,9 +633,8 @@ function TurnRow({
           </p>
         )
       ) : (
-        // 助手正文**不套气泡**：直排、可选中、可换行。行高 1.8 是中文的
-        // 舒适值（1.5 会显得挤，2.0 又太散）—— 这些排版参数搬进了
-        // `MarkdownText`，因为它要同时管住段间距和代码块的内边距。
+        // 助手正文**不套气泡**：直排、可选中、可换行。行高 1.8 等排版参数搬进了 `MarkdownText`，
+        // 因为它要同时管住段间距和代码块的内边距。
         <Suspense fallback={<p className="whitespace-pre-wrap">{turn.content}</p>}>
           <MarkdownText content={turn.content} />
         </Suspense>
@@ -770,14 +673,9 @@ function TurnRow({
   )
 }
 
-/** 复制按钮：点完变成对勾，1.5 秒复原。
- *
- * `variant="ghost"` 是必须的：`<Button>` 默认 `variant="default"`，那是
- * `bg-primary`（深色实心）。`ghostButton` 这个配方本身只写 hover 态、不写
- * 静止态背景，于是默认变体的 `bg-primary` 会赢 —— 结果就是两个 28px 的
- * 黑色实心圆，和 demo 里「淡灰圆形按钮」完全不是一个东西。
- * ghost 变体不设背景色，静止态才透出页面底色，hover 才按 `ghostButton`
- * 的 `hover:bg-foreground/[0.06]` 出淡灰。
+/**
+ * 复制按钮：点完变成对勾，1.5 秒复原。`variant="ghost"` 是必须的 —— `<Button>` 默认变体是 `bg-primary` 深色实心，
+ * 它会把 `ghostButton` 只写 hover、不写静止态背景的配方盖掉，变成两个 28px 黑色实心圆。
  */
 function CopyAction({ text }: { text: string }) {
   const [copied, setCopied] = useState(false)
@@ -815,23 +713,9 @@ function CopyAction({ text }: { text: string }) {
 }
 
 /**
- * 顶部那两档模式：对话 / 任务。
- *
- * 为什么是"两档"而不是"一个开关"：开关只能表达"开/关"，读者要在脑子里先记住
- * 关的时候是什么行为。两档各自有名字，用户在按下去之前就知道会发生什么。
- *
- * 为什么不用 `Tabs`：`Tabs` 的语义是"切内容面板"，这里切的是**同一页的行为**，
- * 面板没变。用 `role="group"` + `aria-pressed`，屏幕阅读器会念成"按下/未按下
- * 的按钮组"，这才是实际语义。
- *
- * 观感照 `TabsList` 那套分段控件：外壳是 `bg-foreground/[0.03]` 的药丸，
- * 选中的那档是再深一档的前景底 + `text-foreground` —— 一眼能看出"当前在哪一档"，
- * 但不加阴影、不换底色（药丸嵌在输入框上方，凸起来会和输入框抢层次）。
- *
- * 为什么"任务"档要看工作目录：任务档才提供文件工具，而没配工作目录时那三个
- * 工具压根不注册（见 `build_default_registry(file_root=...)`）。用户选了"任务"
- * 却发现模型读不了文件，是这个界面最容易产生的误解，所以这一档下面要直接
- * 写出当前能用的工具范围。
+ * 顶部那两档模式：对话 / 任务。两档各有名字，用户在按下去之前就知道会发生什么（开关只表达开/关）。
+ * 不用 `Tabs`（那切的是内容面板，这里切的是同一页的行为）：用 `role="group"` + `aria-pressed`，读屏会念成按下/未按下的按钮组。
+ * 「任务」档才提供文件工具，没配工作目录时那三个工具压根不注册（见 `build_default_registry(file_root=...)`），所以要写出可用范围。
  */
 function ModeSwitch({
   mode,
@@ -846,9 +730,8 @@ function ModeSwitch({
     cn(
       "inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[12.5px] transition-colors duration-150 motion-reduce:transition-none",
       "disabled:pointer-events-none disabled:opacity-50",
-      // 选中 = 再深一档的前景底，不换底色也不加阴影：外壳已经是
-      // `bg-foreground/[0.03]`，选中项用 `/[0.06]` 压上去就够了，
-      // 靠 `text-foreground` vs `text-muted-foreground` 分清前后。
+      // 选中 = 再深一档的前景底（外壳已是 `bg-foreground/[0.03]`，选中用 `/[0.06]` 压上去就够了），
+      // 靠 `text-foreground` vs `text-muted-foreground` 分清前后，不换底色也不加阴影。
       active
         ? "bg-foreground/[0.06] font-medium text-foreground dark:bg-foreground/[0.09]"
         : "text-muted-foreground hover:text-foreground"
@@ -889,31 +772,25 @@ function ModeSwitch({
 }
 
 /**
- * 一行小灰字：方式 / 输出量 / 用量 / 模型。
- *
- * 耗时移到操作行去显示了（见 `TurnRow`），这里不再重复。
+ * 一行小灰字：方式 / 输出量 / 用量 / 模型。耗时移到操作行去显示了（见 `TurnRow`），这里不再重复。
  */
 function MetaLine({ meta }: { meta: TurnMeta }) {
   const parts: string[] = [
     meta.mode === "agent" ? "Agent" : meta.mode === "stream" ? "流式" : "非流式",
   ]
-  // 被护栏截断的答案必须标出来。`ToolSteps` 的摘要行里也有一份，但那一行
-  // 只在展开过折叠区时可见 —— 元信息行是常驻的，缺了它用户会把截断的答案
-  // 当成完整答案。
+  // 被护栏截断的答案必须标出来：`ToolSteps` 的摘要行里也有一份，但那一行只在展开过折叠区时可见 ——
+  // 元信息行是常驻的，缺了它用户会把截断的答案当成完整答案。
   if (meta.stopReason === "max_steps") {
     parts.push("步数用尽")
   } else if (meta.stopReason === "token_budget") {
     parts.push("预算用尽")
   }
   if (meta.incomplete) {
-    // 半句话照常留在界面上（用户看得见断在哪），但要说明它没说完，
-    // 而且它不会进下一轮的上下文 —— 见 use-chat.ts 的 buildHistory()。
+    // 半句话照常留在界面上（用户看得见断在哪），但要说明它没说完，而且它不会进下一轮的上下文 —— 见 use-chat.ts 的 buildHistory()。
     parts.push("已中断")
   }
-  // 压缩过就必须说一声。用户看不到的是一次「压缩」，能看到的只是模型忽然
-  // 记得/不记得某段内容 —— 没有这个角标，任何一次「它怎么忘了」都只能靠猜。
-  // 放在元信息行而不是 `ToolSteps` 里，是因为那条折叠区在没有工具调用的
-  // 轮次（纯流式 / 非流式）根本不渲染，而压缩在三种模式下都会发生。
+  // 压缩过就必须说一声：用户看不到「压缩」，只看得到模型忽然记得/不记得某段，没有这个角标任何一次「它怎么忘了」都只能靠猜。
+  // 放元信息行而不是 `ToolSteps` 里，是因为没有工具调用的轮次（纯流式 / 非流式）根本不渲染那条折叠区，而压缩三种模式都会发生。
   if (meta.compactions !== undefined && meta.compactions > 0) {
     parts.push(`已压缩 ${formatInt(meta.compactions)} 次`)
   }

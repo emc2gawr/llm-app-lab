@@ -1,20 +1,5 @@
-"""W7-M2：工具注册表与内置工具。
-
-设计取向（面试要能讲清的三条）：
-
-1. **工具描述是模型唯一的说明书**。模型看不到函数体，只能读 `name` +
-   `description` + `parameters`。所以描述里必须写清"什么时候该用"和"什么时候
-   不该用"，而不是复述函数做什么。D2 那组对比实验就是围绕这一点做的。
-2. **工具永远不抛异常给循环**。参数校验失败、业务拒绝、内部报错一律变成
-   `ToolResult(ok=False, error=...)`，由循环包成 `role="tool"` 的消息喂回模型，
-   让模型自己纠错。一旦抛出去，整轮就变成 500，模型连"改一下参数再试"的机会
-   都没有 —— 这是课程点名三坑里的第二个。
-3. **写操作先只注册不执行**。`create_ticket` 固定返回拒绝态，既给了模型一个
-   "看起来能做但不能做"的诱惑位，也给 D5 评测提供"不该调用"的正样本。
-
-注册表用装饰器 + 自动生成 JSON Schema，参照 OpenAI Swarm 的
-`function_to_json`（`swarm/util.py`）：手写 schema 迟早和函数签名漂移，
-而从 `inspect.signature` 推出 schema 只需要一次，还顺手拿到参数名的单一来源。
+"""工具注册表与内置工具。
+schema 从 inspect.signature 推导（手写会漂移）；工具永不抛异常给循环，失败也转成 ToolResult(ok=False)。
 """
 
 from __future__ import annotations
@@ -51,10 +36,10 @@ class ToolResult(BaseModel):
     """一次工具执行的结果。**永远不抛异常**，失败也是一种结果。"""
 
     ok: bool = True
-    #: 给模型看的正文。成功时是工具产出的摘要文本，失败时留空。
+    #: 给模型看的正文（成功时是工具产出的摘要，失败时留空）。
     content: str = ""
-    #: 失败原因（`ok=False` 时有值）。与 `content` 分开是为了让循环能区分
-    #: "工具业务拒绝"与"执行出错"，两者对模型的话术不一样。
+    #: 失败原因（`ok=False` 时有值）。与 `content` 分开，让循环能区分「工具业务拒绝」
+    #: 与「执行出错」—— 两者对模型的话术不一样。
     error: str | None = None
     #: 结构化附加信息：不发给模型，只进 SSE 轨迹帧与落库 meta。
     data: dict[str, Any] | None = None
@@ -62,12 +47,7 @@ class ToolResult(BaseModel):
     duration_ms: float = 0.0
 
     def to_tool_message(self) -> str:
-        """拼成 `role="tool"` 消息的 content。
-
-        失败时统一加 `ToolError:` 前缀，让模型一眼看出这不是正常结果 ——
-        smolagents 的 `agents.py` 也是同样的约定（`is_error` 分支），
-        和主流实现保持一致，模型对它的反应更可预测。
-        """
+        """拼成 role=tool 消息的 content；失败时加 ToolError: 前缀，模型据此认出这不是正常结果。"""
         if self.ok:
             return self.content
         return f"ToolError: {self.error or '工具执行失败'}"
@@ -78,16 +58,8 @@ ToolHandler = Callable[..., Awaitable[ToolResult]]
 
 @dataclass(frozen=True)
 class ToolSpec:
-    """一个工具的完整定义。`parameters` 就是发给上游 `tools[0].function` 里那部分。
-
-    `timeout_s` 是**这个工具自己的墙钟上限**，`None` 表示用循环的默认值
-    （`loop.DEFAULT_TOOL_TIMEOUT_S = 30`）。
-
-    为什么超时要挂在工具上、而不是只留一个全局值：工具之间的耗时差了两个数量级。
-    `calculate` 是微秒级，而接进来的 MCP 工具要起子进程、连远端、等对方调度，
-    30 秒经常不够；反过来把全局值调大到 3 分钟，`calculate` 卡住时用户要干等 3 分钟才发现。
-    挂在 `ToolSpec` 上还顺带解决一个更隐蔽的问题：**调用方拿不到工具名拼错的可能** ——
-    超时值由 `registry.get(name)` 取，名字拼错会先在那里报错，而不是静默用了一个默认值。
+    """一个工具的完整定义。parameters 就是发给上游 tools[0].function 里的那部分。
+    timeout_s 是这个工具自己的墙钟上限（None 用循环默认值）—— 工具之间耗时差两个数量级。
     """
 
     name: str
@@ -98,10 +70,9 @@ class ToolSpec:
     timeout_s: float | None = None
     #: 执行前是否要问用户。三个写工具都是 True。
     #:
-    #: 为什么挂在 spec 上而不是由 kind 推断：`kind` 表达的是「这个工具会不会改变
-    #: 外部状态」，审批表达的是「这个具体动作要不要人点头」。两者今天恰好对齐，
-    #: 但把政策写进字段而不是推断，才有办法在没有 UI 的场景（headless / 测试）
-    #: 单独关掉某几个工具的问询而保留它们的 kind 语义。
+    #: 挂在 spec 上而不是由 `kind` 推断：审批是「这个动作要不要人点头」的政策，
+    #: 与 `kind` 的「会不会改变外部状态」不重合，分开才能在 headless / 测试里
+    #: 单独关掉某些工具的问询而保留它们的 kind 语义。
     needs_approval: bool = False
 
     def to_openai_tool(self) -> dict[str, Any]:
@@ -126,21 +97,13 @@ _JSON_TYPES: dict[type, str] = {
 }
 
 #: `str | None` 在运行时是 `types.UnionType`，`Optional[str]` 是 `typing.Union`。
-#: 两个都要认，否则工具的可选参数会被当成 string 且丢掉"可空"语义。
+#: 两个都要认，否则可选参数会被当成 string 且丢掉「可空」语义。
 _UNION_ORIGINS: tuple[Any, ...] = (Union, UnionType)
 
 
 def _resolved_annotations(handler: ToolHandler) -> dict[str, Any]:
     """把函数注解解析成真实类型对象。
-
-    **这一步不能省**：本仓库每个模块都写了 `from __future__ import annotations`
-    （PEP 563），函数签名里存的是字符串 `'int'` 而不是 `int`。直接读
-    `param.annotation` 拿到的是 `str`，`_JSON_TYPES.get('int')` 永远是 None ——
-    结果是**所有参数的 schema 都静默退化成 `{"type": "string"}`，类型校验一行
-    都没生效，而且不报任何错**。`get_type_hints` 会按模块全局命名空间求值。
-
-    求值失败时退回原始注解（局部类、前向引用都可能失败）：宁可少校验，
-    也不能因为一个工具定义怪就整个注册表起不来。
+    不解析（from __future__ import annotations 下注解是字符串）会让所有参数 schema 退化成 string 且不报错。
     """
     try:
         return get_type_hints(handler)
@@ -151,23 +114,8 @@ def _resolved_annotations(handler: ToolHandler) -> dict[str, Any]:
 
 
 def _schema_for_annotation(annotation: Any) -> dict[str, Any]:
-    """把 Python 类型注解翻成一个 JSON Schema 片段。
-
-    覆盖这几个工具真正用到的形状：基础类型 / `X | None` / `Literal` /
-    `list[X]` / `dict[str, X]`。故意不引入 pydantic 的 `model_json_schema()`：
-    那要求每个工具都定义 BaseModel，为了几个工具引入同样多的模型类不划算，也没
-    换来额外保障 —— 真正的参数校验在 `invoke()` 里用 `inspect.bind` + 显式类型
-    检查做。
-
-    **`dict` 以前会静默退化成 `{"type": "string"}`**，那是个真缺口：模型看到
-    `"string"` 就把一个 JSON 对象当成字符串塞进来（或者反过来把字符串当对象），
-    然后在 `_bind_arguments` 那里撞一个和 schema 无关的错。现在按
-    `dict[str, X]` 推断 `additionalProperties`；`dict` 裸注解给
-    `{"type": "object"}`（不编造它约束不了的形状）。
-
-    嵌套结构仍然只能靠 `registry.tool(parameters=...)` 手写 —— 像 `todos` 那种
-    由对象数组构成的参数，从注解推断只能猜，手写一份 JSON Schema 更准确，也
-    更省事（DSH 的 `defineTool` 就是全手写的）。
+    """把注解翻成 JSON Schema：基础类型 / X|None / Literal / list[X] / dict[str, X]。
+    嵌套结构（todos）用 registry.tool(parameters=...) 手写更准；真正的校验在 invoke() 里做。
     """
     if annotation in _JSON_TYPES:
         return {"type": _JSON_TYPES[annotation]}
@@ -234,8 +182,7 @@ def build_parameters_schema(handler: ToolHandler) -> dict[str, Any]:
             if annotation is not inspect.Parameter.empty
             else {"type": "string"}
         )
-        # 默认值写进 schema 的 `default`：模型很依赖这个提示，不写它经常自己
-        # 硬编一个值出来，或者干脆把可选参数当必需参数不敢调用。
+        # 默认值写进 schema 的 `default`：模型很依赖这个提示，不写它经常自己硬编一个值。
         if param.default is not inspect.Parameter.empty:
             property_schema["default"] = param.default
         else:
@@ -246,9 +193,6 @@ def build_parameters_schema(handler: ToolHandler) -> dict[str, Any]:
     if required:
         schema["required"] = required
     return schema
-
-
-# ------------------------------------------------------------------- 注册表
 
 
 class ToolNotFoundError(KeyError):
@@ -277,17 +221,8 @@ class ToolRegistry:
         needs_approval: bool = False,
         parameters: dict[str, Any] | None = None,
     ) -> Callable[[ToolHandler], ToolHandler]:
-        """装饰器形式注册。默认从函数签名自动生成 schema，`parameters=` 可整个覆盖。
-
-        **为什么留一个覆盖入口**：注解能表达的是 Python 的类型，而 JSON Schema
-        能表达的还有「这个对象的哪个字段必填」「这个字符串只能是这三个值之一」
-        「不许有别的字段」。像 `todo_write` 的 `todos: [{content, status}]`，
-        从 `list[dict[str, str]]` 推出来只能是一个没有约束的对象数组 —— 模型看到
-        就会自由发挥字段名。手写一份 schema 比写递归推断更准确，也更短。
-
-        覆盖时**不做合并**：给一份就是这一份。半合并的语义（比如"用我的 items，
-        你的 required"）没法让调用方预测结果，而 schema 是给模型看的契约，
-        它必须完全等于作者写下的东西。
+        """装饰器形式注册。schema 默认由函数签名推导，parameters= 可整体覆盖。
+        覆盖时不合并：schema 是给模型看的契约，必须完全等于作者写下的东西。
         """
 
         def decorator(handler: ToolHandler) -> ToolHandler:
@@ -315,28 +250,14 @@ class ToolRegistry:
             raise ToolNotFoundError(name) from exc
 
     def timeout_for(self, name: str, default: float) -> float:
-        """这个工具的墙钟上限；没单独设、或工具根本不存在，都用 `default`。
-
-        这里**故意不抛 `ToolNotFoundError`**，和 `get()` 的行为刻意不同：
-        `invoke()` 对未知工具名是「返回一条 ok=False 的可读结果」而不是抛异常
-        （模型会瞎编工具名，那是正常输入不是编程错误）。如果这里抛，那么
-        「模型调了个不存在的工具」就会在超时取值那一步炸掉整个请求 —— 而
-        `invoke()` 精心写的「没有名为 X 的工具。可用工具：…」永远走不到。
-        未知名字的超时值是多少根本不重要，真正要发生的事在 `invoke()` 里。
-        """
+        """这个工具的墙钟上限；没单独设或工具不存在都用 default（此处不抛错，模型会瞎编工具名）。"""
         spec = self._specs.get(name)
         if spec is None or spec.timeout_s is None:
             return default
         return spec.timeout_s
 
     def needs_approval(self, name: str) -> bool:
-        """这个工具执行前要不要问用户。
-
-        和 `timeout_for()` 同一套理由：**未知工具名返回 False 而不是抛异常**。
-        模型瞎编工具名是正常输入，那条路径必须走到 `invoke()` 里
-        「没有名为 X 的工具」的分支，不能在这里炸掉整个请求。
-        未知工具不需要审批 —— 它根本不会被执行。
-        """
+        """执行前是否要问用户；未知工具名返回 False（它不会被执行，错误在 invoke() 里说）。"""
         spec = self._specs.get(name)
         return spec is not None and spec.needs_approval
 
@@ -352,11 +273,8 @@ class ToolRegistry:
         return {name: spec.kind for name, spec in self._specs.items()}
 
     async def invoke(self, name: str, arguments: str | dict[str, Any]) -> ToolResult:
-        """执行一个工具。**这是唯一入口，任何失败都转成 ToolResult。**
-
-        顺序是刻意的：先解析 JSON（可能坏），再校验参数（可能缺/多/类型错），
-        最后才执行。三步的失败文案不同，因为模型纠错的方式不同 ——
-        "JSON 不合法"要它重写格式，"缺参数"要它补字段。
+        """执行一个工具。这是唯一入口，任何失败都转成 ToolResult。
+        顺序刻意：先解析 JSON、再校验参数、最后执行 —— 三步的失败文案不同，模型纠错方式不同。
         """
         try:
             spec = self.get(name)
@@ -379,8 +297,7 @@ class ToolRegistry:
         try:
             return await spec.handler(**bound)
         except Exception as exc:  # noqa: BLE001 —— 工具绝不能把异常抛回循环
-            # 故意捕获所有异常：第三方库抛什么都可能（ValueError / KeyError /
-            # 自定义异常），让其中一个变成整轮 500 是最糟的处理方式。
+            # 故意捕获所有异常：第三方库抛什么都可能，让其中一个变成整轮 500 是最糟的。
             return ToolResult(
                 ok=False,
                 error=f"{type(exc).__name__}: {exc}",
@@ -399,8 +316,7 @@ def _parse_arguments(arguments: str | dict[str, Any]) -> tuple[dict[str, Any], s
     try:
         parsed = json.loads(text)
     except json.JSONDecodeError:
-        # 模型偶尔给 `{'city': '北京'}` 单引号、尾逗号、漏引号的键。
-        # json_repair 是仓库既有依赖（pyproject.toml），W1 的 extract 也在用。
+        # 模型偶尔给单引号、尾逗号、漏引号的键；json_repair 是仓库既有依赖，W1 也在用。
         from json_repair import loads as repair_loads
 
         try:
@@ -414,11 +330,7 @@ def _parse_arguments(arguments: str | dict[str, Any]) -> tuple[dict[str, Any], s
 
 
 def _scalar_types(annotation: Any) -> tuple[set[type], bool]:
-    """从注解里取出"允许的标量类型"和"是否允许 None"。
-
-    `str | None` 这种可选参数也要校验：模型把设备号写成数字 `1` 而不是 `"GW-01"`
-    是高频错误，放过它工具内部就要自己吞掉类型问题。
-    """
+    """从注解取「允许的标量类型」与「是否允许 None」；可选参数也要校验（1 vs 「GW-01」）。"""
     if annotation in _JSON_TYPES:
         return {annotation}, False
 
@@ -434,8 +346,8 @@ def _bind_arguments(spec: ToolSpec, arguments: dict[str, Any]) -> tuple[dict[str
     signature = inspect.signature(spec.handler)
     allowed = [name for name in signature.parameters if name not in ("self", "cls")]
 
-    # 多余参数先挡掉：`bind` 报的是 "unexpected keyword argument"，但模型更需要
-    # "你给了哪些、这里只认哪些"，所以自己拼一句话。
+    # 多余参数先挡掉：`bind` 报的是 "unexpected keyword argument"，而模型更需要「你给了
+    # 哪些、这里只认哪些」，所以自己拼一句话。
     extra = sorted(set(arguments) - set(allowed))
     if extra:
         return {}, f"工具 {spec.name} 不接受参数 {extra}；可用参数：{sorted(allowed)}"
@@ -454,8 +366,7 @@ def _bind_arguments(spec: ToolSpec, arguments: dict[str, Any]) -> tuple[dict[str
         return {}, f"工具 {spec.name} 参数不合法：{exc}"
 
     # 轻量类型检查：只看标量参数（含 `X | None`），不递归校验 list / dict 元素。
-    # 目的不是完备，而是把"模型把数字写成字符串"这类高频错误挡在工具外面 ——
-    # 否则每个工具内部都要写一遍 `int(x)` 兜底。
+    # 目的不是完备，而是把「模型把数字写成字符串」这类高频错误挡在工具外面。
     hints = _resolved_annotations(spec.handler)
     for name, value in bound.arguments.items():
         scalars, allows_none = _scalar_types(hints.get(name, inspect.Parameter.empty))
@@ -465,8 +376,7 @@ def _bind_arguments(spec: ToolSpec, arguments: dict[str, Any]) -> tuple[dict[str
             if allows_none:
                 continue
             return {}, f"工具 {spec.name} 的参数 {name} 不能为 null"
-        # bool 是 int 的子类，但把 `true` 当 integer 收下会让 `limit: bool` 一路
-        # 传下去变成 1/0，所以先单独判掉。
+        # bool 是 int 的子类，但把 `true` 当 integer 收下会让 `limit: bool` 变成 1/0，先判掉。
         if isinstance(value, bool):
             if bool in scalars:
                 continue
@@ -483,8 +393,6 @@ def _bind_arguments(spec: ToolSpec, arguments: dict[str, Any]) -> tuple[dict[str
     bound.apply_defaults()
     return dict(bound.arguments), None
 
-
-# --------------------------------------------------------------- 领域数据（mock）
 
 #: 工单库：模块级常量，不落库。W7 只做工具层，接真库是 W8 的事。
 _TICKETS: tuple[dict[str, Any], ...] = (
@@ -567,9 +475,6 @@ _DEVICES: tuple[dict[str, Any], ...] = (
 )
 
 
-# ------------------------------------------------------------------ 安全计算器
-
-
 class CalculateError(ValueError):
     """算式不合法或结果越界。工具内部转成 `ToolResult(ok=False)`。"""
 
@@ -591,8 +496,7 @@ _UNARY_OPS: dict[type[ast.unaryop], Callable[[Any], Any]] = {
     ast.USub: operator.neg,
 }
 
-#: 算式长度上限。真实评测里模型写过的算式最长 60 多字符，200 足够宽松，
-#: 但能挡住"把整篇文章当算式传进来"这种把 CPU 打满的输入。
+#: 算式长度上限。挡住「把整篇文章当算式传进来」这种把 CPU 打满的输入。
 _MAX_EXPRESSION_CHARS: Final[int] = 200
 
 #: 幂运算上限。`2 ** 999999999` 是 3 字节输入换 GB 内存的攻击，
@@ -629,8 +533,8 @@ def _eval_node(node: ast.AST) -> float:
         return float(result)
 
     if isinstance(node, ast.UnaryOp):
-        # 变量名不复用上面那个 `fn`：mypy 按第一次赋值钉死类型，
-        # 一元/二元操作数个数不同，复用会让这个分支报 "Too few arguments"。
+        # 变量名不复用上面那个 `fn`：mypy 按第一次赋值钉死类型，复用会让这个分支报
+        # "Too few arguments"。
         unary = _UNARY_OPS.get(type(node.op))
         if unary is None:
             raise CalculateError(f"不支持的一元运算符：{type(node.op).__name__}")
@@ -642,15 +546,8 @@ def _eval_node(node: ast.AST) -> float:
 
 
 def evaluate_expression(expression: str) -> float:
-    """安全求值一个算术表达式。
-
-    为什么不用 `eval()`：任何"过滤关键字"的写法都能被绕过
-    （`().__class__.__bases__[0].__subclasses__()` 这条路一个字母关键字都不需要）。
-    正确做法是**不进入解释器的名字解析**：先 `ast.parse(mode="eval")`，
-    再自己按白名单递归求值，不在白名单里的节点类型一律拒绝。
-
-    `mode="eval"` 还顺带保证了语法上只能是一个表达式 —— `import os`、`x = 1`、
-    多行语句在解析阶段就失败，不需要额外过滤。
+    """安全求值算术表达式：ast.parse(mode=eval) 后按白名单递归求值，绝不 eval()。
+    任何「过滤关键字」的 eval 都能被绕过（().__class__.__bases__ 这条路一个关键字都不需要）。
     """
     text = (expression or "").strip()
     if not text:
@@ -674,17 +571,10 @@ def evaluate_expression(expression: str) -> float:
 
 
 def format_number(value: float) -> str:
-    """数字转字符串：整数不带 `.0`，小数最多 6 位且去掉尾随零。
-
-    为什么不直接 `round(value, 6)`：`round(2.675, 2)` 是 `2.67`（二进制浮点），
-    所以在展示层截断就够了，计算结果本身保持双精度。
-    """
+    """数字转字符串：整数不带 .0，小数最多 6 位并去掉尾随零。"""
     if value.is_integer():
         return str(int(value))
     return f"{value:.6f}".rstrip("0").rstrip(".") or "0"
-
-
-# ------------------------------------------------------------ 执行结果的呈现
 
 
 def _describe_failure(run: sandbox.SandboxRun) -> str:
@@ -700,10 +590,7 @@ def _describe_failure(run: sandbox.SandboxRun) -> str:
 
 def _format_run(run: sandbox.SandboxRun) -> str:
     """把一次执行拼成模型能读懂的一段文本。
-
-    顺序是刻意的：**先退出码，再 stderr，最后 stdout**。模型（和人）判断「这次
-    跑成没跑成」看的是退出码，而 `seed` 式的顺序会让它先读一堆正常输出、再被
-    末尾的 traceback 拽回来。traceback 放在 stdout 前面也同理。
+    顺序刻意：先退出码、再 stderr、最后 stdout —— 先读一堆正常输出是最差的顺序。
     """
     parts: list[str] = [f"退出码：{run.exit_code if run.exit_code is not None else '（已终止）'}"]
     if run.timed_out:
@@ -725,9 +612,6 @@ def _format_run(run: sandbox.SandboxRun) -> str:
     return "\n".join(parts)
 
 
-# ---------------------------------------------------------------- 工具集合构造
-
-
 def build_default_registry(
     *,
     usage_ledger: Any = None,
@@ -737,26 +621,11 @@ def build_default_registry(
     mcp_tools: Sequence[ToolSpec] | None = None,
     file_root: Path | None = None,
 ) -> ToolRegistry:
-    """造一个带全部内置工具的注册表。
-
-    六个依赖都是**注入**而不是在工具内部 import：`UsageLedger` / `CircuitBreaker`
-    是 API 层 `Depends` 管理的实例，工具自己 import 会拿到另一个对象，账本对不上、
-    熔断状态对不上；检索需要 `AsyncSession` + `Embedder`，更是只能由调用方提供。
-    这样也顺带让工具层能在没有数据库、没有网络的单测里跑 —— 传假函数就行。
-
-    `mcp_tools` 是**当次请求的工具快照**（B1-4）。为什么不在这里 import
-    `lab.mcp.manager` 自己去拿：MCP 服务器是进程级的长连接，而注册表是每请求一份
-    （见 `agent_routes` 里那句注释），注册表自己去连会变成"每问一句话重连一次
-    npx"。所以快照由调用方传进来，这一层只负责登记。
-
-    `file_root` 是用户在设置页选的工作目录（B2）。为 `None` 时**不注册**六个文件
-    工具：没配工作目录的用户不该看到六个「请先设置工作目录」的失败工具 ——
-    模型会不断去调它们、然后向用户解释一个它根本解决不了的问题。这和
-    `search_knowledge` 为 None 时不注册检索工具是同一条规则。
+    """造一个带全部内置工具的注册表。依赖全部注入：账本/熔断由 API 层 Depends 管，自己 import 会
+    拿到另一个对象；file_root 为 None 时不注册文件与执行工具（否则模型只会不断调它们、再向你解释）。
     """
     registry = ToolRegistry()
 
-    # ---------------------------------------------------------- 1. 安全计算器
     @registry.tool(
         name="calculate",
         kind="read",
@@ -779,7 +648,6 @@ def build_default_registry(
             data={"expression": expression, "value": value},
         )
 
-    # ------------------------------------------------------------- 2. 工单查询
     @registry.tool(
         name="query_ticket_db",
         kind="read",
@@ -794,22 +662,13 @@ def build_default_registry(
         keyword: str | None = None,
         limit: int = 10,
     ) -> ToolResult:
-        """按状态与关键字过滤工单；两个条件都不传就返回全部（最多 limit 条）。
-
-        `keyword` 同时匹配工单号、标题与标签 —— 工具描述里写了「问到具体工单号
-        时用它」，实现必须跟上：只匹配标题/标签时按单号查会稳定返回空结果，
-        而 `ok` 仍是 True，模型会如实转达「查无此单」，用户拿到错误结论。
-        """
+        """按状态/关键字过滤工单；keyword 也匹配工单号（只匹配标题时按单号查恒为空）。"""
         rows = list(_TICKETS)
         if status:
             normalized = status.strip().lower()
             rows = [row for row in rows if row["status"] == normalized]
         if keyword:
             needle = keyword.strip().lower()
-            # 工单号也要匹配：用户和模型最自然的用法就是「查 TK-1002」。
-            # 只匹配标题与标签时，按单号查会稳定返回「没有符合条件的工单」，
-            # 而工具仍是 ok=True —— 模型会如实转达「查无此单」，整条链路
-            # 没有任何地方报错，用户拿到的是错误结论。
             rows = [
                 row
                 for row in rows
@@ -831,7 +690,6 @@ def build_default_registry(
             data={"count": len(rows), "rows": shown},
         )
 
-    # ------------------------------------------------------------- 3. 设备状态
     @registry.tool(
         name="get_device_status",
         kind="read",
@@ -865,7 +723,6 @@ def build_default_registry(
         ]
         return ToolResult(content="\n".join(lines), data={"count": len(rows), "rows": rows})
 
-    # ------------------------------------------------ 4. 知识库检索（注入实现）
     if search_knowledge is not None:
 
         @registry.tool(
@@ -887,14 +744,11 @@ def build_default_registry(
         ) -> ToolResult:
             """混合检索。
 
-            `query` 的写法直接决定命中率：这是 chunk 级检索，一次问两个事实时
-            返回的 top_k 条会在两个事实之间分摊名额，经常两边都不全（实测问
-            「2025Q1 与 2026Q1 核心 CPI 差多少」，Q1 的那个数字就没进结果，
-            模型据此得出「库里没有」的错误结论）。所以描述里明确要求拆开问。
+            `query` 的写法直接决定命中率：这是 chunk 级检索，一次问两个事实时返回的 top_k
+            会在两个事实之间分摊名额，经常两边都不全。所以描述里明确要求拆开问。
             """
             return await search_knowledge(query, mode, top_k)
 
-    # ------------------------------------------------ 5. 相邻片段（注入实现）
     if get_chunk_context is not None:
 
         @registry.tool(
@@ -909,7 +763,6 @@ def build_default_registry(
         async def get_chunk_context_tool(chunk_id: int, window: int = 1) -> ToolResult:
             return await get_chunk_context(chunk_id, window)
 
-    # ------------------------------------------------------- 6. 写操作（拒止）
     @registry.tool(
         name="create_ticket",
         kind="write",
@@ -924,12 +777,7 @@ def build_default_registry(
         detail: str = "",
         priority: str = "medium",
     ) -> ToolResult:
-        """写操作占位：固定拒绝。
-
-        为什么"注册但不执行"而不是干脆不注册：① 不注册的话模型根本不知道有这
-        回事，用户说"帮我建个工单"它就自由发挥、假装成功 —— 这是幻觉；
-        ② D5 评测需要"该调用但被拒"的样本，有这个工具才测得出来。
-        """
+        """写操作占位：固定拒绝（注册但不执行，否则模型会自由发挥、假装建单成功）。"""
         return ToolResult(
             ok=False,
             error=(
@@ -939,7 +787,6 @@ def build_default_registry(
             data={"title": title, "detail": detail, "priority": priority, "dry_run": True},
         )
 
-    # ------------------------------------------------- 7. 网关统计（注入实现）
     @registry.tool(
         name="get_gateway_stats",
         kind="read",
@@ -989,15 +836,10 @@ def build_default_registry(
                 parts.append("熔断状态：所有部署正常（无记录）")
         return ToolResult(content="；".join(parts), data=payload)
 
-    # ------------------------------------------------------ 8. 待办清单（无状态）
-    # 一个「只回显一条清单」的工具为什么值得注册：多步任务里模型最容易丢的是
-    # 「还剩什么没做」—— 上下文一压，前面几轮列的计划就没了，它于是从头再来一遍。
-    # 把清单写在一条工具结果里同时解决三件事：模型下一轮还看得见（它在历史里）、
+    # 清单写在一条工具结果里同时解决三件事：模型下一轮还看得见（它在历史里）、
     # SSE 帧能把它带回前端、落库的 `meta` 里也有一份（刷新页面之后面板还在）。
-    #
-    # 为什么不落独立表：清单是**这一轮**推理的中间产物，不是用户资产。整份替换
-    # （last-write-wins）保证「模型以为的清单」和「界面显示的清单」不可能漂移 ——
-    # 一旦允许增量增删，就得给每项编 id，然后要处理「模型编了个不存在的 id」。
+    # 整份替换（last-write-wins）而不是落独立表：清单只是这一轮推理的中间产物，
+    # 一旦允许增量增删就得给每项编 id，然后要处理「模型编了个不存在的 id」。
     @registry.tool(
         name="todo_write",
         kind="read",
@@ -1040,13 +882,7 @@ def build_default_registry(
     )
     async def todo_write(todos: list[dict[str, Any]]) -> ToolResult:
         """收下整份清单、校验、回一条给人看的摘要。
-
-        校验失败返回 `ok=False` 而不是抛异常：这几条错误（重复项、status 拼错、
-        条目太多）都是模型**下一轮自己就能改对**的，用 ToolError 回给它比让整个
-        请求失败有用得多 —— 它看得见「第 3 项重复了」，就会重写一份。
-
-        `data` 里放的是校验后的数组而不是原始入参：前端要的是一份干净的清单，
-        让它在浏览器里再筛一遍类型只会多一个可能不同步的实现。
+        校验失败返回 ok=False 而不是抛异常：重复项/status 拼错模型下一轮自己就能改对。
         """
         try:
             parsed = todo.parse_todos(todos)
@@ -1061,15 +897,11 @@ def build_default_registry(
             },
         )
 
-    # ------------------------------------------------- 9. 文件工具（注入工作目录）
-    # 六个工具的实现在 `lab.agent.file_tools`，这里只做「注册 + 把路径解析错误
-    # 翻成 ToolResult」。为什么不把校验写在工具函数里：`resolve_in_root` 是所有
-    # 文件工具共用的**唯一**一道门 —— 六个工具各写一遍的话，迟早有一处退化成
-    # `startswith` 前缀比较（`../x` 和同前缀的兄弟目录都能绕过它）。
-    #
-    # `timeout_s` 按操作给不同预算（列表 10 秒 / 读 15 秒 / 搜 20 秒）：文件 IO 本身
-    # 不设超时，但**遍历**在网络盘或大目录上真的会卡住；而卡住的表现是「服务没反应」，
-    # 用户完全不会联想到是文件工具。
+    # 六个工具的实现都在 `lab.agent.file_tools`，这里只做「注册 + 把路径解析错误翻成
+    # ToolResult」。`resolve_in_root` 是所有文件工具共用的**唯一**一道门：各写一遍迟早
+    # 有一处退化成 `startswith` 前缀比较（`../x` 和同前缀的兄弟目录都能绕过它）。
+    # `timeout_s` 按操作给不同预算：文件 IO 本身不设超时，但**遍历**在网络盘或大目录
+    # 上真的会卡住，而卡住的表现是「服务没反应」，用户不会联想到是文件工具。
     if file_root is not None:
         _file_root = file_root
 
@@ -1174,14 +1006,10 @@ def build_default_registry(
                 return ToolResult(ok=False, error=str(exc), data={"pattern": pattern})
             return ToolResult(content=outcome.content, data=outcome.data)
 
-        # ------------------------------------------------ 8b. 写工具（要审批）
-        # 三个写工具与上面三个读工具共用 `_file_root` 与同一套 `resolve_in_root`：
-        # 沙箱边界只有一道，读写不走两个判断。写工具的 kind 是 "write"、
-        # needs_approval 是 True —— 前者让 UI 知道这个动作会改变磁盘，
-        # 后者让循环在真正执行前停下来问人。
-        #
-        # `write_file` 的 description 里必须写清 `mode` 的语义和 `expected_hash`
-        # 从哪来：模型不会看源码，它只看这段文字。写成"覆盖文件"它就会直接覆盖。
+        # 三个写工具与读工具共用 `_file_root` 和同一套 `resolve_in_root`：沙箱边界只有
+        # 一道，读写不走两个判断。kind="write" + needs_approval=True：前者让 UI 知道会
+        # 改磁盘，后者让循环在真正执行前停下来问人。`write_file` 的 description 必须写清
+        # `mode` 的语义和 `expected_hash` 从哪来 —— 模型不看源码，写成"覆盖文件"它就覆盖。
 
         @registry.tool(
             name="write_file",
@@ -1260,20 +1088,12 @@ def build_default_registry(
                 return ToolResult(ok=False, error=str(exc), data={"path": path})
             return ToolResult(content=outcome.content, data=outcome.data)
 
-        # ---------------------------------------------------- 10. 执行代码（要审批）
-        # 这个工具让模型进入「写代码 → 跑 → 读报错 → 改 → 再跑」的闭环。没有它，
-        # 模型只能盲写文件：写错了它不知道，用户拿到一个跑不起来的脚本才发现。
-        #
-        # 为什么 kind 是 `dangerous` 而不是 `write`：它会执行模型自己写的任意代码，
-        # 这是本仓库里唯一一个「模型的输出直接变成宿主机的执行指令」的地方。
-        # `dangerous` 这个等级从 W7 就留在 `ToolKind` 里，一直没人用，就是给它留的。
-        #
-        # 隔离交给 `lab.agent.sandbox`（bwrap 优先、Landlock 兜底），两层都不可用时
-        # 它抛 `SandboxUnavailable` —— 这里转成 `ToolResult(ok=False)`，模型会看到
-        # 「这台机器没法执行代码」，从而改用 write_file 继续干活而不是反复重试。
-        #
-        # 也必须 `.tolist()` 到线程里跑：`subprocess.run` 是阻塞的，直接在事件循环
-        # 里调会把心跳和其他请求一起卡死。
+        # 这个工具让模型进入「写代码 → 跑 → 读报错 → 改 → 再跑」的闭环；没有它，模型只能
+        # 盲写文件，写错了它不知道。kind 是 `dangerous` 而不是 `write`：这是本仓库里唯一
+        # 一个「模型的输出直接变成宿主机执行指令」的地方。隔离交给 `lab.agent.sandbox`
+        # （bwrap 优先、Landlock 兜底），两层都不可用时抛 `SandboxUnavailable`，这里转成
+        # `ToolResult(ok=False)`，模型会改用 write_file 继续干活而不是反复重试。也必须
+        # `to_thread` 到线程里跑：`subprocess.run` 阻塞，直接在事件循环里调会卡死整个进程。
         if sandbox.available_tier() is not None:
 
             @registry.tool(
@@ -1351,10 +1171,9 @@ def build_default_registry(
                     },
                 )
 
-    # ------------------------------------------------ 11. MCP 服务器带进来的工具
     # 名字在 manager 那边已经拼好 `mcp__{server}__{tool}` 前缀并去重过，这里只登记。
-    # 仍然兜住 ValueError：这个参数是公开的，手写的 spec 可能撞名；而"一个工具撞名"
-    # 不该让整轮对话 500 —— 模型少一个工具还能用别的，对话直接失败就什么都没有了。
+    # 兜住 ValueError：手写的 spec 可能撞名，而一个工具撞名不该让整轮对话 500 ——
+    # 模型少一个工具还能用别的，对话直接失败就什么都没有了。
     for mcp_spec in mcp_tools or ():
         try:
             registry.register(mcp_spec)

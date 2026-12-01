@@ -1,7 +1,6 @@
-"""W5-D3：重排（rerank）子包。
+"""重排（rerank）子包：DashScope `qwen3-rerank` 与 LM Studio 本地两套实现。
 
-现在只有 DashScope `qwen3-rerank` 一个实现。接入点在 M3（初召回 20 → 重排 →
-取 3~5），调用方负责"重排失败就降级用原顺序"。
+调用方负责降级：`pipeline.rerank_hits` 把超时/未配 key/异常收成 `applied=False` + `reason`。
 """
 
 from lab.rag.rerank.client import (

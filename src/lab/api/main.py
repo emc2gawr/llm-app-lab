@@ -1,26 +1,4 @@
-"""W2-D1/D2/D3/D4/D5 + W3-D2：FastAPI 应用骨架、聊天、SSE、结构化抽取、演示页、用量账本。
-
-为什么用 `create_app()` 工厂函数，而不是在模块顶层直接 `app = FastAPI()`？
-1. 测试可以创建多个互不影响的 app 实例（配合 `dependency_overrides` 换假客户端）；
-2. 以后要按环境注入不同配置（dev/prod）时，只改工厂的参数；
-3. uvicorn 仍可用 `lab.api.main:app` 启动（模块末尾保留一个默认实例）。
-
-本模块路由：
-- `GET /`：浏览器打字机演示页（D5）
-- `GET /healthz`：存活探针
-- `POST /v1/chat/completions`：OpenAI 兼容对话；`stream=false` 返回 JSON，
-  `stream=true` 返回 `text/event-stream`（SSE）
-- `POST /v1/extract`：按 JSON Schema 从自然语言中抽取结构化对象
-- `GET /admin/usage`：查看进程内累计 token / 成本（W3-D2）
-- `GET /admin/resilience`：熔断器 / 并发闸门 / 超时配置的只读快照（W3-D6）
-- `GET /metrics`：Prometheus 文本格式的 QPS / 延迟直方图 / 并发指标（W3-D2）
-
-W2-D2 模块 3 的加固点（参考 LiteLLM Proxy 的实现）：
-- `ClosingStreamingResponse`：客户端断开 / 响应结束时关闭上游生成器，
-  对应 LiteLLM 的 `_UpstreamClosingStreamingResponse`；
-- `_sse_stream(..., keepalive_interval=...)`：等待下一块超过阈值时发
-  `: ping\n\n` 心跳，对应 LiteLLM 的 `wrap_sse_stream_with_keepalive_pings`。
-"""
+"""FastAPI 应用工厂：聊天、SSE、结构化抽取、用量账本、指标与静态前端。"""
 
 from __future__ import annotations
 
@@ -99,20 +77,15 @@ EXTRACT_SYSTEM_PROMPT = (
     "解释文字或任何额外内容。输出必须符合用户提供的 JSON Schema。"
 )
 
-# 解析失败时最多调用模型几次：第一次 + 最多两次纠错重试。
-# 为什么限制 3 次：每次重试都是真实 token 成本；3 次还失败说明任务本身不适合当前模型，
-# 继续重试只会烧钱并拖长响应时间。
+# 解析失败时最多调用模型几次：首次 + 最多两次纠错；重试都是真实 token 成本。
 EXTRACT_MAX_ATTEMPTS = 3
 
 
 class _DisconnectCheck(Protocol):
-    """`_sse_stream` 只需要判断客户端是否断开，单元测试可传假对象。"""
-
     async def is_disconnected(self) -> bool: ...
 
 
 def _new_request_id() -> str:
-    """兜底生成请求 ID；正常请求由 `RequestIdMiddleware` 提前写入 state。"""
     return f"req-{uuid.uuid4().hex[:12]}"
 
 
@@ -127,7 +100,6 @@ def _record_usage(
     route: str,
     response: LLMResponse,
 ) -> None:
-    """把一次成功调用的 usage 记进账本；成本由 provider 已经算好。"""
     ledger.record(
         UsageRecord(
             request_id=request_id,
@@ -150,12 +122,7 @@ def _record_compaction_usage(
     compacted: compaction.Compacted,
     latency_ms: int,
 ) -> None:
-    """把「摘要那一次模型调用」也记进账本。
-
-    不记的话 token 与成本都是假账：一次压缩要把几万 token 的历史重读一遍，
-    常常比一次普通生成还贵。用户看用量时不会知道有一部分花在「让对话能继续
-    下去」上 —— 而那恰恰是最该被看见的成本。
-    """
+    """把摘要那一次模型调用也记进账本；一次压缩的成本常常比一次生成还高。"""
     if compacted.usage is None:  # pragma: no cover - compact_history 成功时必有
         return
     ledger.record(
@@ -181,14 +148,9 @@ def _chat_compacted_frame(
     compacted: ChatCompactionOut,
     reason: str,
 ) -> dict[str, Any]:
-    """流式里「历史被压过一段」的提示帧。
+    """流式里「历史被压过一段」的提示帧，形状与 Agent 的 `context_compacted` 一致。
 
-    和 Agent 那条 `context_compacted` 帧形状一致（前端可以共用一套解析），
-    但多带 `summary`：对话模式没有服务端历史，摘要只能靠这条帧送到前端，
-    再由前端下一次请求带回来。少这个字段，压缩就等于数据丢失。
-
-    时间上的位置是**正文第一帧之前** —— 必须在模型开口之前说清「你看到的历史
-    是被压过的」，否则客户端会以为是「答到一半追加了一条提示」。
+    必须在正文第一帧之前发；`summary` 是唯一副本，前端要存下来并随下次请求带回。
     """
     return {
         "type": "context_compacted",
@@ -212,15 +174,9 @@ def _compact_for_chat(
     request_id: str,
     route: str,
 ) -> tuple[list[dict[str, Any]], ChatCompactionOut] | None:
-    """撞到超窗时压一次早期历史。同步函数，必须在 `run_in_threadpool` 里调。
+    """撞到超窗时压一次早期历史；返回 `None` = 压不动（调用方应抛原始错误）。
 
-    返回 `None` 表示**压不动**（历史太短、全是最近的消息，或者压缩本身失败）——
-    调用方应当把原始的超窗错误抛出去。压不动还硬发一次空历史只会再撞一次，
-    白花一次上游调用，而且用户看到的错误会从「输入太长」变成更难懂的东西。
-
-    为什么压缩失败也返回 None 而不是抛：压不动的原因（摘要调用自己超窗、
-    上游 5xx、模型返回空摘要）和用户真正需要知道的「你这次输入太长了」
-    是两件事。把后者的错误盖掉，只会让人去查错方向。
+    同步函数，必须在 `run_in_threadpool` 里调。
     """
     started = time.perf_counter()
     try:
@@ -249,8 +205,7 @@ def _compact_for_chat(
     )
 
 
-# JSON Schema 的 type -> Python 类型。支持标量、数组和嵌套 object；
-# `$ref` / `anyOf` 等高级特性暂不支持，未识别的类型退化为 Any（不阻断抽取）。
+# JSON Schema 的 type -> Python 类型；未识别类型退化为 Any（不阻断抽取）。
 _JSON_TYPE_MAP: dict[str, Any] = {
     "string": str,
     "integer": int,
@@ -260,7 +215,6 @@ _JSON_TYPE_MAP: dict[str, Any] = {
 
 
 def _json_type_to_python(prop: dict[str, Any], *, model_name: str) -> Any:
-    """把单个字段的 JSON Schema 定义映射成 Python 类型。"""
     type_name = prop.get("type")
     if type_name == "object":
         properties = prop.get("properties")
@@ -282,15 +236,7 @@ def _json_type_to_python(prop: dict[str, Any], *, model_name: str) -> Any:
 def _schema_to_pydantic(
     schema: dict[str, Any], *, model_name: str = "ExtractResult"
 ) -> type[BaseModel]:
-    """把 object schema 递归转成 Pydantic 模型。
-
-    为什么不用 `json.loads` 后手工判断类型：
-    - Pydantic 会统一处理必填字段、类型转换和错误信息；
-    - 同一个 schema 既能给模型看，也能在本地做最终裁判，避免“模型说它是 JSON”就信。
-
-    嵌套 object 会递归生成一个子模型；数组的 `items` 也会递归解析，
-    因此 `[{...}, {...}]` 这种常见结构也能逐项校验，而不是只当 `list[Any]` 放过。
-    """
+    """把 object schema 递归转成 Pydantic 模型（嵌套 object / 数组 items 一并递归）。"""
     properties = schema.get("properties")
     if not isinstance(properties, dict) or not properties:
         raise ExtractionError("JSON Schema 必须包含非空 properties", detail=model_name)
@@ -311,10 +257,7 @@ def _schema_to_pydantic(
 
 
 def _load_json_with_repair(content: str) -> dict[str, Any]:
-    """先严格解析；失败后用 json_repair 修复，但最终必须是一个 JSON 对象。
-
-    典型可修复场景：模型输出尾逗号、单引号、少右括号、Markdown 代码块包裹等。
-    """
+    """先严格解析，失败后用 json_repair 修复；最终必须是一个 JSON 对象。"""
     try:
         parsed: Any = json.loads(content)
     except json.JSONDecodeError:
@@ -331,7 +274,6 @@ def _load_json_with_repair(content: str) -> dict[str, Any]:
 
 
 def _parse_extraction(content: str, schema: dict[str, Any]) -> dict[str, Any]:
-    """解析模型输出（允许 json_repair 修复），再用动态 Pydantic 模型做最终校验。"""
     parsed = _load_json_with_repair(content)
     try:
         result_model = _schema_to_pydantic(schema)
@@ -352,10 +294,9 @@ def _extract_with_retry(
     ledger: UsageLedger | None = None,
     request_id: str | None = None,
 ) -> tuple[Any, dict[str, Any]]:
-    """抽取失败时把错误反馈给模型，让它按 schema 重新输出。
+    """抽取失败时把错误反馈给模型重试；provider 超时/限流/网络错误直接上抛。
 
-    只在“解析失败 / 不符合 schema”时重试；如果是 provider 超时、限流或网络错误，
-    直接向上抛，交给 core 层的 RetryPolicy / FallbackChain 处理，避免两层各重试一遍。
+    只在「解析失败 / 不符合 schema」时重试，避免与 core 层的 RetryPolicy 各重试一遍。
     """
     conversation = list(messages)
     last_error: ExtractionError | None = None
@@ -412,13 +353,7 @@ def _close_iterator(iterator: Iterator[str]) -> None:
 
 
 class ClosingStreamingResponse(StreamingResponse):
-    """SSE 响应：无论正常结束还是客户端断开，都关闭上游同步生成器。
-
-    这是 LiteLLM `_UpstreamClosingStreamingResponse` 的简化版：
-    `StreamingResponse` 负责把异步生成器写给客户端；本类在 `finally` 里
-    额外关闭同步的 `LLMClient.stream()` 生成器，避免客户端断开后 httpx
-    连接和上游模型调用继续挂着（白烧 token）。
-    """
+    """SSE 响应：正常结束或客户端断开都关闭上游同步生成器，让 httpx 连接尽快释放。"""
 
     def __init__(
         self,
@@ -453,22 +388,8 @@ async def _sse_stream(
 ) -> AsyncIterator[str]:
     """把同步的 `LLMClient.stream()` 适配成 SSE 异步生成器。
 
-    三个关键点：
-    1. 同步迭代器在线程池里 `next()`，不能阻塞事件循环；
-    2. `request.is_disconnected()` 每块检查一次，客户端走了就停止拉上游，避免白花钱；
-    3. 等待下一块时用 `asyncio.wait_for` 加超时，超时就发 `: ping\n\n` 心跳；
-       这里用 `asyncio.shield` 保护正在等待的 task，超时只发心跳、不取消上游读取。
-
-    `leading` 是正文之前要先发的帧（目前只有对话模式压缩后的 `context_compacted`）。
-    由调用方在预取首块时算好传进来：那时还没开始发响应体，是唯一能改状态码的时机。
-
-    `usage_sink` 是上游流式收尾时写入用量的列表（由 `client.stream(on_usage=...)` 填）。
-    流正常走完时，本函数把用量拼成最后一帧发出去并记账；客户端中途断开、
-    或上游根本没给 usage 时，这一帧就不发 —— 宁可不报，也不估算。
-
-    `route` 是记账时用的路由名。W7 之前这里硬编码 `/v1/chat/completions`；
-    加了 `/v1/agent/chat` 之后必须由调用方给，否则 Agent 的流式用量会全记到
-    聊天路由名下 —— 按路由看成本时两个功能的账混在一起，**而且不会报错**。
+    并发约束：`next()` 走线程池、每块检查 `is_disconnected()`、等待超时只发 `: ping`
+    心跳（`shield` 保住上游读取）。`leading` 必须在正文之前发；用量帧只在流走完时发。
     """
     next_task: asyncio.Task[str | None] | None = None
     started = started_at if started_at is not None else time.perf_counter()
@@ -543,8 +464,7 @@ async def _sse_stream(
 
         yield "data: [DONE]\n\n"
     except AppError as exc:
-        # 响应头已经发出，改不了 HTTP 状态码了；只能发一个 SSE error 事件。
-        # 这是和普通接口最大的区别：流式错误必须用“流内协议”告诉客户端。
+        # 响应头已发出，改不了状态码；流式错误只能用 SSE error 事件告诉客户端。
         yield sse_data(
             error_body(
                 exc.code,
@@ -563,46 +483,18 @@ async def _sse_stream(
 
 @asynccontextmanager
 async def _mcp_lifespan(app: FastAPI) -> AsyncIterator[None]:
-    """应用生命周期里管两件进程级的东西：MCP 连接、审批登记处。
+    """应用生命周期：管 MCP 连接与审批登记处。
 
-    ## 为什么审批登记处也在这里
-
-    `request_id -> asyncio.Future` 这张表必须被**所有请求**看到：SSE 那条
-    协程在 `await` 答复，答复从另一条 HTTP 连接进来。所以它不能是「每请求
-    一份」，只能是进程级一份。
-
-    放 `app.state` 而不是模块级单例：测试可以造两个互不干扰的 app，
-    也让"谁拥有它"在代码里有个明确的答案（lifespan 拥有、路由借用）。
-
-    关停时 `cancel_all()`：否则正在 `await` 的协程在进程退出前拿不到结局，
-    uvicorn 会等到超时再硬杀，日志里出现一堆"task was destroyed but it is
-    pending"——这种噪声会让人以为关停逻辑坏了。
-
-    ## 为什么管 MCP 连接
-
-    为什么必须放在 lifespan 而不是"第一次用到时懒加载"：
-
-    * MCP 服务器大多是 `npx` 起的子进程，冷启动 2～30 秒。放在请求路径里就是
-      "用户问第一句话，先卡十秒"；放在 lifespan 里，这段时间和 uvicorn 启动
-      重叠，用户看到的是"启动慢一点"而不是"提问没反应"。
-    * **子进程要有人收尸**。懒加载方案下没人知道该在什么时候 `close()`，
-      进程退出时留下一堆孤儿 node 进程 —— 这是本地应用最招骂的一类 bug。
-
-    连不上任何服务器都不该让应用起不来：`start()` 内部逐台隔离，失败只记
-    诊断（`lab doctor` 会把它们打出来）。没有配置文件时管理器是空的，
-    `start()` 立刻返回，等于这条路不存在 —— 没配 MCP 的用户行为完全不变。
-
-    `lab.mcp.manager` 在函数里 import：它会把 `mcp` SDK（连带 anyio /
-    jsonschema / httpx-sse）拉进来，而 `lab.api.main` 是 `lab doctor`、
-    `lab init` 都会 import 的模块。A3 实测过"重依赖只在用时 import"能把
-    `import lab.paths` 从 1.4 秒降到 0.1 秒，这里沿用同一取向。
+    审批表（request_id -> Future）必须进程级：答复走另一条 HTTP 连接，因此
+    uvicorn 必须单 worker。关停先 `cancel_all()` 再关 MCP，否则等待中的协程挂到超时。
+    MCP 连接放在 lifespan 里建、在这里收尸（stdin 子进程不能留给懒加载）；
+    `lab.mcp.manager` 延迟 import，避免拖慢 `lab doctor` / `lab init`。
     """
     from lab.agent.approval import ApprovalBroker
     from lab.mcp.manager import build_manager
 
-    #: 审批登记处（W8-B3）。must be process-wide：答复走另一条 HTTP 连接。
-    #: 这也决定了 uvicorn 必须单 worker —— 多 worker 时两条连接可能落在不同
-    #: 进程，`Future` 不在一个地址空间。`lab serve` 本来就用单 worker。
+    #: 审批登记处：答复走另一条 HTTP 连接，必须进程级。
+    #: 因此 uvicorn 必须单 worker —— 多 worker 时两条连接不在同一地址空间。
     approvals = ApprovalBroker()
     app.state.approval_broker = approvals
 
@@ -635,26 +527,11 @@ def create_app(
     web_dist: Path | None = None,
     console_dist: Path | None = None,
 ) -> FastAPI:
-    """创建 FastAPI 应用：W2 的路由会逐步注册到这个工厂里。
+    """创建 FastAPI 应用并注册路由、中间件与静态目录。
 
-    `cors_origins` 默认 `["*"]` 只适合本地开发；生产必须传具体域名，
-    并且不要和 `allow_credentials=True` 搭配通配符。
-
-    `log_json=True`：API 日志默认一行一个 JSON，便于日志平台检索；
-    本地调试想看图省眼的格式时传 `log_json=False`。
-
-    `metrics` 允许测试注入独立注册表，避免多个 app 实例共用全局计数。
-
-    `web_dist` 是前端构建产物目录（W6.5）。传 None 时按 `WEB_DIST` 环境变量 →
-    `lab.paths.web_assets_dir()`（检出用仓库 `web/dist`，安装版用包内的 `web_dist`）
-    的顺序回退；目录不存在就静默跳过挂载，这样 CI（没有前端产物）和
-    `pytest` 都不需要为先建 `dist` 而多一步。做成参数而不是在工厂里直接
-    `get_settings()`，是为了测试能用 `tmp_path` 造一个假 dist，不必去改环境变量。
-
-    `console_dist` 是控制台（网关管理台，`web/console.html`）的构建产物目录，
-    回退顺序同 `web_dist`：参数 → `CONSOLE_DIST` → `lab.paths.console_assets_dir()`。
-    目录不存在或没有 `index.html` 就静默不挂，`/console/` 退化成普通 404；
-    控制台是 hash 路由，所以只需要这一个入口，没有 SPA fallback 路由。
+    `cors_origins=["*"]` 只适合本地开发：生产必须给具体域名，且不能与
+    `allow_credentials=True` 同用通配符。`web_dist` / `console_dist` 为 None 时
+    按参数 -> 环境变量 -> `lab.paths` 回退，目录不存在或缺 index.html 就跳过挂载。
     """
     if not logging.getLogger().handlers:
         # 本地直接跑 / uvicorn 启动时配置统一日志；pytest 已装 handler 时不要重置。
@@ -679,69 +556,41 @@ def create_app(
     app.add_middleware(AccessLogMiddleware)
     app.add_middleware(MetricsMiddleware, registry=metrics_registry)
     register_exception_handlers(app)
-    # W4-D6：上传 / 检索两个端点单独一个模块，避免这个工厂继续膨胀。
     register_ask_routes(app)
     register_rag_routes(app)
-    # W6.5 二期：自定义 provider 的 CRUD + `/v1/models`。
     register_provider_routes(app)
     register_settings_routes(app)
-    # W8-B3：「向量与精排」的运行期覆盖（data/rag.json），设置页的四个端点。
     register_rag_settings_routes(app)
-    # W8-F2：MCP 服务器的 CRUD + 连通性探测。
     register_mcp_routes(app)
-    # W6.5 补 3：对话页的多会话读写。
     register_chat_routes(app)
-    # W7-D4：带工具调用的 Agent 端点（SSE，多下发工具轨迹帧）。
     register_agent_routes(app)
-    # D：审计日志的只读查询（数据由各业务端点写入，这里不给写接口）。
     register_audit_routes(app)
 
     @app.get("/", include_in_schema=False)
     def index() -> RedirectResponse:
-        """根路径直接进对话界面。
-
-        W2/W3 时期这里是 `page.py` 里的单页调试台（一个 1024 行的 HTML 字符串，
-        自带五个 tab）。前端、控制台都由 `/app/`、`/console/` 提供之后它就没有
-        存在理由了，于是整页删掉，根路径只做一次跳转。
-
-        用 302 而不是 301：装在前面的反代会改 host，永久跳转会被浏览器缓存住，
-        将来想换个落点就得让用户清缓存。
-        """
+        """根路径 302 跳转到对话界面。"""
         return RedirectResponse(url="/app/", status_code=302)
 
-    # ---------------------------------------------------------------- W6.5: Web UI
-    # 挂在 `/app`；根路径只做 302 跳转（老的打字机页面已随 `page.py` 一起删掉）。
-    #
-    # 用 `StaticFiles` 而不是手写 `@app.get("/app/{path:path}")`：后者要自己做
-    # 路径穿越防护（`../../.env`），`StaticFiles` 已经处理完了。
-    # `html=True` 让 `GET /app/` 直接吐 index.html；`GET /app` 会被 307 到 `/app/`，
-    # 这是 Starlette 的既有行为，前端不需要感知。
-    # 不存在 SPA fallback 路由：这个前端没有 react-router，刷新子路径的唯一入口就是 `/app/`。
-    # 三级回退：显式参数（测试注入）-> WEB_DIST 环境变量 -> lab.paths（检出用
-    # `web/dist`，安装版用打进 wheel 的 `lab/web_dist`）。旧写法自己拼
-    # `parents[3]`，装成 wheel 后指向 venv，前端就"消失"了。
+    # Web UI 挂在 `/app`。用 `StaticFiles` 而不是手写 `{path:path}` 路由：路径穿越
+    # （`../../.env`）由它处理；`html=True` 让 `/app/` 直达 index.html（`/app` 的 307
+    # 是 Starlette 既有行为）。没有 SPA fallback —— 这个前端用 hash 路由。
+    # 回退顺序：参数 -> WEB_DIST -> lab.paths（旧写法自己拼 `parents[3]`，装 wheel
+    # 后指向 venv，前端就“消失”了）。
     dist = web_dist or get_settings().web_dist or web_assets_dir()
     if dist.is_dir() and (dist / "index.html").is_file():
-        # 两个条件都要：`StaticFiles` 在目录不存在时构造即抛 RuntimeError；
-        # 而目录存在但没有 index.html 说明构建中断，挂上去只会 404，不如当它没构建。
+        # 目录不存在时 `StaticFiles` 构造即抛；缺 index.html 说明构建中断，挂上去只会 404。
         app.mount("/app", StaticFiles(directory=dist, html=True), name="web")
 
     console = console_dist or get_settings().console_dist or console_assets_dir()
     if console.is_dir() and (console / "index.html").is_file():
-        # 两个条件的原因同上面 `/app`：`StaticFiles` 在目录不存在时构造即抛
-        # RuntimeError；目录在但没有 index.html 说明构建中断，挂上去只会 404。
+        # 同 `/app`：目录不存在或缺 index.html 就不挂。
         app.mount("/console", StaticFiles(directory=console, html=True), name="console")
 
     @app.get("/healthz", tags=["ops"], summary="健康检查")
     def healthz() -> dict[str, Any]:
-        """给负载均衡 / 容器探针用：只证明进程活着，不检查上游模型。
+        """存活探针：只证明进程活着，不调用上游模型。
 
-        注意：健康检查故意不调用 LLM——否则上游一抖动，K8s 会把整个 Pod 重启。
-
-        `auth_required` 不是探针要的字段，是前端要的：`API_TOKEN` 留空时
-        `require_token` 直接放行，那前端就不该显示「访问令牌」那一栏（填了也没用）；
-        配了才显示（否则用户 401 之后在界面上找不到地方填，只能开 devtools）。
-        这个判断只有后端能做，而 `/healthz` 是前端启动就会调的端点，顺路带上。
+        `auth_required` 供前端决定是否显示令牌输入栏（`API_TOKEN` 留空时不校验）。
         """
         return {
             "status": "ok",
@@ -752,11 +601,7 @@ def create_app(
 
     @app.get("/metrics", include_in_schema=False)
     def prometheus_metrics() -> Response:
-        """Prometheus 抓取入口：返回 text exposition format。
-
-        这里不返回 JSON：Prometheus 只认纯文本指标。QPS、P95、错误率都由
-        PromQL 在查询时计算，避免服务端为每个查询做聚合。
-        """
+        """Prometheus 抓取入口：返回 text exposition format。"""
         return Response(
             content=metrics_registry.render(),
             media_type="text/plain; version=0.0.4; charset=utf-8",
@@ -778,17 +623,7 @@ def create_app(
         provider: Annotated[str | None, Query(max_length=80)] = None,
         since: Annotated[float | None, Query(ge=0)] = None,
     ) -> dict[str, Any]:
-        """返回两组数字：进程内累计 + 落盘的历史明细（可分页、可筛选）。
-
-        `recent` 是**进程内**账本的最近 N 条（默认 20，上限 1000 = 环形缓冲容量），
-        给仪表盘/账单那些「这一段时间在干什么」的视角用；
-        `events` 是**落盘历史**（D1），给日志页用：游标分页（`before_id`）、
-        可按 route / model / provider / since 过滤，`history_total` 是满足筛选的
-        总条数，用来显示「总计」和判断有没有下一页。
-
-        为什么要两套：进程内账本重启归零、只存 1000 条，答不了「上周三那次
-        超时是哪家渠道」；而历史表每次查询都要过磁盘，不适合仪表盘每 5 秒轮询。
-        """
+        """进程内最近 N 条用量 + 落盘的用量历史（游标分页，可按 route/model/provider/since 过滤）。"""
         snapshot = ledger.snapshot(recent=recent)
         events = usage_store.query(
             route=route,
@@ -827,13 +662,9 @@ def create_app(
         dependencies=[Depends(require_token)],
     )
     def admin_resilience(client: ClientDep) -> dict[str, Any]:
-        """暴露进程内的韧性状态：熔断器、并发占用、超时配置。
+        """熔断器 / 并发占用 / 超时配置的只读快照。
 
-        为什么需要这个接口：`CircuitBreaker.snapshot()` 早就写好了，但 src 里一直
-        没有调用方，等于熔断状态只活在内存里——`/metrics` 和 `/admin/usage` 都看不见它。
-        排查「为什么开始 503」时，第一步就是确认某个 deployment 是不是已经 open。
-
-        注意：和 `/admin/usage` 一样没有鉴权，只能在内网或本地开发暴露。
+        和 `/admin/usage` 一样没有鉴权，只能在内网或本地开发暴露。
         """
         settings = client.settings
         return {
@@ -865,32 +696,18 @@ def create_app(
         client: ClientDep,
         ledger: UsageLedgerDep,
     ) -> ChatCompletionResponse | StreamingResponse:
-        """OpenAI 兼容入口：Pydantic 校验 → LLMClient → 统一响应。
-
-        `stream=false` 走 `client.complete()`；
-        `stream=true` 走 `client.stream()`，再包装成 SSE。
-        """
-        # Pydantic 模型 -> 核心层需要的 list[dict[str, str]]
-        #
-        # `inject_context_summary` 把客户端带回来的摘要插在 system 之后：对话模式
-        # 没有服务端历史，被压缩掉的早期轮次只能靠这条摘要续上。
+        """OpenAI 兼容对话入口：`stream=true` 返回 SSE，否则返回 JSON。"""
+        # Pydantic 模型 -> 核心层需要的 list[dict[str, str]]。
+        # `inject_context_summary` 把客户端带回的摘要插在 system 之后 —— 对话模式没有服务端历史。
         messages = compaction.inject_context_summary(
             [m.model_dump() for m in payload.messages], payload.context_summary
         )
         request_id = _current_request_id(request)
 
         # ---- 主动压缩（对话档 256k）----
-        # 任务模式能在「上一步实测 prompt_tokens 超 48k」时提前压缩，是因为它有
-        # 服务端历史、拿得到上游亲口报的实测值。对话档不一样：服务端不留状态，
-        # 手里只有这一串消息，没有任何实测值可参考 —— 所以这里按**估算值**判断，
-        # 估算器与切片共用同一份口径（`lab.core.tokens`，误差约 ±15%）。
-        #
-        # 估低了会怎样：估低了就不会提前压，请求照发，上游报超窗，走下面那条
-        # `ContextWindowExceeded` 的兜底路 —— 所以这里不需要估得很准。
-        #
-        # 为什么压完还要留着兜底：一次压缩最多减到「保留最近 8 条」，如果那 8 条
-        # 本身就装不下（一条二十万字的粘贴），主动压缩压不动，还是得靠兜底那条路
-        # 把原始错误抛给用户。
+        # 对话模式不留服务端历史，拿不到上游实测 prompt_tokens，只能按估算值判断
+        # （估算器与切片共用 `lab.core.tokens`，误差约 ±15%）。估低了就照发，撞窗后
+        # 走下面的 `ContextWindowExceeded` 兜底；压完仍超（单条消息本身装不下）也走兜底。
         proactive_out: ChatCompactionOut | None = None
         if compaction.estimate_messages_tokens(messages) >= DEFAULT_CHAT_CONTEXT_TOKENS:
             proactive_pair = await run_in_threadpool(
@@ -913,15 +730,13 @@ def create_app(
                     messages,
                     temperature=payload.temperature,
                     max_tokens=payload.max_tokens,
-                    # 显式模型优先（不传 = 默认部署，与之前完全一致）；
-                    # 未知模型不报错，靠 FallbackChain 退回默认部署。
+                    # 显式模型优先；未知模型不报错，靠 FallbackChain 退回默认部署。
                     model=payload.model,
                     # None = 不表态（与之前完全一致）；False = 请上游关思考。
                     thinking=payload.thinking,
                 )
             except ContextWindowExceeded:
-                # 输入超过窗口：压短历史再发一次。只重试一次 —— 压完还超通常是
-                # 单条消息本身就装不下（一条二十万字的粘贴），再压也没用。
+                # 超窗：压短历史再发一次，只重试一次 —— 压完还超通常是单条消息本身就装不下。
                 compacted_pair = await run_in_threadpool(
                     _compact_for_chat,
                     messages,
@@ -957,20 +772,14 @@ def create_app(
                 compaction=compaction_out,
             )
 
-        # 流式：先预取第一个 chunk，再决定 HTTP 状态码。
-        # 如果上游在第一个 chunk 之前就失败，这里抛出的 AppError 还能被全局异常
-        # 处理器映射成 502/504；一旦 StreamingResponse 开始发送，状态码就固定成
-        # 200 了，只能发 SSE error 事件。
-        #
-        # 用量走 `on_usage` 回调单独回传，而不是从文本里数 token：
-        # 上游最后一帧带真实 usage，`_sse_stream` 拿它同时做两件事 ——
-        # 发给客户端一帧（前端能显示 token 与成本），并写进 `/admin/usage`。
+        # 流式：先预取第一个 chunk 再决定状态码 —— 首块之前失败还能映射成 502/504，
+        # 一旦开始发送状态码就固定 200，只能发 SSE error 事件。
+        # 用量走 `on_usage` 回调（上游最后一帧带真实 usage），由 `_sse_stream` 发帧并记账。
         captured_usage: list[StreamUsage] = []
         started_at = time.perf_counter()
         leading: list[dict[str, Any]] = []
         if proactive_out is not None:
-            # 主动压缩发生在第一个字节之前，所以这条帧一定在正文之前 ——
-            # 必须在模型开口之前说清「你看到的历史是被压过的」。
+            # 主动压缩发生在第一个字节之前，这条帧一定在正文之前。
             leading.append(
                 _chat_compacted_frame(
                     request_id=request_id,
@@ -982,9 +791,7 @@ def create_app(
             )
 
         def _start_stream(messages_in: list[dict[str, Any]]) -> Iterator[str]:
-            # 用参数而不是闭包捕获 `messages`：压缩之后那个变量会被重新赋值，
-            # 闭包靠的是 late binding 这种说不清的东西；而这里两次调用必须分别
-            # 对应「压缩前」「压缩后」两份历史，显式传参才不会读错。
+            # 显式传参：压缩前后是两份历史，闭包 late binding 会读错。
             return client.stream(
                 messages_in,
                 temperature=payload.temperature,
@@ -999,8 +806,7 @@ def create_app(
             try:
                 first = await run_in_threadpool(_next_or_none, iterator)
             except ContextWindowExceeded:
-                # 状态码还没发出去，这是唯一还来得及压缩重试的地方。
-                # `_sse_stream` 内部已经是 200 之后了，只能发 SSE error 事件。
+                # 状态码还没发出去，这是唯一还来得及压缩重试的地方（之后只能发 SSE error）。
                 _close_iterator(iterator)
                 compacted_pair = await run_in_threadpool(
                     _compact_for_chat,
@@ -1065,13 +871,9 @@ def create_app(
         client: ClientDep,
         ledger: UsageLedgerDep,
     ) -> ExtractResponse:
-        """从自然语言中抽取 JSON：模型负责生成，Pydantic 负责最终裁判。
+        """按 JSON Schema 从自然语言抽取结构化对象；模型生成，本地 Pydantic 终审。
 
-        防线的三层：
-        1. 提示词明确要求“只输出 JSON 对象”；
-        2. `response_format={"type": "json_object"}` 让 OpenAI 兼容服务启用 JSON mode；
-        3. 本地 `json.loads` + `json_repair` 修复 + 动态 Pydantic 模型校验，模型说“这是 JSON”不算数；
-        4. 解析或校验失败时，把错误反馈给模型重试，最多 `EXTRACT_MAX_ATTEMPTS` 次。
+        解析或校验失败时把错误反馈给模型重试，最多 `EXTRACT_MAX_ATTEMPTS` 次。
         """
         schema_text = json.dumps(payload.json_schema, ensure_ascii=False)
         messages = [

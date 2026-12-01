@@ -1,23 +1,7 @@
 #!/usr/bin/env python3
-"""校验 wheel 里的部署资产真的能被 `lab serve` / `lab doctor` 找到。
+"""校验 wheel 里的部署资产（compose.yaml、alembic/）真的能被 `lab serve` / `lab doctor` 找到。
 
-为什么要有这个脚本：compose.yaml 和 alembic/ 缺失的表现比前端缺失隐蔽得多。
-服务照常启动、页面照常打开，只是 `lab serve` 会说「跳过数据库」、
-`lab doctor` 说「读不到迁移脚本」—— 用户会以为是自己配错，而不是包打漏了。
-
-为什么是独立脚本而不是 CI 里的 heredoc：YAML 的 `run: |` 会把每一行都缩进，
-而 bash heredoc 的结束标记（`PY`）必须顶格。两者叠在一起，结束标记永远匹配不上，
-heredoc 会一直吃到文件结尾，脚本内容就变成了「没执行、也没报错」。
-
-用法（在装好 wheel 的 venv 里、从任意目录跑）：
-
-    /path/to/venv/bin/python scripts/verify_packaged_assets.py
-    /path/to/venv/bin/python scripts/verify_packaged_assets.py --expect-installed
-
-不给 --expect-installed 时，只校验资产存在（在仓库检出里跑也成立）。
-给了则额外要求 `repo_root()` 为 None —— 那说明 lab 是从 wheel 装的，
-而不是可编辑安装捡到了仓库里的文件。
-"""
+独立成脚本而不写进 CI heredoc（YAML `run: |` 缩进会让结束标记顶不到格）；用法: <venv>/bin/python scripts/verify_packaged_assets.py [--expect-installed]"""
 
 from __future__ import annotations
 
@@ -25,11 +9,8 @@ import argparse
 import os
 import sys
 
-# 红线：compose.yaml 里的项目名一改，`docker compose` 会新建一套卷，
-# 用户原来的 21 份文档看起来就「没了」。这里钉死它。
-#
-# 必须逐列精确比较，不能用 `"name: llm-gateway" in text`：那样
-# `name: llm-gateway-broken` 也会命中 —— 正是要拦的情况被它放过去了。
+# 红线：compose.yaml 里的项目名一改，`docker compose` 会新建一套卷，用户原来的文档看起来就「没了」。
+# 必须逐列精确比较，不能用 `"name: llm-gateway" in text`：那样 `name: llm-gateway-broken` 也会命中。
 COMPOSE_PROJECT_NAME = "llm-gateway"
 
 
@@ -40,10 +21,7 @@ def _report(problems: list[str]) -> None:
 
 
 def _compose_project_name(compose_text: str) -> str | None:
-    """取出 compose.yaml 顶层的 `name:` 值。
-
-    只看顶格的行（没有前导空格）—— 服务内部的缩进 key 不算。
-    """
+    """取出 compose.yaml 顶层的 `name:` 值（只看顶格行，服务内部的缩进 key 不算）。"""
     for raw in compose_text.splitlines():
         if not raw or raw[0] in " \t#":
             continue

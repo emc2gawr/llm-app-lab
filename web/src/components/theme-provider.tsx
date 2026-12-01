@@ -1,17 +1,6 @@
 /**
- * 主题 Provider：维护 light / dark / system 三态，并把解析结果同步到 `<html>`。
- *
- * 首屏由 `index.html` 里的同步脚本打底（那份脚本在 HTML 解析阶段就执行，
- * 是唯一能真正防闪的位置）。这里负责运行期的三件事：
- *   1. 记住用户选择（localStorage，键见 `THEME_STORAGE_KEY`）；
- *   2. 跟随系统时监听 `prefers-color-scheme` 变化；
- *   3. 每次解析结果变了就把 `.dark` 类与 `color-scheme` 写到根元素上。
- *
- * 系统偏好用 `useSyncExternalStore` 读，而不是 `useEffect` + `setState`：
- * 后者会在挂载后多跑一次渲染，并且会触发 `react(set-state-in-effect)` ——
- * 本项目 oxlint 的警告基线是 6 条（全是第三方文件），多一条就是回归。
- * `useSyncExternalStore` 本来就是为"订阅浏览器外部状态"设计的，首帧就能
- * 拿到正确的值，不会先渲染浅色再跳到深色。
+ * 主题 Provider：维护 light / dark / system 三态，把解析结果同步到 `<html>`（首屏防闪由 `index.html` 的同步脚本打底）。
+ * 系统偏好用 `useSyncExternalStore` 读而不是 `useEffect` + `setState`：后者多跑一次渲染并触发 set-state-in-effect。
  */
 
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react"

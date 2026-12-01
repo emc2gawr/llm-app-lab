@@ -1,9 +1,5 @@
-# llm-app-lab 分发包启动脚本（Windows / PowerShell）
-#
-# 用法（在解压出来的目录里）：
-#   .\start.ps1                 # 装依赖 → 初始化 → 起服务（自动开浏览器）
-#   .\start.ps1 -NoBrowser      # 同上，但不开浏览器
-#   .\start.ps1 -Port 8100      # 换端口
+# llm-app-lab 分发包启动脚本（Windows / PowerShell）：找 Python → 建 .venv → 装 wheel → lab init → lab serve。
+# 用法: start.ps1 [-NoBrowser] [-Port 8100]，其余参数转给 lab serve。
 #
 # 如果提示「无法加载文件 ... 因为在此系统上禁止运行脚本」，二选一：
 #   powershell -ExecutionPolicy Bypass -File .\start.ps1

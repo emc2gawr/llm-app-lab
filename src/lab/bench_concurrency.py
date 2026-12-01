@@ -1,14 +1,6 @@
-"""W1-D2：asyncio 并发 + 同步/异步耗时对比。
+"""asyncio 并发演示：顺序 await vs gather、Semaphore 限流、wait_for 超时、收集异常。
 
-要点：
-- asyncio.sleep 模拟一次"慢 IO"（真实网络请求/模型调用同理：都是在等，不占 CPU）
-- 顺序 await  vs  并发 gather：同样的等待，并发能重叠
-- Semaphore 限流：不是并发越多越好，要控制同时打出去的数量
-- wait_for 超时、gather(return_exceptions=True) 收集异常
-
-跑法：
-    uv run python -m lab.bench_concurrency
-"""
+跑法: uv run python -m lab.bench_concurrency"""
 
 from __future__ import annotations
 
@@ -22,7 +14,6 @@ DELAY = 0.3  # 每个任务的"耗时"（秒）
 LIMIT = 5  # 并发上限
 
 
-# ---------- 模拟一个慢 IO：真实场景就是一次 HTTP / LLM 调用 ----------
 def blocking_io(i: int) -> int:
     """同步阻塞版：time.sleep 会卡住线程，任务之间不能重叠。"""
     time.sleep(DELAY)
@@ -36,7 +27,6 @@ async def async_io(i: int) -> int:
         return r.status_code
 
 
-# ---------- 1) 同步顺序：最慢，一个等一个 ----------
 def run_sync(n: int) -> None:
     start = time.perf_counter()
     results = [blocking_io(i) for i in range(n)]
@@ -44,7 +34,6 @@ def run_sync(n: int) -> None:
     print(f"[同步顺序]     {n} 个任务，耗时 {cost:.2f}s，完成 {len(results)} 个")
 
 
-# ---------- 2) 异步但"顺序 await"：写成 async 也可能很慢 ----------
 async def run_async_sequential(n: int) -> None:
     start = time.perf_counter()
     results = [await async_io(i) for i in range(n)]  # 注意：这是顺序等，不是并发！
@@ -52,10 +41,9 @@ async def run_async_sequential(n: int) -> None:
     print(f"[异步顺序]     {n} 个任务，耗时 {cost:.2f}s，完成 {len(results)} 个")
 
 
-# ---------- 3) 异步并发 + Semaphore 限流：最快且不失控 ----------
 async def run_async_concurrent(n: int, limit: int) -> None:
     sem = asyncio.Semaphore(limit)
-    async with httpx.AsyncClient(timeout=10) as client:  # client 寿命从这里开始
+    async with httpx.AsyncClient(timeout=10) as client:
 
         async def one(i: int) -> int:
             async with sem:
@@ -65,11 +53,9 @@ async def run_async_concurrent(n: int, limit: int) -> None:
         start = time.perf_counter()
         results = await asyncio.gather(*(one(i) for i in range(n)))  # 必须在块内 await
         cost = time.perf_counter() - start
-    # client 到这里才关闭
     print(f"[异步并发 x{limit}] {n} 个任务，耗时 {cost:.2f}s，完成 {len(results)} 个")
 
 
-# ---------- 4) wait_for 超时 ----------
 async def demo_timeout() -> None:
     try:
         await asyncio.wait_for(async_io(1), timeout=0.1)  # 0.3s 的任务只给 0.1s
@@ -78,7 +64,6 @@ async def demo_timeout() -> None:
         print("[超时] 正确捕获 TimeoutError")
 
 
-# ---------- 5) gather(return_exceptions=True) 收集异常，而不是一崩全崩 ----------
 async def boom() -> int:
     await asyncio.sleep(0.05)
     raise RuntimeError("模拟一个失败任务")

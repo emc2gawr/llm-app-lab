@@ -1,11 +1,9 @@
 #!/usr/bin/env bash
+# /v1/ask 端到端冒烟：真库 + 真向量 + 真模型。
+# 用法: bash scripts/ask_smoke.sh
 #
-# W5-D4：`/v1/ask` 端到端冒烟（真库 + 真向量 + 真模型）。
-#
-# 需要：库里已有真实向量（W4 灌的 21 份语料）+ `.env` 里有 LLM_API_KEY / EMBEDDING_API_KEY。
-# 不跑在 CI：真调模型要网络和钱；CI 里的等价物是 tests/api/test_api_ask.py（全替身）。
-#
-# 用法：bash scripts/ask_smoke.sh
+# 会真实调用模型（计费）：需要 .env 里的 LLM_API_KEY / EMBEDDING_API_KEY，且库里已有真实向量；
+# 不跑在 CI（CI 里的等价物是 tests/api/test_api_ask.py，全替身）。
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 1
 
@@ -16,7 +14,6 @@ PORT="${ASK_PORT:-8103}"
 URL="http://127.0.0.1:${PORT}"
 LOG="${TMPDIR:-/tmp}/ask_smoke_uvicorn.log"
 
-# 1) 数据库就绪 + 迁移到 head
 if [ -z "${DATABASE_URL:-}" ]; then
   echo "[1/3] 启动 postgres（compose）"
   "$DOCKER" compose up -d postgres >/dev/null 2>&1 || {
@@ -33,7 +30,7 @@ fi
   exit 1
 }
 
-# 2) 起服务（真 key 从 .env 读，不要在这里 export 假值）
+# 真 key 从 .env 读，不要在这里 export 假值。
 echo "[2/3] 启动服务（127.0.0.1:${PORT}）"
 "$UV" run uvicorn lab.api.main:create_app --factory --host 127.0.0.1 --port "$PORT" \
   >"$LOG" 2>&1 &
@@ -58,6 +55,5 @@ if [ "$ready" -ne 1 ]; then
   exit 1
 fi
 
-# 3) 调 /v1/ask（两问：可答的必须带引用；无关的看拒答）
 echo "[3/3] 调 /v1/ask"
 TEST_BASE_URL="$URL" "$UV" run python scripts/ask_smoke.py

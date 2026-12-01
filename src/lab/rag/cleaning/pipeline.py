@@ -1,16 +1,6 @@
-"""D3 清洗主流程：解析器输出 → 可切片的干净文档。
-
-四步，顺序不能换：
-
-    1. 去页眉/页脚/页码   —— 必须先做：否则后面合并硬换行时会把页眉和正文首行粘在一起，
-                            再想删就要连带删掉正文（不可逆的损失）。
-    2. 表格 TSV → Markdown —— 表格行内是 `\\t` 不是换行，不能参与"合并硬换行"。
-    3. 合并硬换行          —— 只对 `text` 块做；`notes`（PPT 备注）里每条换行是一个要点，
-                            合并会把要点粘成一句。这个区别是 `block_kind` 存在的理由之一。
-    4. 标题层级推断        —— 放在合并之后：`第 3 章\\n总则` 这种被拆成两行的标题，
-                            合并完才认得出。
-
-同一个块只走一条分支，不做"表格再合并"这种叠加处理 —— 叠加规则会让行为不可预测。
+"""清洗主流程：解析器输出 → 可切片的干净文档。
+四步顺序不可换：去页眉页脚页码（先做，否则会与正文首行粘连）→ 表格 TSV→Markdown → 合并硬换行
+（只对 `text` 块，`notes` 每条换行是一个要点）→ 标题层级推断（合并后才认得出跨行标题）。
 """
 
 from __future__ import annotations
@@ -36,16 +26,11 @@ def _clean_block(
 ) -> tuple[TextBlock | None, str, int, int, int]:
     """清洗一个块。
 
-    返回（新块或 None 表示应删掉, 发生了哪类处理, 合并行数, 是否推断了标题,
-    归一了多少个私用区码点）。
-    返回"处理类型"字符串是为了让 stats 的统计口径和实际分支一一对应，不靠猜。
+    返回（新块或 None 表示应删掉, 处理类型, 合并行数, 是否推断了标题, 归一的私用区码点数）。
     """
-    # 先剥控制字符：NUL 会让 PostgreSQL 的 text 列拒收整行（D5 真机踩到过），
-    # 而它肉眼不可见，等 INSERT 报错再回头查会绕很大一圈。
+    # 先剥控制字符：NUL 会让 PostgreSQL 的 text 列拒收整行，且肉眼不可见。
     text = strip_control_chars(block.text)
-    # 符号字体（Wingdings 2）把 ✓/✗ 存成私用区码点 U+F050/U+F04F，
-    # 对人和模型都是不可解字符，等价于"丢了"。在这里归一成可读符号：
-    # 位置选在剥控制字符之后、分支之前，表格块和正文块都能吃到。
+    # 私用区符号（Wingdings 的 ✓/✗）在分支前归一，表格块与正文块都生效。
     symbols = count_private_use(text)
     text = normalize_symbols(text)
     heading_level = block.heading_level
@@ -97,10 +82,9 @@ def clean_document(
     convert_tables: bool = True,
     infer_headings: bool = True,
 ) -> CleanResult:
-    """清洗一份解析结果。返回干净文档 + 数字 + 被删清单。
+    """清洗一份解析结果，返回干净文档 + 数字 + 被删清单。
 
-    每一页都保留（哪怕清空）：`page_number` 是 D1 的 NOT NULL 页码，
-    删页会让后续页码整体错位，而"这一页确实没有正文"本身就是有价值的信息。
+    每一页都保留（哪怕清空）：删页会让后续页码整体错位。
     """
     chars_before = document.text_length
 

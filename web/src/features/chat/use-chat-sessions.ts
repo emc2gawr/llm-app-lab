@@ -1,18 +1,5 @@
 /**
- * 对话页左侧「会话列表」的数据层。
- *
- * 三件事，都围绕一个原则：**存档坏了不能拖垮聊天**。
- *
- * - `useChat()` 管的是「这一轮怎么发出去」，它一个字都不碰数据库；
- * - 这个 hook 管的是「这些对话存在哪」，全部走 `/v1/chat/conversations`；
- * - 两者在页面里被拼在一起：发完一轮 → 尽力而为地存一次。
- *
- * 所以这里所有写操作都不抛异常，失败只 `toast` 一次（同一个故障连续失败
- * 不重复弹）。列表加载失败也不影响发消息 —— 侧栏显示一行「会话列表没读出来」，
- * 输入框照常能用。`/v1/chat/completions` 从来不需要 Postgres，这条性质必须保住。
- *
- * 局部更新而不是每次重新拉列表：保存返回的 `ConversationSummary` 就够更新这一行，
- * 重拉会让整个侧栏闪一次 loading，用户正在看的列表突然变空再变回来。
+ * 会话列表的数据层：全部走 `/v1/chat/conversations`，写失败只 toast 一次，存档坏了不拖垮聊天。
  */
 
 import { useCallback, useEffect, useRef, useState } from "react"
@@ -50,40 +37,17 @@ export function useChatSessions() {
   const [nonce, setNonce] = useState(0)
   /** 正在读取全文的会话 id（列表里给它显示转圈）。 */
   const [loadingId, setLoadingId] = useState<string | null>(null)
-  /** 正在保存的会话 id。 */
   const [savingId, setSavingId] = useState<string | null>(null)
 
   /**
-   * 上次成功保存的内容指纹。
-   *
-   * 两个用途，都是省掉一次无意义的 PUT：
-   * 1. 打开一通历史对话时 `turns` 会被换成库里的内容，那个 effect 会再触发
-   *    一次「空闲了就保存」——内容一模一样，没必要写；
-   * 2. 重试、切模型这类不改变消息内容的操作，同样不该产生写入。
-   *
-   * 顺带还避免了「只是打开看一眼」把 `updated_at` 顶到最新、让列表顺序乱掉的
-   * 副作用。
+   * 上次成功保存的内容指纹：内容没变（切会话 / 重试 / 换模型）就不再 PUT，也不顶 `updated_at`。
    */
   const lastSavedRef = useRef<string>("")
   /**
-   * 正在飞行中的那次保存的指纹。
-   *
-   * 光有 `lastSavedRef` 不够：它只在**成功返回之后**才更新，于是请求飞行期间
-   * 任何一次重渲染都会让保存 effect 认为「这份内容还没存过」，再发一条一模一样的
-   * PUT。实测（后端访问日志）每次保存都成对出现，相隔 3-8 ms。
-   *
-   * 后果不只是白跑一趟：两条并发的「先删后插」会让后一条看不见前一条刚插入的
-   * 行，消息在库里翻倍（界面上 4 条变 8 条）。后端已经用咨询锁把同 id 的保存
-   * 串行化，这里是第一道闸 —— 根本不发第二次请求。
+   * 飞行中保存的指纹：只靠 `lastSavedRef` 会在请求期间重复 PUT，并发「先删后插」会让消息翻倍。
    */
   const pendingRef = useRef<string>("")
-  /**
-   * 保存失败的告警闸门。
-   *
-   * Postgres 没起的时候每一轮都会保存失败，逐轮弹「会话没能保存」会把错误
-   * toast 变成背景噪音，用户反而看不见真正重要的那一条。只在「从成功到失败」
-   * 的第一次弹，成功后重新上膛。
-   */
+  /** 保存失败只在「从成功到失败」时弹一次，免得逐轮弹窗淹没真正的错误。 */
   const warnedRef = useRef(false)
 
   useEffect(() => {
@@ -133,12 +97,7 @@ export function useChatSessions() {
     })
   }, [])
 
-  /**
-   * 全量覆盖保存。返回是否成功。
-   *
-   * 内容没变就跳过（见 `lastSavedRef`），所以调用处可以放心地「每次空闲都调一次」，
-   * 不需要自己判断「这次到底改没改」。
-   */
+  /** 全量覆盖保存；内容没变就跳过（见 `lastSavedRef`），调用处可以每次空闲都调。 */
   const save = useCallback(
     async (
       conversationId: string,

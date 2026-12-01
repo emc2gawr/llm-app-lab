@@ -1,8 +1,6 @@
 """关键词检索端到端冒烟：入库 → 落词频 → BM25 查询 → 幂等。
 
-不写死"哪个词应该命中"，而是**从库里取一个真实词条当查询**：
-脚本只验证链路通不通，不依赖某份语料的具体内容，语料换了也不会假红。
-"""
+不写死「哪个词该命中」，从库里取真实词条当查询：语料换了也不会假红。"""
 
 from __future__ import annotations
 
@@ -31,7 +29,7 @@ def _fail(message: str) -> None:
 
 
 def _pick_files(count: int = SAMPLE_COUNT) -> list[Path]:
-    """挑几分"小而全"的语料：小的快，另加一份中文 PDF 验 bigram 切分。"""
+    """挑几份小而全的语料：小的快，另加一份中文 PDF 验 bigram 切分。"""
     files = [
         path
         for path in CORPUS.rglob("*")
@@ -93,8 +91,7 @@ async def _check() -> int:
         if terms == 0:
             _fail("chunk_terms 一行都没有——index_document() 没有写词频")
 
-        # 取一个真实词条当查询词：链路通就一定命中，不依赖语料内容。
-        # 优先挑纯中文 bigram，这样也顺带验证了"查询侧和索引侧分词口径一致"。
+        # 取库里真实词条当查询词：优先纯中文 bigram，顺带验证查询侧与索引侧分词口径一致。
         frequent = await session.execute(
             select(ChunkTerm.term)
             .group_by(ChunkTerm.term)

@@ -1,12 +1,6 @@
-"""W4-D1：RAG 数据侧的声明式基类。
+"""RAG 数据侧的声明式基类：统一约束命名（naming_convention），供 alembic autogenerate 稳定比对。
 
-这里只做一件事，但它是后面所有迁移的隐性地基：**给约束统一命名**。
-
-为什么要统一命名约定（naming_convention）：
-    Alembic 的 autogenerate 靠「名字」判断一个约束是不是存在。如果约束名由 Postgres
-    自动生成（`chunks_pkey`、`chunks_doc_id_fkey`），换个环境、换个 PG 版本，名字就可能不同，
-    于是 autogenerate 会以为「这个索引/约束不存在」而重复创建，或者想删一个它以为叫 A 的东西
-    实际叫 B。命名约定让「同一个 schema 在任何环境里都生成同一个名字」。
+名字若由 Postgres 自动生成，换环境 / 版本就可能不同，autogenerate 会重复建或删错约束。
 """
 
 from __future__ import annotations

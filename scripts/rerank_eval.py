@@ -1,14 +1,6 @@
-"""W5-D3 对照实验：纯向量 / 混合 / 混合 + 精排，三列并排。
+"""对照实验：纯向量 / 混合 / 混合+精排 三列并排。
 
-gold 与 M2 同源（W4 `eval_api.json` 里纯向量的 top-1），所以 **vector 那列的
-page@1 按定义就是满分**，不能当"向量最好"的证据；这张表要读的是：
-
-- 精排有没有把"gold 页"从第 4、5 名提到第 1 名（看 rerank 列的 MRR）；
-- 精排改了多少顺序（`overlap`：重排后 top5 仍属于原 top5 的比例）；
-- 代价：多花多少毫秒、多少 token。
-
-真正的 A/B 结论要等 W6 的 120 条标注集（gold 与任何一路无关）。
-"""
+gold 与 M2 同源，vector 列 page@1 按定义满分，不能当「向量最好」的证据；要读的是 rerank 列的 MRR 与 token 代价。"""
 
 from __future__ import annotations
 

@@ -1,37 +1,6 @@
-"""W6-D4：`chunk_size` × 精排开关 × 检索模式 的对照实验。
+"""`chunk_size` × 精排开关 × 检索模式的对照实验（产物 eval/experiments.json、report_experiments.md）。
 
-## 为什么必须有这个脚本
-
-D2 的基线只跑了一个 `chunk_size`（400）。课程 D4 要回答的是「这个 400 是怎么
-定的」——所以得把切片粒度当自变量，看指标怎么动。
-
-换 `chunk_size` 会**重灌索引**，`chunk_id` 全部重排，`eval/dataset.jsonl` 里记的
-gold 切片 id 会指向别的内容。这时按 id 算 Recall 得到的数字既不是 0 也不对，
-是最难查的那种错。所以 D4 换了一把尺子：
-
-- gold 正文来自 `eval/gold_snapshot.json`（400 那套切片还存在时拍的快照）；
-- 指标是「检索回来的正文覆盖了 gold 正文多少」，实现见 `lab.eval.coverage`。
-
-两套口径不能混着念，所以这份报告里的数字**全部**是覆盖率口径，包括 400 那一列
-（它是参照，也要用同一把尺子量）。
-
-## 为什么把 400 也测了
-
-题目给的矩阵是 300 / 800 两个 `chunk_size`，但只测这两档读不出趋势：没有中间
-参照，就分不清「300 比 800 好」是单调的还是 U 型的。400 是当前默认配置，多测一组
-它的成本只有精排那几次调用，却能让表里的每一列都有锚。报告里把 8 组新实验和
-4 组 400 参照分开标注。
-
-## 为什么 `top_k` 固定 5，检索却取 10 或 20 条
-
-`top_k=5` 是下游（`/v1/ask`）真实消费的条数，D4 的矩阵按它定。
-
-- **不精排的组合**取 10 条：多取一倍是为了让 Cov@10 有数可报（诊断用）。
-- **精排的组合取 20 条**：这是生产默认的候选池（`rerank_candidates=20`），也是
-  D2 基线的取法。如果只给精排 10 条，它就只能在那 10 条里洗牌，第 11–20 名永远
-  进不来 —— 这正是 W5 那次「精排零提升」假结论的成因，不能在 D4 重演。
-  精排后取前 10 条再算 Cov@k。
-"""
+换 chunk_size 会 `--reset-index` 重灌库、chunk_id 全部重排，指标按正文覆盖算；跑完恢复 400/60，中途别 Ctrl+C。"""
 
 from __future__ import annotations
 
@@ -72,8 +41,7 @@ DEPTH = 10
 POOL = 20
 KS: tuple[int, ...] = (1, 5, 10)
 
-#: (chunk_size, chunk_overlap)。重叠比例恒等于 15%（400/60 的比例），
-#: 只改粒度不改重叠率 —— 两个变量一起动就说不清是谁起的作用。
+#: (chunk_size, chunk_overlap)。重叠率恒等于 15%，只改粒度不改重叠率 —— 两变量一起动说不清谁起作用。
 CHUNK_CONFIGS: tuple[tuple[int, int], ...] = ((400, 60), (300, 45), (800, 120))
 BASELINE_SIZE = 400
 BASELINE_OVERLAP = 60
@@ -139,9 +107,7 @@ async def _index_state() -> tuple[int, int, int | None, int | None]:
 def _reindex(chunk_size: int, chunk_overlap: int) -> float:
     """重灌索引（子进程跑 `scripts/index_corpus.py`，避免和本进程的连接池打架）。
 
-    `--reset-index` 是必须的：幂等键是文件哈希，换了 `chunk_size` 它不变，
-    不清库的话每份文件都会 `skipped=True`，实验数据一条都没更新。
-    """
+    `--reset-index` 必须带：幂等键是文件哈希，换了 `chunk_size` 它不变，不清库会全部 skipped。"""
     started = time.perf_counter()
     command = [
         sys.executable,
@@ -342,8 +308,7 @@ def _notes(results: Sequence[RunResult]) -> list[str]:
             for size in ordered
             if size != winner
         )
-        # 结论必须跟着数据走：最优档在哪、领先多少，说法完全不同。
-        # 领先不到 1 个百分点就不该讲因果 —— 那是噪声，不是规律。
+        # 结论必须跟着数据走；领先不到 1 个百分点就不该讲因果 —— 那是噪声。
         ranked = sorted(best_by_size.values(), reverse=True)
         lead = ranked[0] - ranked[1] if len(ranked) > 1 else 1.0
         if lead < 0.01:
@@ -373,9 +338,8 @@ def _notes(results: Sequence[RunResult]) -> list[str]:
             "找依据。\n"
         )
 
-    # 400 和 800 咬得很近是这套数据最重要的一个事实：差别小于代价，就该守住默认值。
-    # 必须"同一组合横比"，不能拿 800 的最好成绩去比 400 的最好成绩 —— 那会把
-    # 组合差异混进粒度差异里。
+    # 400 和 800 咬得很近是这套数据最重要的事实：差别小于代价，就该守住默认值。
+    # 必须同一组合横比，不能拿 800 的最好成绩去比 400 的最好成绩。
     if 400 in best_by_size and 800 in best_by_size:
         pairs: list[str] = []
         for size_spec in ("vector+rerank", "hybrid+rerank"):
@@ -461,8 +425,7 @@ def _write_markdown(path: Path, results: Sequence[RunResult], index_note: dict[i
 def _results_from_json(path: Path) -> tuple[list[RunResult], dict[int, float]]:
     """从上一轮 `experiments.json` 反序列化，供 `--render-only` 重渲染报告。
 
-    只用来改报告排版：重跑一次全矩阵要 8 分钟和真金白银，改一行措辞不该重跑。
-    """
+    只用来改报告排版：重跑全矩阵要 8 分钟和真金白银。"""
     payload = json.loads(path.read_text(encoding="utf-8"))
     results: list[RunResult] = []
     for item in payload["runs"]:

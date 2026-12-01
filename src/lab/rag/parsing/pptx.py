@@ -1,20 +1,7 @@
-"""PowerPoint（.pptx）解析：python-pptx，一张幻灯片 = 一页。
+"""PowerPoint（.pptx）解析：python-pptx，一张幻灯片 = 一页（页码原生，无需估算）。
 
-PPT 是四种格式里最"友好"的，因为它**天生就有页**：`prs.slides` 的序号就是页码，
-不需要像 Word 那样估虚拟页、也不需要像 PDF 那样处理双栏乱序。
-
-但 PPT 的坑在别处，这份实现做了三件事：
-
-1. **标题占位符单独标成 heading_level=1。** PPT 的标题就是天然的章节边界，
-   D3 的"标题驱动切片"直接吃这个信息；如果当成普通正文，切片会把标题和正文切开。
-2. **演讲者备注（notes）当独立块收进来，`block_kind="notes"`。** 备注里往往写着
-   正文没有的数字和背景（"这页讲的是 2025 年 Q4 的缺口"），是 RAG 的额外素材；
-   但它也不该和正文混在一个块里，否则检索命中后引用会把备注当成幻灯片原文。
-3. **一页里块的顺序按形状在 XML 里的顺序**，标题先出。PPT 没有"阅读顺序"的概念，
-   形状顺序就是作者插入顺序 —— 比按坐标排更接近作者的表达意图。
-
-形状坐标是真实版面坐标（EMU → point），所以 PPT 的 bbox 可以用于"这页是不是纯图"之类的判断；
-但 W4 不用它做清洗（PPT 没有页眉页脚的概念）。
+标题占位符标 heading_level=1（切片边界）；演讲者备注独立成块 `block_kind="notes"`；
+块顺序按形状在 XML 里的顺序；bbox 是真实版面坐标（EMU → point），W4 不用它做清洗。
 """
 
 from __future__ import annotations
@@ -174,11 +161,7 @@ def _table_text(table: Table) -> str:
 
 
 def _shape_bbox(shape: BaseShape) -> BBox:
-    """形状框的 EMU 坐标 → point 的 (x0, y0, x1, y1)。
-
-    占位符在个别模板上没有显式框（left/top 为 None），这时退化成 0 面积，
-    表示"这块内容存在但没有版面位置"。
-    """
+    """形状框的 EMU 坐标 → point；占位符没有显式框（left/top 为 None）时退化成 0 面积。"""
     left = shape.left
     top = shape.top
     width = shape.width

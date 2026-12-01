@@ -1,21 +1,6 @@
 #!/usr/bin/env bash
-# llm-app-lab 分发包启动脚本（Linux / macOS）
-#
-# 用法：
-#   bash start.sh              # 装依赖 → 初始化 → 起服务（自动开浏览器）
-#   bash start.sh --no-browser # 同上，但不开浏览器
-#   bash start.sh --port 8100  # 换端口（其余参数原样转给 lab serve）
-#
-# 这个脚本只做四件事，每件都对应一个「不做就会卡住第一次使用」的点：
-#
-#   1. 找一个能用的 Python（>= 3.11，这是 pyproject.toml 的 requires-python）
-#   2. 在脚本旁边建 .venv 并装本目录里的 .whl（含全部依赖，从 PyPI 拉）
-#   3. `lab init` 建数据目录 + 写 .env 模板（已存在则跳过，绝不覆盖）
-#   4. `lab serve` 起服务
-#
-# 为什么用脚本而不是让人手打四条命令：第一次用的人不知道要先建 venv，
-# 直接 pip install 会装进系统环境（很多系统还不许），遇到的第一句话就是
-# "externally-managed-environment" —— 一个和产品毫无关系的报错。
+# llm-app-lab 分发包启动脚本（Linux / macOS）：找 Python → 建 .venv → 装 wheel → lab init → lab serve。
+# 用法: bash start.sh [--no-browser] [--port 8100]，其余参数原样转给 lab serve。
 
 set -euo pipefail
 
@@ -31,8 +16,7 @@ die() {
     exit 1
 }
 
-# ---------------------------------------------------------------- 0) 找 wheel
-# 只认本目录下的 wheel：这个脚本和 whl 是一起打进 zip 的，位置固定。
+# 只认本目录下的 wheel：脚本和 whl 是一起打进 zip 的，位置固定。
 shopt -s nullglob 2>/dev/null || true
 wheels=(*.whl)
 shopt -u nullglob 2>/dev/null || true
@@ -46,13 +30,11 @@ fi
 WHEEL="${wheels[0]}"
 say "找到安装包：${WHEEL}"
 
-# ---------------------------------------------------------------- 1) 找 Python
-# 优先 python3，其次 python。版本必须 >= 3.11（pyproject 的 requires-python）。
+# 优先 python3，其次 python；版本必须 >= 3.11（pyproject 的 requires-python）。
 PYTHON=""
 for candidate in python3 python; do
     if command -v "$candidate" > /dev/null 2>&1; then
-        # 用 -c 而不是 `--version | awk`：Python 2 的 --version 走 stderr，
-        # 而且老版本 python 会把括号写法当成语法错误，行为不一致。
+        # 用 -c 判断版本而不是 --version | awk：Python 2 的 --version 走 stderr，老版本行为不一致。
         if "$candidate" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)' \
             > /dev/null 2>&1; then
             PYTHON="$candidate"
@@ -72,13 +54,9 @@ if [ -z "$PYTHON" ]; then
 fi
 say "使用 Python：$("$PYTHON" -c 'import sys; print(sys.version.split()[0])')（$(command -v "$PYTHON")）"
 
-# ---------------------------------------------------------------- 2) 建 venv
-# 先试标准库的 venv。它在 Debian/Ubuntu 上经常因为缺 python3-venv 包而失败，
-# 报错是一大段 "Failing command: .../bin/python3" —— 用户可以照着装，
-# 但更省事的是：如果机器上有 uv，直接用它。
+# 标准库 venv 在 Debian/Ubuntu 常因缺 python3-venv 失败，失败就改用 uv（若装了）。
 if [ -d "$VENV_DIR" ] && [ ! -x "$VENV_DIR/bin/python" ]; then
-    # 上次建到一半（磁盘满、venv 模块缺失）会留下一个没有 bin/python 的目录，
-    # 之后的 pip 会用一个半成品解释器。删掉重建比在坏 venv 上打补丁可靠。
+    # 半成品 venv（没有 bin/python）会让后续 pip 用坏解释器，删掉重建更可靠。
     warn "发现不完整的 ${VENV_DIR}/，删掉重建"
     rm -rf "$VENV_DIR"
 fi
@@ -117,29 +95,18 @@ fi
 
 VENV_PY="${VENV_DIR}/bin/python"
 
-# ---------------------------------------------------------------- 3) 装 wheel
-# 判断「装过没有」不看目录在不在，而是问环境里有没有这个包：
-# 用户可能删掉了 .venv 里的包、或者上次装到一半断了。
-#
-# 这里有个真机上才会暴露的坑：**`uv venv` 建出来的环境默认没有 pip**。
-# uv 的设计是自己当包管理器，venv 里只放解释器；所以上面那条「标准库 venv
-# 失败就用 uv」的兜底一旦走到，接下来 `"$VENV_PY" -m pip` 就是
-# "No module named pip"。这不是 uv 的 bug，是我们不能假设 pip 一定在。
-# 所以先探一下 pip 在不在，不在就直接让 uv 自己装（它有 `uv pip install
-# --python <解释器>`，不需要目标环境里有 pip）。
+# uv venv 建出来的环境默认没有 pip（uv 自己当包管理器），所以先探 pip 在不在；
+# 不在就让 uv 直接装：`uv pip install --python <解释器>` 不需要目标环境有 pip。
 if "$VENV_PY" -c 'import lab' > /dev/null 2>&1; then
     say "依赖已安装，跳过（要重装就删掉 ${VENV_DIR}/ 再跑一次）"
 else
     say ""
     say "########## 安装 ${WHEEL} ##########"
     if "$VENV_PY" -m pip --version > /dev/null 2>&1; then
-        # 不用 `pip install *.whl`：glob 在 wheel 名带空格或特殊字符时会拆错，
-        # 而且这里已经算出了唯一那个文件名。
+        # 不用 pip install *.whl：glob 在名字带空格或特殊字符时会拆错，这里已算出唯一文件名。
         "$VENV_PY" -m pip install --quiet --upgrade pip
         "$VENV_PY" -m pip install "$WHEEL"
     elif command -v uv > /dev/null 2>&1; then
-        # 走到这里说明 venv 是 uv 建的（没有 pip）。让 uv 直接往这个环境里装，
-        # 它不需要目标环境自带 pip。
         say "环境里没有 pip（uv 建的环境默认不带），改用 uv 安装"
         uv pip install --python "$VENV_PY" "$WHEEL"
     else
@@ -150,9 +117,7 @@ else
     fi
 fi
 
-# ---------------------------------------------------------------- 4) 初始化
-# `lab init` 是幂等的：数据目录已在就复用、.env 已在就跳过（不覆盖用户的 key）。
-# 所以每次都跑一遍没有副作用，而且能顺带把新版本的迁移补上。
+# lab init 幂等：数据目录已存在就复用、.env 已存在就跳过（不覆盖用户的 key）。
 say ""
 say "########## 初始化 ##########"
 LAB="${VENV_DIR}/bin/lab"
@@ -166,7 +131,6 @@ fi
     exit 1
 }
 
-# ---------------------------------------------------------------- 5) 起服务
 say ""
 say "########## 启动服务 ##########"
 say "首次启动要拉 docker 镜像和跑迁移，会慢一些。Ctrl+C 一次干净退出。"

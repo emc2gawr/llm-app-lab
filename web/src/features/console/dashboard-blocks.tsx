@@ -1,13 +1,4 @@
-/**
- * 仪表盘下半部的两个小结块：HTTP 层读数与审计概览。
- *
- * 拆出这个文件是为了让 `dashboard-page.tsx` 只负责「排布与状态」，
- * 这两块只负责「把一份数据画成几行字」。
- *
- * 样式上都刻意**不画卡片、不加边框**（`DESIGN.md` 规则 2：一屏只有一档表面）：
- * 页面外壳已经是 `ConsolePage` 的那张纸，里面再用分隔线切一次就变成三档。
- * 表头靠字号和灰阶分层，不靠描边。
- */
+/** 仪表盘下半部两块：HTTP 层读数与审计概览；不画卡片、不加边框（页面外壳已是那张纸）。 */
 
 import { ChevronRightIcon } from "lucide-react"
 
@@ -49,14 +40,8 @@ function Cell({
 }
 
 /**
- * `/metrics` 的四项读数。
- *
- * 这里算的是进程启动以来的累计平均 —— 瞬时 QPS 与 P95 要看 Prometheus 的
- * `rate(...)` / `histogram_quantile(...)`，仪表盘不假装自己有窗口数据
- * （页面标题与页面说明都写了「重启归零」）。
- *
- * 排成 2×2 而不是一行四格：这一块只占半屏宽，四格并排时每格约 90px，
- * 「含健康检查等全部路径」这种注解会被截成省略号 —— 截断的注解等于没写。
+ * `/metrics` 四项读数：进程启动以来的累计平均（瞬时 QPS / P95 看 Prometheus）。
+ * 排成 2×2：半屏宽下四格并排会把注解截成省略号。
  */
 export function HttpOverview({
   http,
@@ -98,12 +83,7 @@ export function HttpOverview({
   )
 }
 
-/**
- * 审计动作的中文名。
- *
- * 键必须与 `src/lab/audit.py` 的 `ACTIONS` 一一对应；后端加了新动作而这里没加，
- * 界面就显示原始值（`document.change` 这种），不会渲染成空白。
- */
+/** 审计动作中文名；键必须与 `src/lab/audit.py` 的 `ACTIONS` 对应，缺了显示原始值。 */
 const ACTION_LABELS: Record<string, string> = {
   "tool.call": "工具调用",
   "approval.request": "审批请求",
@@ -116,12 +96,7 @@ const ACTION_LABELS: Record<string, string> = {
 /** 最多画几条动作。 */
 const TOP_ACTIONS = 5
 
-/**
- * 审计概览：总数 + 前几类动作的相对大小。
- *
- * 条形是**固定宽度的轨道 + 按比例的填充**，不是整行拉满的下划线：
- * 拉满的细线在视觉上更像「画到一半的分隔线」，读者会去找被截断的原因。
- */
+/** 审计概览：总数 + 前几类动作；条形是固定宽度轨道 + 按比例填充。 */
 export function AuditOverview({ audit }: { audit: AuditStats | null }) {
   if (audit === null) {
     return <p className="text-xs text-muted-foreground">拉不到审计统计。</p>

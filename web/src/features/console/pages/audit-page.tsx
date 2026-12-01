@@ -1,24 +1,7 @@
 /**
- * 审计页（只读）。
- *
- * ## 这一页存在的理由
- *
- * `POST /admin/audit` 这个接口**故意不存在**：审计只能由业务动作产生，
- * 能由 HTTP 直接写入的「审计日志」等于一份谁都能伪造的日志，
- * 而它存在的全部意义就是「记录是真的」。所以这一页没有写操作，也永远不该有。
- *
- * ## 版式
- *
- * 照 new-api 的日志页：页头 + KPI 卡 + 筛选条卡片 + 表格卡片（表格自己带分页）。
- * 动作与结局都是后端给的闭集（`AuditStats.actions` / `outcomes`），各 6 个和 3 个，
- * 全部铺成一排 chip 比两次点击的下拉更快；闭集从接口拿而不是在 TS 里硬编码 ——
- * 后端加了动作而这里忘了同步，那个动作就永远筛不出来。
- *
- * ## 分页
- *
- * 游标是 `before_id`（本页最后一条的 id），不是页码：审计表只增不减，
- * 翻页期间新进来的记录不该把第二页推向「第一页的尾巴」。这里按「追加」而不是
- * 「翻页」处理：点一次「加载更早的记录」就在下面接 50 条，滚回去还能看见刚才那些。
+ * 审计页（只读）：`POST /admin/audit` 故意不存在 —— 能由 HTTP 直接写入的审计日志，谁都能伪造。
+ * 动作与结局是后端给的闭集（`AuditStats.actions` / `outcomes`），从接口拿而不在 TS 里硬编码。
+ * 游标是 `before_id`（本页最后一条的 id），按「追加」处理：点一次「加载更早的记录」在下面接 50 条。
  */
 
 import { useCallback, useEffect, useState, type FormEvent } from "react"
@@ -59,12 +42,7 @@ const ACTION_LABELS: Record<string, string> = {
   "sandbox.run": "沙箱执行",
 }
 
-/**
- * 结局的色点。
- *
- * `denied`（被规则或用户拒掉）与 `failed`（试了但出错）必须分色：
- * 前者是规则生效、后者是系统有问题，运维看这两个词的反应完全不同。
- */
+/** 结局色点：`denied`（规则生效）与 `failed`（系统出错）必须分色，运维的反应完全不同。 */
 const OUTCOME_DOTS: Record<string, string> = {
   ok: "bg-emerald-500",
   denied: "bg-amber-500",
@@ -201,10 +179,7 @@ export function AuditPage() {
     }
   }, [action, outcome, target, state.loadingMore, state.nextBeforeId])
 
-  /**
-   * 进入「加载中」只在**事件**里做（刷新、改筛选），不在 effect 里同步 setState：
-   * 后者会让 React 多跑一轮渲染，且 lint 规则（set-state-in-effect）会告警。
-   */
+  /** 「加载中」只在事件里置位，不在 effect 里同步 setState（多一轮渲染，且 set-state-in-effect 告警）。 */
   const markLoading = useCallback(() => {
     setState((current) => ({ ...current, phase: "loading", error: null }))
   }, [])
@@ -232,8 +207,7 @@ export function AuditPage() {
   const counts = stats?.counts ?? {}
   const total = Object.values(counts).reduce((sum, count) => sum + count, 0)
 
-  // `counts` 是按**动作**分组的（后端 `GROUP BY action`），不是按结局。
-  // 结局分布只能从已加载的记录里数 —— 所以这几张卡必须标「加载的这批」。
+  // `counts` 按动作分组（后端 GROUP BY action），结局分布只能从已加载的记录里数。
   const pageOutcomes = state.events.reduce<Record<string, number>>((accumulator, event) => {
     accumulator[event.outcome] = (accumulator[event.outcome] ?? 0) + 1
     return accumulator

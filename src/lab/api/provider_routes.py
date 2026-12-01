@@ -1,31 +1,5 @@
-"""W6.5 二期：自定义 provider 的读写接口 + 合并模型目录。
-
-为什么独立成 `register_provider_routes(app)`：照 `register_rag_routes` /
-`register_ask_routes` 的既定模式，`create_app()` 里只加一行。
-
-四条设计约束（都来自「密钥只写不读」这一条底线）：
-
-1. **GET 永不回传明文密钥**。`ProviderConfig.to_public()` 只给 `has_key` 与
-   `key_hint`（末四位）。前端渲染成 `sk-…a1b2`，用户能认出「填过哪个」但拿不回原文。
-   想换密钥 = 重填一次，没有「查看」按钮。
-2. **PATCH 里 `api_key` 缺省 / 空串 = 不改**。这是唯一能避免「编辑显示名时把密钥
-   清空」的做法：如果 PATCH 的密钥是必填，前端就必须先拿到原值才能提交，
-   等于逼我们回传明文。
-3. **写操作后清 `get_client` 缓存**。`deps.get_client` 是 `lru_cache(maxsize=1)`，
-   `from_providers()` 已经把自定义 provider 的模型展开成 deployment；不清缓存的话
-   「界面里新建了 provider，聊天还是说未知模型」，只能重启进程。
-4. **发现模型是代理，不是服务端代持**。`models:discover` 拿**已保存的**密钥去问上游
-   `GET {base_url}/models`，把 id 列表原样返回、不落盘 —— 落盘的是用户点保存时提交的
-   那份列表。这样「上游加了个模型」不需要我们改代码，也不需要猜。
-
-`/v1/models` 是给对话页模型选择器用的：内置（`.env` 指定的那个）+ 运行期自定义，
-一条 GET 拿全。
-
-错误码为什么不直接用 `ConfigError`：`ConfigError` 在 `api/errors.py` 里映射成 **500**，
-语义是「服务端配置坏了」。而设置页里填错一个 URL 是用户输入问题，必须是 422；
-重名是 409；找不到是 404。三个都单独建类，而不是在路由里 `raise HTTPException`——
-后者会绕开统一错误体（`{"error": {"code", "message", "request_id"}}`），
-前端就得为这几个接口写第二套错误解析。
+"""自定义 provider 读写接口 + 模型目录（`/admin/providers`、`/v1/models`）。
+GET 不回明文密钥；PATCH 空 `api_key` = 不改；写后清 `get_client` 缓存。
 """
 
 from __future__ import annotations
@@ -49,19 +23,14 @@ from lab.providers import balance as balance_probe
 from lab.providers import store
 from lab.providers.store import BalanceConfig, ProviderConfig
 
-#: 问上游 `/models` 的超时。给 10 秒：这个动作是「用户点了按钮在等」，
-#: 太长会让界面看起来卡死，太短则对慢的中转站不公平。
+#: 问上游 `/models` 的超时：用户点了按钮在等，太长像卡死、太短对慢站不公平。
 _DISCOVER_TIMEOUT_S = 10.0
 
-#: 草稿态发现时最多收多少字节的上游响应。正常 `/models` 只有几 KB；
-#: 这个上限防的是「上游返回一个几百 MB 的 JSON 把我们撑爆」——
-#: 超了就报错，不解析。与 `store.MAX_MODELS` 的 200 条是两个不同的闸门：
-#: 一个限字节，一个限条目，都必要。
+#: 草稿态发现最多收这么多字节，防上游返回几百 MB 的 JSON 把进程撑爆。
 _MAX_DISCOVER_BYTES: Final[int] = 1_000_000
 
-#: 云厂商的实例元数据地址。这些地址背后的 `IMDS` 不看 Authorization 头，
-#: 只认「你从这台机器上来」，所以把用户填的 URL 打过去等于把实例凭据
-#: 发给了一个不该拿到它的地方（响应里可能有 token）。
+#: 云厂商实例元数据地址：IMDS 不看 Authorization，只认「你从这台机器上来」，
+#: 打过去等于把实例凭据发给不该拿到它的地方。
 _METADATA_IPS: Final[frozenset[Any]] = frozenset(
     {
         ipaddress.IPv4Address("169.254.169.254"),
@@ -74,13 +43,7 @@ _UNUSABLE_HOSTS: Final[frozenset[str]] = frozenset({"", "0.0.0.0", "::", "[::]"}
 
 
 class InvalidRequestError(AppError):
-    """请求体里的某个值不合法，且不属于某个业务对象。
-
-    复用 `invalid_request` 这个已有错误码（`api/errors.py` 里映射 422，与
-    `RequestValidationError` 的默认码一致），不新增码：前端已经按 422 处理
-    「请求写错了」，多一个码只会多一条分支。单独建类仍然必要 —— 在路由里
-    `raise HTTPException(422)` 会绕开统一错误体。
-    """
+    """请求体里的某个值不合法（映射 422 `invalid_request`）。"""
 
     code = "invalid_request"
 
@@ -88,10 +51,8 @@ class InvalidRequestError(AppError):
 def _ip_literal(host: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
     """把 host 解析成 IP 字面量；不是 IP 就返回 None。
 
-    除了标准写法，还认 `2852039166` / `0xA9FEA9FE` 这类**整数写法**：
-    glibc 的 `getaddrinfo` 会把纯数字 host 解释成 IPv4，所以
-    `http://2852039166/` 真的能打到 `169.254.169.254`。只查点分十进制等于
-    把这条绕过路径留着。
+    也认 `2852039166` / `0xA9FEA9FE` 这类整数写法 —— glibc 的 `getaddrinfo`
+    会把纯数字 host 解释成 IPv4，只查点分十进制等于把绕过路径留着。
     """
     cleaned = host.strip()
     if cleaned.startswith("[") and cleaned.endswith("]"):
@@ -118,14 +79,7 @@ def _is_metadata_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
 
 
 def _discover_url(base_url: str, protocol: str) -> str:
-    """拼「列出模型」的地址。
-
-    - `openai-chat`：`GET {base}/models`（OpenAI 兼容，DeepSeek / vLLM / 中转站同款）
-    - `anthropic-messages`：`GET {base}/v1/models`，且 base 自带 `/v1` 时不能重复拼
-
-    与 `AnthropicProvider.messages_url()` 同样按结尾判断：用户填
-    `https://api.anthropic.com` 和 `https://api.anthropic.com/v1` 都该能用。
-    """
+    """拼「列出模型」的地址；`anthropic-messages` 的 base 自带 `/v1` 时不重复拼。"""
     base = base_url.rstrip("/")
     if protocol == store.PROTOCOL_ANTHROPIC:
         if base.endswith("/v1"):
@@ -135,11 +89,7 @@ def _discover_url(base_url: str, protocol: str) -> str:
 
 
 def _discover_headers(protocol: str, api_key: str | None) -> dict[str, str]:
-    """按协议选鉴权头。
-
-    Anthropic 只认 `x-api-key` + `anthropic-version`；发 `Authorization: Bearer`
-    会被当成没带凭据（401），排查时看起来像「密钥错了」。
-    """
+    """按协议选鉴权头：Anthropic 只认 `x-api-key` + `anthropic-version`，发 Bearer 会 401。"""
     if protocol == store.PROTOCOL_ANTHROPIC:
         return {
             "x-api-key": api_key or "not-required",
@@ -149,25 +99,12 @@ def _discover_headers(protocol: str, api_key: str | None) -> dict[str, str]:
 
 
 def _validate_draft_base_url(raw: str) -> str:
-    """校验「草稿态发现」用的 base_url，返回去掉尾部斜杠的规范形式。
+    """校验草稿态发现的 base_url，返回去掉尾部斜杠的规范形式；只做静态检查，不发请求。
 
-    **只做静态检查，不发任何请求**（否则就成了「用一个请求去探另一个地址」）。
-    三道护栏：
-
-    1. scheme 只能是 http / https（`file:`、`gopher:`、`data:` 一律拒）；
-    2. host 不能为空 / 不能是 `0.0.0.0` / `::`；
-    3. host 解析成 IP 后不能是云元数据地址。
-
-    **特意不禁 127.0.0.1 与内网段**。这个项目的核心用法就是连本机的 LM Studio
-    （`http://127.0.0.1:1234/v1`），禁掉它等于把主要场景干掉了。取舍讲清楚：
-    本项目是单机自托管工具，后端与用户在同一台机器上，前端本来就能直接打
-    `127.0.0.1:1234`；这里防的是**误填云元数据地址导致把实例凭据发出去**，
-    不是防本机访问。真要多租户，这个函数得换成「出口白名单 + 固定解析结果」，
-    那是另一个量级的工程，不该顺手塞进这里。
-
-    也不对 DNS 名字做解析校验：解析结果可以被 rebinding 换掉，静态检查挡不住，
-    而每次发现都先解析一遍会把「连不上」的原因搞成两段。IP 字面量已经覆盖了
-    元数据地址的真实写法。
+    护栏：scheme 只允许 http/https；host 不能为空、`0.0.0.0`、`::`；host 解析成
+    IP 后不能是云元数据地址。**不禁** 127.0.0.1 与内网段 —— 本项目的核心用法
+    就是连本机 LM Studio，防的是误填 IMDS 地址导致实例凭据外发。DNS 名字不做
+    解析校验：rebinding 挡不住，且会把「连不上」的原因搞成两段。
     """
     candidate = raw.strip()
     if not candidate:
@@ -215,12 +152,7 @@ class ProviderNotFoundError(AppError):
 
 
 class BalanceIn(BaseModel):
-    """余额查询配置（可选子对象）。
-
-    为什么单独建模型而不是 `dict[str, Any]`：用户在表单里填 `per_unit` 时
-    可能提交 `"abc"`，Pydantic 会直接 422 并指出是哪个字段 —— 比在
-    `store.validate()` 里手工 `float()` 再抛 422 少一层翻译。
-    """
+    """余额查询配置（可选子对象）。"""
 
     preset: str = Field(
         default="openai-billing",
@@ -298,13 +230,9 @@ class ModelListResponse(BaseModel):
 
 
 class DraftDiscoverInput(BaseModel):
-    """草稿态发现：拿**还没保存**的地址与密钥去问一次 `/models`。
+    """草稿态发现：拿还没保存的地址与密钥问一次 `/models`。
 
-    `api_key` 在这里是普通 `str` 而不是 `SecretStr`：它不会被落盘、不会被
-    回显、不会进日志（本模块没有一行日志会碰它），用完即弃；`SecretStr` 的价值
-    （防止 `repr()` 泄露）在这个函数里体现不出来，反而让 `httpx` 那行要多一次
-    `get_secret_value()`。真正需要防的是「别把它写进 `data/providers.json`」，
-    那是保存路径的事，不是这里的事。
+    `api_key` 用完即弃：不落盘、不回显、不进日志，所以用普通 `str` 而非 `SecretStr`。
     """
 
     base_url: Annotated[str, Field(min_length=1, max_length=2048)]
@@ -320,11 +248,7 @@ class DiscoverResponse(BaseModel):
 
 
 def _validate(config: ProviderConfig) -> None:
-    """跑 `store` 的校验，但把 `ConfigError`（→500）翻译成 `ProviderInputError`（→422）。
-
-    `store.ProviderConfig.validate()` 自己抛 `ConfigError` 是对的：它不知道调用方是
-    命令行、脚本还是 HTTP 路由。翻译责任交给知道的那一层。
-    """
+    """跑 `store` 校验，把 `ConfigError`（→500）翻成 `ProviderInputError`（→422）。"""
     try:
         config.validate()
     except ConfigError as exc:
@@ -339,11 +263,7 @@ def _require(provider_id: str) -> ProviderConfig:
 
 
 def _merged_models() -> list[ModelEntry]:
-    """已配置 provider 的模型清单（W12 起不再有 `.env` 那一条）。
-
-    空列表是**正常状态**：新装的应用一个 provider 都没有，前端据此显示
-    「去设置页添加模型提供商」的空态，而不是报错。
-    """
+    """已配置 provider 的模型清单；空列表是正常状态（新装应用还没配）。"""
     entries: list[ModelEntry] = []
     for config in store.load_all():
         for name in config.models:
@@ -388,16 +308,14 @@ def register_provider_routes(app: FastAPI) -> None:
         dependencies=[Depends(require_token)],
     )
     def reorder_providers(payload: ProviderOrderIn) -> dict[str, Any]:
-        """整份重排：请求里的 `ids` 必须恰好是当前全部 provider 一次。
+        """整份重排：`ids` 必须恰好是当前全部 provider 一次。
 
-        为什么不用「把 A 挪到 B 前面」：两个人同时操作时相对指令会互相踩，
-        而整份顺序是幂等的；写盘也是整份原子替换，不存在中间态。
+        整份顺序是幂等的（相对移动指令会互相踩），写盘也是整份原子替换。
         """
         try:
             ordered = store.reorder([item.strip() for item in payload.ids])
         except ConfigError as exc:
-            # 和 ProviderIn 的字段校验同一条出口：用户输入问题回 422（invalid_provider），
-            # 不是 500；三条校验（未知 / 缺 / 重复）都由 store.reorder 抛 ConfigError。
+            # 用户输入问题回 422（invalid_provider）而不是 500；三条校验都由 store.reorder 抛。
             raise ProviderInputError(exc.message, detail=exc.detail) from exc
         get_client.cache_clear()
         audit.record(
@@ -428,8 +346,7 @@ def register_provider_routes(app: FastAPI) -> None:
         )
         _validate(config)
         # 先校验再查重：id 格式错时报「格式不对」比报「已存在」更有用。
-        # 但查重必须在 upsert 之前 —— `upsert` 遇到同 id 是**整体替换**，
-        # 直接放过去就会把另一个 provider 的密钥悄悄覆盖掉。
+        # 查重必须在 upsert 之前 —— `upsert` 遇到同 id 是整体替换，会悄悄覆盖别人的密钥。
         if store.get_one(config.id) is not None:
             raise ProviderConflictError(
                 f"provider 已存在: {config.id}",
@@ -534,15 +451,10 @@ def register_provider_routes(app: FastAPI) -> None:
     def get_provider_balance(
         provider_id: Annotated[str, Path(description="provider id")],
     ) -> dict[str, Any]:
-        """读一次余额并把读数落进快照表。
+        """读一次余额并把读数落进快照表（读操作落库，曲线/差值都靠快照）。
 
-        **读操作落库**是有意的：界面上的曲线/窗口差值都由快照表支撑，
-        用户手动点「查询余额」得到的那个点当然也该进曲线 —— 否则他刚查过
-        的钱数在别处看不到，只会以为查询没生效。
-
-        失败不是 5xx，而是 `ok: false` + 一句人话：余额查询是旁路，
-        地址写错不该让设置页弹「服务器错误」。代价是错误原因无法细分
-        （见 `providers.balance.probe` 的取舍说明）。
+        失败不是 5xx，而是 `ok: false` + 一句人话：余额查询是旁路，地址写错不该
+        让设置页弹「服务器错误」。
         """
         config = _require(provider_id)
         if config.balance is None:
@@ -584,9 +496,7 @@ def register_provider_routes(app: FastAPI) -> None:
     def get_balance(
         window_hours: Annotated[int, Field(ge=1, le=720, description="统计窗口（小时）")] = 24,
     ) -> dict[str, Any]:
-        """只读本地快照。**故意不现查**：这个端点会在页面加载时被调，
-        一次现查就是 N 个 8 秒超时；想要新鲜读数去点单家的「查询余额」。
-        """
+        """只读本地快照，**故意不现查**（页面加载会调；要新鲜读数用单家查询）。"""
         since = time.time() - window_hours * 3600
         providers: list[dict[str, Any]] = []
         for config in store.load_all():
@@ -620,17 +530,12 @@ def register_provider_routes(app: FastAPI) -> None:
     def discover_models(
         provider_id: Annotated[str, Path(description="provider id")],
     ) -> DiscoverResponse:
-        """代理上游 `GET {base_url}/models`。
-
-        为什么这个读操作写成 POST：它对外部世界可能有副作用（消耗一次上游配额），
-        而且响应不该被任何中间层缓存；用 POST 同时解决这两点。
-        """
+        """代理上游 `GET {base_url}/models`；用 POST 是因为它有外部副作用且响应不该被缓存。"""
         config = _require(provider_id)
         url = _discover_url(config.base_url, config.protocol)
         headers = _discover_headers(config.protocol, config.api_key)
         try:
-            # trust_env=False：WSL 里 http_proxy 会把发往内网/本地的请求也劫走
-            # （见 `src/lab/rag/embedding/local.py` 模块 docstring 第 4 条）。
+            # trust_env=False：WSL 里 http_proxy 会把发往内网/本地的请求也劫走。
             with httpx.Client(timeout=_DISCOVER_TIMEOUT_S, trust_env=False) as client:
                 resp = client.get(url, headers=headers)
                 resp.raise_for_status()
@@ -660,16 +565,9 @@ def register_provider_routes(app: FastAPI) -> None:
         dependencies=[Depends(require_token)],
     )
     def discover_draft_models(body: DraftDiscoverInput) -> DiscoverResponse:
-        """问一次 `GET {base_url}/models`，**不落盘、不回显密钥、不进日志**。
+        """问一次 `GET {base_url}/models`，不落盘、不回显密钥、不进日志。
 
-        为什么需要这个端点：新建 provider 时用户先得知道「这个地址到底提供哪些
-        模型」才能填 `models`。已保存的 provider 有 `{provider_id}/models:discover`，
-        但草稿态还没有 id，又不该为了试一下就先存一个半成品。
-
-        什么时候该拒、什么时候该返回 `error`：**请求本身写错了**（协议不对、
-        指向元数据地址）用 422 拒掉，因为重试没意义；**上游不给数据**用
-        `{"models": [], "error": "..."}`，因为用户改地址就能重试。与
-        `{provider_id}/models:discover` 的返回形状完全一致，前端一套代码两处用。
+        请求本身写错（协议不对、指向元数据地址）用 422；上游不给数据用 `error` 字段。
         """
         if body.protocol not in store.SUPPORTED_PROTOCOLS:
             raise InvalidRequestError(

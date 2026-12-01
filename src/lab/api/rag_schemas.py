@@ -1,13 +1,4 @@
-"""W4-D6：文档上传与检索的响应模型。
-
-响应模型单独一个文件，而不是塞进 `api/schemas.py`：
-- `schemas.py` 是 W2 的聊天/抽取契约，改动它要连带看 `test_api.py` 和流式测试；
-- RAG 的响应还会被前端页面直接消费，
-  字段就是前端契约，放在一起方便一眼看全。
-
-`distance` 与 `score` 同时返回不是冗余：`distance` 是 pgvector 的原始输出，
-排查"为什么这条排第一"时看它；`score` 是给界面排序/进度条用的相似度。
-"""
+"""文档上传与检索的响应模型；`distance`（pgvector 原始值）与 `score`（界面排序用）并存。"""
 
 from __future__ import annotations
 
@@ -19,12 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 
 class DocumentOut(BaseModel):
-    """`POST /v1/documents` 的结果。
-
-    `created=false` 表示"内容哈希已存在，跳过"，此时 `chunk_count` 是 0、
-    `document_id` 指向库里已有的那条文档 —— 客户端不用区分"新建/已存在"
-    就能拿到 id 去查询。
-    """
+    """`created=false` 表示内容哈希已存在、跳过；`document_id` 指向库里已有那条。"""
 
     model_config = ConfigDict(frozen=True)
 
@@ -41,17 +27,7 @@ class DocumentOut(BaseModel):
 
 
 class DocumentListItem(BaseModel):
-    """`GET /v1/documents` 列表里的一行。
-
-    字段与界面列一一对应（名称 / 入库时间 / 后缀 / 大小 / 页数 / 切片数 / 状态），
-    不多给：这是给人看的列表，不是文档详情。`filename` 仍然返回，因为删除
-    要按它定位，而且排查"这份到底是磁盘上哪个文件"时需要真名。
-
-    `display_name` 去掉内容寻址前缀（`3e67fc1a9977715a-smoke-rag.pdf` →
-    `smoke-rag.pdf`）。前缀只在**确实匹配**时才剥：早期用 CLI 直接索引的文档
-    没经过 `save_upload()`，`filename` 本身就是正常名字，无条件按第一个 `-`
-    切会把 `arxiv-2109.01652-....pdf` 截成 `2109.01652-....pdf`。
-    """
+    """列表一行；`display_name` 去掉内容寻址前缀（只在确实匹配时剥，否则会截断 `arxiv-...`）。"""
 
     model_config = ConfigDict(frozen=True)
 
@@ -70,11 +46,7 @@ class DocumentListItem(BaseModel):
 
 
 class DocumentList(BaseModel):
-    """`GET /v1/documents` 的响应。
-
-    包一层 `documents` 而不是直接返回数组：将来要加 `total` / `next_cursor`
-    时不用改响应形状（改数组为对象是破坏性变更，包一层就能一直往里加字段）。
-    """
+    """包一层 `documents`：将来加 `total` / `next_cursor` 不用改响应形状。"""
 
     model_config = ConfigDict(frozen=True)
 
@@ -83,14 +55,7 @@ class DocumentList(BaseModel):
 
 
 class DocumentDeleted(BaseModel):
-    """`DELETE /v1/documents/{id}` 的结果。
-
-    只有「库里那行没了」这一件事；磁盘上的原文件**刻意保留**。理由：
-    删除的语义是「从知识库里摘掉、让它不再被检索到」，不是「销毁原件」。
-    实测 22 份文档里 17 份的原文件早就不在磁盘上了，为 5 份去写删文件的
-    分支，换来的是「同一个动作有时删文件有时不删」的不一致，而且删文件不可逆 ——
-    事后想查「这份文档当初到底入库了什么」就再没有原件了。
-    """
+    """删除结果；磁盘原文件**刻意保留** —— 删除语义是「不再被检索到」，不是销毁原件。"""
 
     model_config = ConfigDict(frozen=True)
 
@@ -143,15 +108,7 @@ class RerankMeta(BaseModel):
 
 
 class SearchResponse(BaseModel):
-    """`GET /v1/search` 的结果。
-
-    `model` / `provider` / `dim` 回显是刻意留的：换了 embedding 模型之后
-    "同一个 query 结果差很多"，第一件要确认的事就是这次用的是哪个模型、
-    多少维 —— 这两个数字必须出现在响应里，而不是只写在日志里。
-
-    `model` 之所以可空：`mode=bm25` 根本不调用 embedding（省掉一次网络往返），
-    此时回一个模型名是在说谎。前端按 null 显示「未使用向量检索」。
-    """
+    """`model` / `provider` / `dim` 回显用于排查；`mode=bm25` 时为 null（这次没用向量检索）。"""
 
     model_config = ConfigDict(frozen=True)
 
@@ -172,15 +129,7 @@ class SearchResponse(BaseModel):
 
 
 class IndexInfoResponse(BaseModel):
-    """`GET /v1/index-info` 的结果：索引与精排**当前**配置的是哪个模型。
-
-    与 `SearchResponse` 的 `model` / `provider` / `dim` 重复是有意的：那几个字段
-    只在「这次真的检索了一次」之后才有值，而这个端点要能在一次检索都没发生时
-    就把配置说清楚 —— 检索页的空状态下也要能显示「你现在的向量是谁算的」。
-
-    字段名带 `embedding_` 前缀而不是复用 `model` / `provider`：这个响应里
-    同时有 embedding 与 rerank 两套模型，裸名会让读的人分不清说的是哪一个。
-    """
+    """索引与精排当前配置；字段带 `embedding_` 前缀，区分响应里的两套模型。"""
 
     model_config = ConfigDict(frozen=True)
 
@@ -195,11 +144,7 @@ class IndexInfoResponse(BaseModel):
 
 
 def hit_to_out(hit: Any) -> SearchHitOut:
-    """把 `rag.search.SearchHit` 转成响应模型。
-
-    用鸭子类型而不是 `isinstance` 检查：这个函数唯一的约束是"有这些属性"，
-    测试里传假对象（不构造真 dataclass）也能用。
-    """
+    """把 `SearchHit` 转成响应模型；用鸭子类型，测试可传假对象。"""
     return SearchHitOut(
         chunk_id=hit.chunk_id,
         document_id=hit.document_id,

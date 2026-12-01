@@ -1,35 +1,4 @@
-/**
- * 设置抽屉 ·「MCP 服务器」页。
- *
- * MCP（Model Context Protocol）服务器就是「别人写好的一套工具，接进来让模型用」。
- * 这一页只做四件事：看列表 / 加一台 / 改一台 / 删一台，外加「试连一次」。
- *
- * ## 为什么这一页比"模型提供商"复杂
- *
- * 提供商只要 `base_url` + 密钥 + 模型名，字段固定，一眼能看懂。MCP 服务器有两种
- * transport，字段完全不同：
- *
- * - `stdio`：本地起一个子进程（`npx -y @modelcontextprotocol/server-filesystem /tmp`），
- *   需要 `command` + `args` + `env`。**这条路径能在用户机器上执行任意命令**，
- *   所以界面上必须把「它会跑什么」原样写出来，而不是缩成一行命令名。
- * - `http`：连一个远程地址，需要 `url`。**不能填 command / args / env** ——
- *   填了也不会生效（不发子进程），静默忽略比报错糟糕得多，所以后端直接 422。
- *
- * 于是表单按 transport 切换字段组，而不是把所有字段平铺出来配一排"这一项
- * 只在某模式有效"的灰字说明。
- *
- * ## 密钥只写不读
- *
- * 与提供商同一条底线：后端 GET 只回 `env_keys` 与 `env_hints`（末四位）。
- * 编辑时密钥框显示「已保存（…a1b2）」，留空提交 = 不改，要清空必须显式点
- * 「清空已保存的密钥」。没有「查看 / 复制」，因为后端根本回不出明文。
- *
- * ## 为什么"试连一次"是独立按钮而不是自动探测
- *
- * 自动探测意味着"打开设置页 = 拉起 N 个 node 子进程"。用户只是来改个别的东西，
- * 却要等十几秒，而且 `npx -y` 在冷缓存时会去某个 registry 拉包。所以这一动作
- * 必须由用户点，按钮上也写清楚它在干什么、最长要等多久。
- */
+/** 「MCP 服务器」页：stdio 能在用户机器上跑任意命令，命令/参数/环境变量必须原样展示；http 只收 `url`（填别的后端 422）；密钥只写不读（只回 `env_keys`/`env_hints`），留空=不改、清空要显式点；「试连」是手动动作，避免开页就拉起 npx 子进程。 */
 
 import { useState } from "react"
 import {
@@ -95,17 +64,12 @@ const KIND_LABEL: Record<McpKind, string> = {
 }
 
 /** 表单字段标签：比正文小半档、比 muted 亮一点的次级前景。 */
-/** 字号/字重交给 `label.tsx`（13px + font-medium），这里只退一档颜色。 */
 const formLabel = "text-foreground/80"
 
-/** 列表行：平铺 + 3% 前景悬停，不再每行一个边框方块。 */
 const rowClass =
   "flex flex-col gap-1.5 px-3.5 py-2.5 transition-colors hover:bg-foreground/[0.03] motion-reduce:transition-none"
 
-/**
- * 行内徽标。与 `providers-section.tsx` 里的同名组件保持同一形状与字号，
- * 这样设置抽屉的两页看起来是同一套东西。
- */
+/** 行内徽标：与 `providers-section.tsx` 的同名组件同形状同字号，两页看起来是一套。 */
 function Chip({
   tone = "neutral",
   className,
@@ -172,8 +136,6 @@ export function McpServersSection() {
           还没有接入 MCP 服务器
         </p>
       ) : (
-        /* 一层列表：行与行之间只有 `divide-y`，不再给整张列表套一圈边框 ——
-           边框会把列表变成"抽屉里的一张卡"，而抽屉自己就是那层表面。 */
         <ul className="flex flex-col divide-y divide-border/60">
           {servers.map((server) => (
             <McpServerRow
@@ -496,10 +458,7 @@ function McpServerForm({
 
   const [id, setId] = useState(editing?.id ?? "")
   const [label, setLabel] = useState(editing?.label ?? "")
-  // 默认 stdio 而不是 `transports[0]`：后端把支持的连接方式排序后返回
-  // （`["http", "stdio"]`），直接取第一个会默认成 HTTP，而绝大多数现成 MCP
-  // 服务器是 `npx xxx` 这类本地进程。默认成 HTTP 会把命令/参数整组字段藏起来，
-  // 用户照着占位符填 `npx` 却发现没有输入框。
+  // 默认 stdio 而非 `transports[0]`：后端已排序（`["http", "stdio"]`），取第一个会默认成 HTTP，把命令/参数整组字段藏起来。
   const [transport, setTransport] = useState<McpTransport>(
     editing?.transport ?? (transports.includes("stdio") ? "stdio" : "http")
   )

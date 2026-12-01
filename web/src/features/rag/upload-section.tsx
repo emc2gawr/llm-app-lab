@@ -1,22 +1,4 @@
-/**
- * ① 上传文档区块。
- *
- * 展示 `DocumentOut` 的**全部字段**，因为其中最不起眼的三个恰好说明了
- * 后端做对的事：
- * - `created`：201 新建 vs 200 内容哈希幂等命中；
- * - `embedded_count` / `reused_count`：两层向量缓存各自命中多少；
- * - `status: "skipped"`：同一内容重复上传不算错误，只是没再写一遍。
- *
- * ## 为什么这一块不再是 Panel
- *
- * 它原来是「上传文档」Panel 里套一个虚线投放区 —— 卡中卡：外面那圈细边框
- * 和里面那圈虚线说的是同一件事，还多出一行标题占地方。现在虚线框自己就是
- * 这一块的容器，页面上只有它一个边界。代价是没有了「上传文档」这四个字，
- * 换来的是它长得就像"文件可以掉进来"的地方 —— 这一块唯一要传达的事。
- *
- * 拖拽与点击仍然走同一条路径（`pickFile`）：两套入口各自组装 File 对象是
- * 这类组件最常见的分叉 bug（拖拽进来的文件绕过预检、绕过 reset）。
- */
+/** ① 上传文档：拖拽与点击走同一条 `pickFile`；`created` 区分 201 新建与 200 内容哈希幂等命中，`status: "skipped"` 是同内容重复上传、不是错误。 */
 
 import { useEffect, useRef, useState } from "react"
 import {
@@ -54,42 +36,29 @@ function preflight(file: File): string | null {
   return null
 }
 
-/** 投放区里那行说明文字下的次级按钮：下划线、无底色，读起来是正文的一部分。 */
 const inlineLink =
   "rounded-sm font-medium underline decoration-border underline-offset-2 transition-colors duration-200 hover:decoration-foreground motion-reduce:transition-none"
 
-/** 投放区右侧的次级动作（重选 / 清空）。 */
 const quietAction =
   "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full px-2.5 text-[11px] font-medium text-muted-foreground transition-colors duration-200 hover:bg-foreground/[0.06] hover:text-foreground motion-reduce:transition-none disabled:pointer-events-none disabled:opacity-50"
 
 export function UploadSection({
   onUploaded,
 }: {
-  /**
-   * 入库成功后回调，参数是后端给的 `DocumentOut`。
-   *
-   * 知识库页用它刷新列表 —— 传完文档立刻要看到它出现在下面的表里，
-   * 否则用户会觉得"传了但没进去"，然后开始怀疑上传本身。
-   *
-   * 可选：不传时这个组件就是一个纯上传框。
-   */
+/** 入库成功后回调（参数是后端给的 `DocumentOut`，可选）；知识库页用它刷新列表。 */
   onUploaded?: (result: DocumentOut) => void
 }) {
   const { state, history, upload, reset } = useUpload()
   const inputRef = useRef<HTMLInputElement | null>(null)
   const [picked, setPicked] = useState<File | null>(null)
   const [localError, setLocalError] = useState<string | null>(null)
-  // 只是"鼠标正在文件上方"这个视觉状态，不参与任何提交逻辑。
   const [dragging, setDragging] = useState(false)
-  // 已经把哪一次成功结果报给上层了。上层拿它去刷新列表，而刷新会重渲染
-  // 这一层、并给 `onUploaded` 一个新身份 —— 不做这个去重就是无限循环：
-  // 刷新 → 重渲染 → effect 再跑 → 再刷新。
+  // 记录已上报的成功结果：上层刷新会重渲染本层并给 `onUploaded` 新身份，不去重会无限循环。
   const reportedRef = useRef<string | null>(null)
 
   const uploading = state.phase === "uploading"
 
-  // 上传成功后回调一次。不写在 `handleUpload` 里是因为 `upload()` 是 hook 里的
-  // 异步动作、结果通过 `state` 回来，能观测到"完成"的只有状态跃迁。
+  // 只能在状态跃迁时观测「完成」：`upload()` 是异步动作，结果从 `state` 回来。
   useEffect(() => {
     if (state.phase !== "done") {
       return
@@ -111,11 +80,7 @@ export function UploadSection({
     reset()
   }
 
-  // 高亮状态的兜底清理。把文件拖出浏览器窗口再松手时，这个元素上
-  // 既不会收到 `drop` 也不会收到 `dragleave`，高亮会一直留着 ——
-  // 窗口级的 `dragend`（拖拽动作结束，无论在哪结束）和 `blur`
-  // （焦点离开窗口，比如拖到别的应用上松手）能兜住这两种情况。
-  // 只在需要时挂监听，避免长期占着 window。
+  // 高亮兜底：文件拖出窗口松手时元素收不到 drop/dragleave，用 window 的 dragend / blur 兜住；只在需要时挂监听。
   useEffect(() => {
     if (!dragging) {
       return
@@ -182,8 +147,7 @@ export function UploadSection({
     inputRef.current?.click()
   }
 
-  // 动作组渲染两次（宽屏在右侧、窄屏在说明下方），所以只在这里装配一次：
-  // 两处各写一遍必然有一处忘记跟改（尤其是 disabled 条件）。
+  // 动作组渲染两次（宽屏右侧、窄屏说明下方），只装配一次以免 disabled 条件漏改。
   const actions = (
     <>
       {picked ? (
@@ -335,13 +299,10 @@ export function UploadSection({
   )
 }
 
-/** 入库结果。用 dl 而不是表格：字段名长短不一，表格会拉出无意义的列宽。 */
 function UploadResult({ result }: { result: DocumentOut }) {
   const skipped = result.status === "skipped"
 
   return (
-    // 不套 `rounded-lg border bg-muted/40`：那是"卡中卡"。改用一条细分割线
-    // 把它和上面的投放区分开 —— 同一块地方，一件事结束了、另一件事开始了。
     <div className="flex flex-col gap-2.5 border-border/60 border-t pt-3">
       <div className="flex flex-wrap items-center gap-2">
         {skipped ? (

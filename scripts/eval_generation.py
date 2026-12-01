@@ -1,29 +1,6 @@
-"""D3 生成指标：120 条题各跑一次「检索 → 生成」，再用自写判官打分。
+"""D3 生成指标：120 题各跑「检索 → 生成」，算 faithfulness / answer_relevance / citation_hit / abstain_accuracy。
 
-四个指标：
-    faithfulness      答案里的陈述能不能在资料里找到依据（判官，双评）
-    answer_relevance  答案有没有回答问题（判官，双评）
-    citation_hit      引用的切片是否落在 gold 上（确定性，不用判官）
-    abstain_accuracy  该拒的拒了、不该拒的没拒（确定性，不用判官）
-
-为什么用判官判、又为什么只让它判两件事：faithfulness 和 relevance 没有
-机器可算的定义，必须问模型；而"引用是否命中 gold""该不该拒答"都能直接算，
-让判官去判只是多花钱多引入一份不确定性。所以 `eval_generation.py` 里
-真正花判官预算的只有 95 条有答案题 × 2 个指标 × 2 次双评。
-
-成本（实测口径）：判官走 `deepseek-flash`，temp=0，单次 max_tokens=200。
-120 条题里 25 条无答案题大多会被后端拒答、不进判官，实际判官调用约 300 次。
-
-用法（在 WSL 仓库根）：
-    uv run python scripts/eval_generation.py                 # 全量 120 条
-    uv run python scripts/eval_generation.py --limit 10      # 冒烟
-    uv run python scripts/eval_generation.py --mode hybrid   # 换检索模式
-
-产物：
-    eval/generation.json      机器可读（给 D5 前后对比用）
-    eval/report_generation.md 人读的报告（D6 的底稿）
-    eval/judge_sample.md      判官抽样：20 条供人工校准
-"""
+前两项靠判官双评，后两项确定性计算，自陈无依据的不送判官；用法: uv run python scripts/eval_generation.py [--limit 10] [--mode hybrid]"""
 
 from __future__ import annotations
 
@@ -167,9 +144,7 @@ class GenerationRunner:
 
         chunks = [hit.content for hit in hits]
         seeded = abs(hash(case.id)) % 1000
-        # 自陈「没有依据」的答案不送判官：实测 6 条判 fail 的答案全属此类，
-        # 判官把「资料未给出 X」这种否定陈述判成编造 —— 它在拒答上不可信。
-        # 这类答案是对是错由拒答准确率判定，不占 faithfulness 的分母。
+        # 自陈「没有依据」的答案不送判官：判官把否定陈述判成编造，这类由拒答准确率判定。
         skip_judge = looks_abstained(generated.answer)
         faithfulness = UNKNOWN
         relevance = UNKNOWN
@@ -180,8 +155,7 @@ class GenerationRunner:
                 ),
                 seed=seeded,
             )
-            # 无答案题不判 relevance：「这个答案有没有回答问题」对一道本来就
-            # 无解的题没有意义，正确拒答必然被判 fail，会把这个指标拉成噪声。
+            # 无答案题不判 relevance：正确拒答必被判 fail，只会给指标加噪声。
             if not case.is_no_answer:
                 relevance = await self._judge_twice(
                     lambda seed: build_relevance_messages(case.question, generated.answer),
@@ -409,7 +383,7 @@ def build_markdown(
 CHUNK_PREVIEW = 700
 
 #: 人工校准结论（`eval/judge_calibration.md`）。人工判定无法自动重算，
-#: 但报告里那行「诚实口径」必须能追溯到它，所以写死在这里并注明出处。
+#: 但报告里的「诚实口径」必须能追溯到它，所以写死在这里并注明出处。
 CALIBRATED_SAMPLE = 20
 CALIBRATED_SAMPLE_AGREE = 18
 CALIBRATED_CONFLICTS = 8
@@ -444,14 +418,7 @@ def build_sample(
     cases: Sequence[EvalCase],
     chunks_by_id: dict[int, str] | None = None,
 ) -> str:
-    """抽 20 条给人工校准。
-
-    三条规矩，都是为了「抽样本身别撒谎」：
-    1. 池子是**全部**作答记录，含自陈无依据的那些 —— 判官最可能在这里出错，
-       把它们排除掉等于只校准自己最有把握的部分（第一版就栽在这）。
-    2. fail / conflict 优先占满，再按题型轮转补齐；否则 20 条全 pass，校准走过场。
-    3. 每条都带上送进生成的资料全文，否则人工根本没法核 faithfulness。
-    """
+    """抽 20 条给人工校准：池子含全部作答记录，fail/conflict 优先，每条带送进生成的资料全文。"""
     by_id = {case.id: case for case in cases}
     pool = [record for record in records if record.answer]
     bad = [

@@ -1,26 +1,6 @@
-"""D3：用版式信息去掉页眉、页脚和页码。
-
-为什么这件事必须靠坐标：
-
-    文本流是"平铺"的，页眉和正文看起来一模一样都是字。
-    唯一稳定的区分是**位置**（页面顶部/底部窄带）+ **跨页重复**（每页都有同一句话）。
-    所以 D2 在 `TextBlock` 里保存了 bbox，就是为这一刻。
-
-三条判断规则（按优先级）：
-
-1. **页码**：位于边缘带、文本就是一个数字/`第 N 页`/`Page 3 of 9`。
-2. **重复页眉页脚**：位于边缘带、把数字归一成 `#` 之后在多页上重复出现
-   （阈值 `max(2, ceil(页数 * 30%))`）。两页文档里出现两次就算重复。
-3. 其余一律保留 —— **宁漏删不错删**：页眉多留一句只是检索噪声，
-   把正文首行当页眉删掉则是信息丢失，且下游完全无法察觉。
-
-已知局限（写出来是因为它会影响 D6 的引用质量）：
-
-- 只对**有纵向坐标**的格式生效。Word 的 bbox 是流式的（`y0 == y1`），
-  页码/页眉本来也不在 body 里（在 sectPr），所以 docx 一律跳过；
-  PPT 每页只有一张幻灯片，也没有"页眉"概念。
-- 单页文档没有"重复"证据，只剩页码规则。
-- 页眉正好超过 120 字符、或者带着正文一起排进同一条视觉块时，删不掉。
+"""用坐标（bbox）+ 跨页重复去页眉、页脚和页码。
+规则按优先级：边缘带内的页码 → 边缘带内数字归一后跨页重复（阈值 max(2, ceil(页数*30%))）→ 其余保留。
+宁漏删不错删；只对有纵向坐标的格式生效：Word 的 bbox 是流式的（y0 == y1），docx 一律跳过。
 """
 
 from __future__ import annotations
@@ -33,8 +13,8 @@ from dataclasses import replace
 from lab.rag.cleaning.report import DroppedBlock
 from lab.rag.types import ParsedDocument, ParsedPage, TextBlock
 
-#: 页面上下各 8% 视为"边缘带"。A4 高度 842pt → 上下各 67pt ≈ 2.4cm，
-#: 比常见页边距（2.5cm）略大一点：宁可把紧贴页边的一行也算进候选。
+#: 页面上下各 8% 视为边缘带。高度单位 pt（A4 = 842pt），8% ≈ 67pt ≈ 2.4cm，
+#: 略大于常见页边距：宁可把紧贴页边的一行也算进候选。
 _EDGE_RATIO = 0.08
 
 #: 页眉页脚一般很短。超过这个长度就不当页眉处理（大概率是和正文挤在一块了）。
@@ -84,8 +64,7 @@ def strip_headers(
 ) -> tuple[tuple[ParsedPage, ...], tuple[DroppedBlock, ...]]:
     """删掉页眉/页脚/页码，返回（新页面元组, 被删清单）。
 
-    返回新页面而不是原地改：`ParsedPage` / `TextBlock` 是 frozen dataclass，
-    D2 的输出可以在多处共享，清洗不能把它改掉。
+    返回新页面而不是原地改：`ParsedPage`/`TextBlock` 是 frozen dataclass，可能被多处共享。
     """
     candidates: list[tuple[ParsedPage, TextBlock]] = []
     counter: Counter[str] = Counter()

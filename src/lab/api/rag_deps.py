@@ -1,17 +1,5 @@
-"""W4-D6：RAG 路由的依赖注入。
-
-四个可替换依赖，测试全靠 `app.dependency_overrides` 换掉，不需要真数据库、真网络：
-
-- `get_rag_session`：异步会话（**不 commit**，事务边界在端点里，见 D15）；
-- `get_embedder`：按 `Settings.embedding_provider` 造 embedder（默认 `api`，
-  离线环境设 `EMBEDDING_PROVIDER=hash` 就能跑通整条链路）；
-- `get_indexer` / `get_searcher`：把"落库"和"检索"包成**可替身的可调用对象**。
-
-为什么不像 `main.py` 那样直接 import `index_document` / `search_chunks` 进端点：
-那样测试必须造一个假 `AsyncSession`（`execute()` 得返回 SQLAlchemy 的 `Row`，
-造得像的成本比被测代码还高），而现在只要替换这两个可调用对象，就能在不连库的
-前提下把 HTTP 契约（状态码、字段、错误映射）验完。真库链路由 `scripts/api_smoke.sh`
-覆盖 —— 单测和冒烟各管一段，别让单测假装自己是集成测试。
+"""RAG 路由的依赖注入：会话、embedder、索引器 / 检索器 / 精排器。
+四个依赖都靠 `app.dependency_overrides` 替换，单测不连库、不发网络。
 """
 
 from __future__ import annotations
@@ -102,14 +90,8 @@ async def get_rag_session() -> AsyncIterator[AsyncSession]:
 def get_embedder() -> Embedder:
     """进程级单例：embedder 内有 httpx 连接池，别每个请求造一个。
 
-    构造时用 `effective_settings()`（`.env` + `data/rag.json` 的覆盖）而不是
-    `get_settings()`：设置页里选了模型，下一个请求就该用上。
-
-    **代价**：`lru_cache` 不会自己知道文件变了。所以每个写 `data/rag.json` 的
-    端点写完必须 `get_embedder.cache_clear()` —— 先例是 `provider_routes` 里
-    写 provider 之后清 `get_client` 的缓存，不清就是「界面里改了模型，检索还是
-    用旧模型」，而且不报错，只能重启进程。rerank 那边不需要：`_make_client`
-    每次调用都新建客户端（没有连接池可复用）。
+    用 `effective_settings()`（`.env` + `data/rag.json`）。**代价**：`lru_cache` 不会
+    自己发现文件变了，所以每个写 `data/rag.json` 的端点必须 `get_embedder.cache_clear()`。
     """
     return make_embedder(effective_settings())
 

@@ -1,28 +1,6 @@
-"""W6.5 补 3：对话页多会话的读写接口。
+"""对话页多会话的读写接口，全部挂在 `/v1/chat/conversations`。
 
-四个动作，全部挂在 `/v1/chat/conversations`：
-
-- `GET    /v1/chat/conversations`          列表（标题 + 时间 + 条数 + 预览）
-- `GET    /v1/chat/conversations/{id}`     读全文
-- `PUT    /v1/chat/conversations/{id}`     **全量覆盖**保存（id 由客户端给）
-- `PATCH  /v1/chat/conversations/{id}`     只改标题
-- `DELETE /v1/chat/conversations/{id}`     删会话（消息 CASCADE）
-
-两条与「MVP 直觉」不同的设计：
-
-**1. `PUT` 的 id 由客户端给，不是服务端生成。**
-对话页的实际顺序是「我先在本地开一个会话、发了几句话，然后才想起来该保存」。
-如果 id 必须由服务端分配，前端就得先 POST 拿 id、再 PUT，多一次往返，而且
-「拿到 id 之前的那几秒里发生的事」要另想办法。uuid 由客户端生成则一步到位，
-服务端只是把它当主键用；重复 PUT 同一个 id 就是覆盖，天然幂等。
-
-**2. 保存失败不能挡住对话。**
-`/v1/chat/completions` 本身不碰数据库，这是它能「Postgres 没起也能跑」的全部原因。
-这里也不改那个性质：保存是**独立的第二次请求**，前端失败只 toast 一次、照常继续聊。
-所以路由里没有 `session.begin()` 包住生成 —— 这本来也不该由它包。
-
-错误语义：找不到会话 → 404 `conversation_not_found`；别的都是 500（数据库故障
-不伪装成 4xx，否则前端会以为「用户操作有问题」而无意义地重试）。
+保存是独立于生成的第二次请求，失败不影响对话本身；`PUT` 的 id 由客户端生成，重复 PUT 同一 id 即覆盖（幂等）。
 """
 
 from __future__ import annotations
@@ -54,9 +32,7 @@ class ConversationNotFoundError(AppError):
     code = "conversation_not_found"
 
 
-#: 路径参数声明。写成模块级别名而不是每个函数各写一遍 —— `Path()` 出现在参数
-#: 默认值里会被 ruff B008 判为「在定义时求值」，而 FastAPI 确实需要它在定义时
-#: 存在。全仓统一的绕法就是 `Annotated[...]`，见 provider_routes.py:216。
+#: 路径参数声明。用类级别名是因为 `Path()` 写在默认值里会被 ruff B008 判为定义时求值。
 ConversationIdPath = Annotated[uuid.UUID, Path(description="会话 id（客户端生成的 uuid）")]
 
 
@@ -104,9 +80,7 @@ def register_chat_routes(app: FastAPI) -> None:
             messages=[
                 ConversationMessage(
                     id=message.id,
-                    # 数据库有 ck_chat_messages_role 保证只有 user/assistant，
-                    # 但 ORM 那一列的类型是 str。cast 而不是放宽 schema：放宽
-                    # 等于把一条真实约束从类型系统里删掉。
+                    # 库里有 ck_chat_messages_role，但 ORM 列类型是 str；不放宽 schema。
                     role=cast("MessageRole", message.role),
                     content=message.content,
                     meta=message.meta,
@@ -128,8 +102,7 @@ def register_chat_routes(app: FastAPI) -> None:
         conversation_id: ConversationIdPath,
     ) -> ConversationSummary:
         """整段消息全量覆盖。同一个 id 重复调用就是覆盖，幂等。"""
-        # 空正文的助手消息要留（中止时的那半句），但**纯空白且没有 meta** 的
-        # 消息没有任何信息量，存下来只会在侧栏预览里显示成一片空白。
+        # 空正文但带 meta 的消息要留（中止时的那半句）；纯空白且无 meta 的没有信息量。
         messages = [
             {"role": item.role, "content": item.content, "meta": item.meta}
             for item in payload.messages
@@ -171,15 +144,14 @@ def register_chat_routes(app: FastAPI) -> None:
         session: SessionDep,
         conversation_id: ConversationIdPath,
     ) -> ConversationSummary:
-        """侧栏重命名用。不重写消息，所以也不该走 PUT。"""
+        """只改标题，不重写消息。"""
         conversation = await store.rename_conversation(
             session, conversation_id, title=payload.title.strip()
         )
         if conversation is None:
             raise ConversationNotFoundError(f"会话不存在: {conversation_id}")
         await session.commit()
-        # 重命名只改了标题，条数/预览去数据库现取一次比在 Python 里算更可靠
-        # （这次请求之前可能还有别的客户端刚存过消息）。
+        # 条数/预览现取一次：本次请求之前可能有别的客户端刚存过消息。
         summary = await store.summary_of(session, conversation_id)
         if summary is None:  # pragma: no cover - 刚 flush 过，不可能在这里消失
             raise ConversationNotFoundError(f"会话不存在: {conversation_id}")

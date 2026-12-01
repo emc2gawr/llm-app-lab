@@ -1,16 +1,6 @@
 /**
- * 调试场：直接打 `/v1/chat/completions` 的只读调试台。
- *
- * 为什么需要它：`/v1/extract` 与各种模型参数在控制台里一直没有入口，
- * 每次验证只能 curl；这个页面把「选模型 → 填提示词 → 看原始结果」收在一处。
- *
- * 三条边界写在这里，免得以后被改坏：
- * 1. **每次发送都是真实调用**，会计入 `data/usage.sqlite3` 与账单 —— 页面上明写。
- * 2. **不经过聊天页的会话逻辑**：不落库、不带历史、不注入压缩摘要。它调的就是
- *    裸接口，否则「调试」两个字没意义。
- * 3. **原始请求体可见**：管理员页面，展示的是请求结构而不是密钥（密钥在后端）。
- *
- * 没做（后续可选）：`/v1/extract` 的第二个 tab；多轮历史；保存为用例。
+ * 调试场：直接打 `/v1/chat/completions` 的调试台，把「选模型 → 填提示词 → 看原始结果」收在一处。
+ * 每次发送都是真实调用（计入 usage 与账单）；不走聊天页会话逻辑：不落库、不带历史、不注入压缩摘要。
  */
 
 import { useEffect, useRef, useState } from "react"
@@ -98,8 +88,7 @@ export function PlaygroundPage() {
     const messages = buildMessages()
     const parsedTemperature = Number(temperature)
     const parsedMaxTokens = maxTokens.trim() === "" ? null : Number(maxTokens)
-    // 非数字 / 负数都当「没填」：后端对 temperature 有 [0,2] 的夹取，但把 `NaN`
-    // 序列化成 `null` 比让 Pydantic 回一个 422 更符合「调试台尽量宽容」的定位。
+    // 非数字 / 负数都当「没填」：序列化成 null 比让后端回 422 更符合调试台的宽容定位。
     const payload = {
       model: model === "" ? null : model,
       messages,

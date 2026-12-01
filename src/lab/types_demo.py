@@ -1,17 +1,6 @@
-"""W1-D1：类型注解练习。
+"""类型注解练习：TypedDict / dataclass / Generic / Protocol / Union。
 
-把一段「能跑但没类型」的数据处理脚本，重构成有类型、有函数拆分、有 docstring 的模块。
-
-覆盖的知识点：
-- TypedDict       : 描述「一行原始数据」的形状（只给类型检查器看）
-- dataclass      : 领域对象（带方法、默认值）
-- Generic        : 对任意类型都成立的工具函数
-- Protocol       : 轻量接口，为 W1-D5 的多 provider 抽象打地基
-- Optional/Union : 处理「可能没有」和「两种类型之一」
-
-跑法：
-    uv run python -m lab.types_demo
-"""
+跑法: uv run python -m lab.types_demo"""
 
 from __future__ import annotations
 
@@ -19,20 +8,12 @@ from dataclasses import dataclass
 from typing import Protocol, TypedDict, runtime_checkable
 
 
-# ---------------------------------------------------------------------------
-# 1) TypedDict：描述「一行原始数据」长什么样
-#    运行时不校验，只是告诉类型检查器（mypy）每个键是什么类型。
-# ---------------------------------------------------------------------------
 class RawRow(TypedDict):
-    name: str  # 学生姓名
-    score: int  # 分数（0-100）
-    tags: list[str]  # 标签，比如 ["math", "cs"]
+    name: str
+    score: int
+    tags: list[str]
 
 
-# ---------------------------------------------------------------------------
-# 2) dataclass：需要「对象 + 方法 + 默认值」时用它
-#    和 TypedDict 的分工：TypedDict 描述字典形状；dataclass 造真正能带行为的对象。
-# ---------------------------------------------------------------------------
 @dataclass
 class Student:
     name: str
@@ -48,10 +29,6 @@ class Student:
         return f"{self.name}({self.score})"
 
 
-# ---------------------------------------------------------------------------
-# 3) Generic：写「对任意类型都成立」的工具函数
-#    3.12 的 PEP 695 语法：方括号里声明类型参数 T，函数自动变成泛型。
-# ---------------------------------------------------------------------------
 def first[T](items: list[T]) -> T | None:
     """返回列表第一个元素；空列表返回 None。"""
     return items[0] if items else None
@@ -64,16 +41,11 @@ def chunk[T](items: list[T], size: int) -> list[list[T]]:
     return [items[i : i + size] for i in range(0, len(items), size)]
 
 
-# ---------------------------------------------------------------------------
-# 4) Protocol：结构化的「接口」
-#    只要对象有 complete(prompt)->str 这个方法，就算满足 ChatProvider，
-#    不需要显式继承 —— 这正是 W1-D5 里三个 provider 的统一抽象方式。
-# ---------------------------------------------------------------------------
 @runtime_checkable  # 加它才能用 isinstance 做运行时判断
 class ChatProvider(Protocol):
     def complete(self, prompt: str) -> str:
         """给一段提示，返回模型回复。"""
-        ...  # 方法体用 ... 占位（Protocol 的惯用写法）
+        ...
 
 
 class MockProvider:
@@ -84,9 +56,6 @@ class MockProvider:
         return f"[mock] 收到：{prompt}"
 
 
-# ---------------------------------------------------------------------------
-# 5) 带完整注解的业务函数（每个都有参数注解 + 返回值注解 + docstring）
-# ---------------------------------------------------------------------------
 def parse_rows(rows: list[RawRow]) -> list[Student]:
     """把原始行转成 Student 对象；分数越界（<0 或 >100）的行直接丢弃。"""
     students: list[Student] = []
@@ -123,9 +92,6 @@ def to_id(value: int | str) -> int:
     return int(value)
 
 
-# ---------------------------------------------------------------------------
-# 6) 入口：造点样例数据跑一遍
-# ---------------------------------------------------------------------------
 def main() -> int:
     raw: list[RawRow] = [
         {"name": "alice", "score": 92, "tags": ["math"]},

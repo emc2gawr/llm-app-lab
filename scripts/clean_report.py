@@ -1,20 +1,6 @@
-"""D3：在真实语料上量"清洗前 → 清洗后"的变化（不连数据库、不调模型、不花钱）。
+"""在真实语料上量「清洗前 → 清洗后」的变化（不连数据库、不调模型、不花钱）。
 
-为什么要有这个脚本：
-
-    清洗规则全是启发式（去页眉靠 bbox + 重复、标题靠正则），单测只能证明"规则按预期跑"，
-    证明不了"在真实中文公文上删对了"。这个脚本把每份文件的四个数字摊开：
-
-        字符降幅 —— 降太多往往是误删正文，降太少往往是没有页眉可删（或者规则没命中）
-        删块     —— 页眉页脚页码 + 清洗后为空的块
-        合并     —— 硬换行合并次数（PDF 一份 40 页公文通常几百次）
-        表格/标题 —— 转成 Markdown 的表格数、推断出层级的标题数
-
-    第四列以后全部来自 `CleanStats`，和单测断言的是同一份数据 —— 报告里的数字不是手数的。
-
-用法：
-    uv run python scripts/clean_report.py --dir /mnt/e/learn/_corpus --recursive
-"""
+用法: uv run python scripts/clean_report.py --dir /mnt/e/learn/_corpus --recursive（只打印统计，不写库）"""
 
 from __future__ import annotations
 

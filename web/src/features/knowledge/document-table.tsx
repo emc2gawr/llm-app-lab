@@ -1,46 +1,4 @@
-/**
- * 知识库文档列表。
- *
- * 表回答"这份文档是什么、能不能被检索到"：文档 / 状态 / 分块 / 大小 /
- * 入库时间 / 操作。
- *
- * ## 为什么列从八列收到六列
- *
- * 这一页现在是 52rem 的窄列（`knowledge-page.tsx`），宽表和窄列不能同时
- * 成立：八列挤在 832px 里，每列都只剩一个字宽。所以按控制台的常规做法
- * 折列 —— 分块/大小在 `sm` 以下、入库时间在 `md` 以下折进文件名下面那一行
- * （`font-mono text-[11px] tabular-nums`），宽屏再展开。
- *
- * 「类型」和「页数」两列**没有丢信息**，只是换了位置：类型在文件名 `title`
- * 里（`display_name` 本身就带后缀），页数进了折叠行与 `title`。它们本来就是
- * "顺带看一眼"的信息，不该各占一列。
- *
- * ## 为什么这里用 `ui/table` 而不是 ReUI 的 `data-grid`
- *
- * 查过 ReUI 的 `data-grid`（TanStack Table 封装），结论是不换：
- *
- * 1. 它自己的 API 文档 `whenNotToUse` 头一条就是「短静态列表、不需要排序
- *    分页 → 用 `table`，不要用 `data-grid`」。这一页现在是 22 份文档、
- *    无排序无分页，正好落在那句里。
- * 2. 成本高且不是一次性的：它要拉 `@base-ui/react`、`@dnd-kit/*`、
- *    `@tanstack/react-table`、`react-virtual` 共 8 个包，带 12 个源文件，
- *    还额外要求装 `ui/popover.tsx`。
- * 3. 最要紧的一条：它的 `registryDependencies` 强制装 `@reui/badge`，而那个
- *    Badge 的配色依赖 `--success` / `--warning` / `--info` / `--invert` /
- *    `--focus` 五个 token —— 本项目 `index.css` 里这些 token 一个都没有，
- *    而它们在禁止修改的清单里。装上之后状态徽章会是透明底或黑字，属于
- *    「看着装上了、其实在说假话」的问题。
- *
- * 状态列用 chip 的淡底 + 同色系文字（与设计稿的 `chip-ok` / `chip-live` /
- * `chip-bad` / `chip-neutral` 同一套配方）：底色只到 6~8% 透明度，扫一眼能
- * 分出色系，但整列仍然是"一片浅灰"，不会比文件名更响。
- *
- * ## 一个刻意的取舍：确认对话框里写清"不删磁盘文件"
- *
- * 删除不碰磁盘原文件。这个语义如果只写在代码注释里，用户点"确认删除"时
- * 会默认"文件也没了"，之后去找文件找不到就会怀疑是 bug。所以那句话
- * 直接进了对话框正文。
- */
+/** 知识库文档列表；删除只移除索引，不动磁盘原文件。 */
 
 import { FileTextIcon, Loader2Icon, Trash2Icon } from "lucide-react"
 
@@ -82,7 +40,6 @@ function formatUploadedAt(value: string): string {
   return `${pad2(date.getMonth() + 1)}-${pad2(date.getDate())} ${pad2(date.getHours())}:${pad2(date.getMinutes())}`
 }
 
-/** 完整时间：列表里省掉的年份在这里补回来。 */
 function formatUploadedAtFull(value: string): string {
   const date = new Date(value)
   if (Number.isNaN(date.getTime())) {
@@ -98,16 +55,7 @@ function formatUploadedAtFull(value: string): string {
   })
 }
 
-/**
- * 状态 → 文案 + 色调。
- *
- * 库里现在 22 份全是 `indexed`，但 `documents.status` 的取值域是
- * `pending / parsing / parsed / indexed / failed` —— 解析中途的文档也会
- * 出现在列表里，直接显示英文枚举值等于把内部状态漏给用户。
- *
- * 认不出的状态原样显示，而不是统一显示「未知」：将来后端加了新状态，
- * 这一行至少能让人看到它叫什么，而不是把问题藏起来。
- */
+/** `documents.status` 五档 → 文案；认不出的状态原样显示，不统一显示「未知」。 */
 type StatusTone = "ok" | "live" | "neutral" | "bad"
 
 const STATUS_TEXT: Record<string, { label: string; tone: StatusTone }> = {
@@ -122,7 +70,6 @@ function statusOf(status: string): { label: string; tone: StatusTone } {
   return STATUS_TEXT[status] ?? { label: status, tone: "neutral" }
 }
 
-/** 状态 chip 的四档配色：淡底 + 同色系文字，与设计稿的 chip 同一套配方。 */
 const STATUS_TONE_CLASS: Record<StatusTone, string> = {
   ok: "bg-emerald-500/[0.08] text-emerald-600 dark:text-emerald-400",
   live: "bg-blue-500/[0.08] text-blue-600 dark:text-blue-400",
@@ -144,17 +91,9 @@ function StatusChip({ status }: { status: string }) {
   )
 }
 
-/**
- * 列宽与对齐。
- *
- * 字号、字色、行悬停、行分隔线全部由 `ui/table` 统一给（表头 11px 弱化、
- * 单元格 13px、行 hover 前景 3%、`border-b border-border/60`），这里只声明
- * 这一页真正独有的东西：哪些列在窄屏折起来、数字列右对齐。
- * 本地再写一遍边框会和基元打架（实测圆角容器的行 hover 会被切成方角）。
- */
 const numericCell = "text-right tabular-nums"
 
-/** 窄屏折叠的列：表头与单元格共用同一串断点，避免两处写歪。 */
+/** 窄屏折叠的列：表头与单元格共用同一串断点。 */
 const hideBelowSm = "hidden sm:table-cell"
 const hideBelowMd = "hidden md:table-cell"
 
@@ -164,7 +103,7 @@ export function DocumentTable({
   onDelete,
 }: {
   documents: DocumentListItem[]
-  /** 正在删的那份；同一次只允许一个删除在飞，避免连点造成两条并发请求。 */
+/** 正在删的那份；同一次只允许一个删除在飞，避免连点并发。 */
   deletingId: string | null
   onDelete: (item: DocumentListItem) => void
 }) {
@@ -178,9 +117,6 @@ export function DocumentTable({
   }
 
   return (
-    // `overflow-hidden` + 圆角 + 一圈细边框：整张表是一张"纸"，
-    // 行悬停底色被圆角裁掉，不会在四角露出方角。内层 `Table` 自带的
-    // `overflow-x-auto` 负责窄屏横向滚动，两层互不干扰。
     <div className="overflow-hidden rounded-2xl border border-border/60 bg-background dark:bg-popover">
       <Table>
         <TableHeader>
@@ -205,8 +141,6 @@ export function DocumentTable({
             const pages = formatInt(item.page_count)
             const chunks = formatInt(item.chunk_count)
             const uploadedAt = formatUploadedAt(item.created_at)
-            // 窄屏折叠行：只在这几列被藏起来的宽度下出现（`sm:hidden`），
-            // 所以宽屏不会重复显示同一组数字。
             const foldMeta = [
               `${pages} 页`,
               `${chunks} 块`,
@@ -250,8 +184,7 @@ export function DocumentTable({
                     numericCell,
                     hideBelowSm
                   )}
-                  // null = 原文件已不在磁盘上。显示 `—` 而不是 `0 B`：
-                  // 0 B 是个"文件是空的"的断言，而这里只是"查不到"。
+                  // null = 原文件已不在磁盘上；显示 `—` 而不是 `0 B`，别把「查不到」说成「空文件」。
                   title={item.size_bytes === null ? "原文件不在磁盘上" : undefined}
                 >
                   {sizeText}
@@ -273,8 +206,7 @@ export function DocumentTable({
                         size="icon-sm"
                         className="text-muted-foreground hover:text-red-600 dark:hover:text-red-400"
                         disabled={deletingId !== null}
-                        // 图标按钮没有可见文字，可访问名必须显式给 ——
-                        // 否则读屏会把这一列读成一串"按钮"。
+                        // 图标按钮无可见文字，可访问名必须显式给。
                         aria-label="删除"
                         title="删除"
                       >

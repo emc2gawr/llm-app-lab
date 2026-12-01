@@ -4,14 +4,7 @@ import { ApiError, type BalanceConfigPublic } from "@/lib/api"
 export const PROVIDER_ID_PATTERN = /^[a-z][a-z0-9-]{0,31}$/
 
 /**
- * 错误 → 一句能读的话。
- *
- * 后端统一错误体是 `{error: {code, message, request_id, detail}}`：**`message`
- * 才是给人看的完整句子**（「API 地址必须以 http:// 或 https:// 开头」），
- * `detail` 是附加数据 —— 422 时常常只是出问题的那个值（`"not-a-url"`）或
- * Pydantic 的字段清单。这里一律用 `displayMessage`（它还会把 internal_error /
- * config_error 遮蔽成「服务内部错误，已记录」，不泄漏实现细节）。
- *
+ * 错误 → 一句能读的话：用 `displayMessage`（`message` 才是给人看的完整句子，422 的 `detail` 常常只是那个字段值）。
  * 别改回「422 取 detail」：真机上那只会在表单底下显示一个光秃秃的字段值。
  */
 export function messageOf(error: unknown): string {
@@ -47,11 +40,8 @@ export function mergeModels(current: string[], extra: string[]): string[] {
 }
 
 /**
- * 两份余额配置是否等价。
- *
- * 用来判断编辑时「这组字段到底动没动」：等价就不在 PATCH 里带 `balance`，
- * 让后端的「不传 = 保持」生效。`url`/`path` 只在 custom 下有意义，缺省按空串
- * 比；`per_unit` 缺省按 1 比（旧配置可能没有这个字段）。
+ * 两份余额配置是否等价：等价就不在 PATCH 里带 `balance`，让后端「不传 = 保持」生效。
+ * `url`/`path` 缺省按空串比，`per_unit` 缺省按 1 比（旧配置可能没有这个字段）。
  */
 export function sameBalanceConfig(
   left: BalanceConfigPublic | null,

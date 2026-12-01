@@ -1,31 +1,6 @@
-"""用量历史落盘（D1）：每一次成功调用都留一行，重启不丢。
+"""用量历史落盘：每次成功调用一行，只增不改，重启不丢（SQLite）。
 
-## 为什么要有它
-
-`lab.core.usage.UsageLedger` 是**进程内**账本：deque 上限 1000 条、进程一退就
-归零。它回答的是"这个进程现在干了多少活"，适合仪表盘；但"上周三那次超时是
-哪家渠道"这类问题它答不了 —— 重启一次，历史就没了。管理台的日志页要的正是
-后者，所以这里再加一层只增不改的落盘。
-
-## 为什么是 SQLite，不是 Postgres
-
-和 `lab.audit` 同一个理由（那个模块的文件头写了三条），这里只说新增的一条：
-用量历史是**高频写、低频读**的追加流。Postgres 连接池 + 迁移那一套对
-"每来一次模型调用就写一行"来说太重，而 SQLite 单文件写入没有连接池这一层。
-代价是并发写要靠 `busy_timeout` 顶着，所以下面用了和审计一样的
-"每次新连接 + WAL + NORMAL 同步"。
-
-## 为什么写入绝不抛异常
-
-调用点在 `UsageLedger.record()` 里，也就是"上游已经答完、账已经算完"之后。
-这时候抛出去，用户看到的是"聊天失败"，而其实聊天成功了 —— 和审计那边
-完全一样的坑。
-
-## 保留期
-
-30 天（`RETENTION_DAYS`）。清理**随写入顺手做**（每 200 条一次），不再单独
-起定时任务：一次 DELETE 走 `created_at` 索引，成本远低于一个常驻线程，
-而且"写的时候顺便删旧的"不会漏。
+写入绝不抛异常；保留期默认 30 天（`USAGE_RETENTION_DAYS`），清理随写入顺手做（每 200 条一次）。
 """
 
 from __future__ import annotations
@@ -46,11 +21,10 @@ from lab.paths import app_data_dir
 
 logger = get_logger("lab.usage")
 
-#: 历史保留天数。改它只影响**以后**写入时的清理，已经超期的行下一次写入就会被删。
+#: 历史保留天数；改它只影响以后写入时的清理。
 RETENTION_DAYS: Final[int] = 30
 
-#: 查询默认条数与上限。上限压得比审计低（500 → 200），因为这里一行更宽、
-#: 界面一页最多也就展示 100 条，再多只是浪费带宽。
+#: 查询默认条数与上限；上限 200 因为一行更宽、界面一页最多展示 100 条。
 DEFAULT_LIMIT: Final[int] = 50
 MAX_LIMIT: Final[int] = 200
 
@@ -85,11 +59,7 @@ CREATE INDEX IF NOT EXISTS ix_usage_events_route    ON usage_events (route);
 
 
 class _RecordLike(Protocol):
-    """结构化的入参：只要这几个字段。
-
-    用 `Protocol` 而不是 import `core.usage.UsageRecord`，是因为 `core.usage`
-    要 import 本模块（记账时顺手落盘），反过来 import 就成环了。
-    """
+    """结构化入参：只要这几个字段。用 Protocol 而不是 import `core.usage`，避免循环依赖。"""
 
     @property
     def request_id(self) -> str | None: ...
@@ -124,11 +94,7 @@ class _RecordLike(Protocol):
 
 @dataclass(frozen=True)
 class UsageEvent:
-    """一条历史调用。字段与 `core.usage.UsageRecord` 对齐，另加 `id` 与 `at`。
-
-    `at` 存 UTC ISO-8601（和审计一致）：本地时区存进去，换台机器看同一份
-    历史就会差几小时，而"什么时候"正是这张表第一重要的事。
-    """
+    """一条历史调用；字段与 `core.usage.UsageRecord` 对齐，另加 `id` 与 `at`（UTC ISO-8601）。"""
 
     at: str
     created_at: float
@@ -165,10 +131,7 @@ class UsageEvent:
 
 
 def database_path() -> Path:
-    """历史库位置。**函数不是常量**：测试靠 monkeypatch 它指到 tmp_path。
-
-    与 `audit.database_path()` / `workspace.settings_path()` 同一个约定。
-    """
+    """历史库位置；**函数不是常量**，测试靠 monkeypatch 它指到 tmp_path。"""
     return app_data_dir() / "usage.sqlite3"
 
 
@@ -244,12 +207,9 @@ def query(
     limit: int = DEFAULT_LIMIT,
     before_id: int | None = None,
 ) -> list[UsageEvent]:
-    """按条件查历史，**最新的在前**。
+    """按条件查历史，**最新的在前**；`before_id` 是游标分页。
 
-    `before_id` 是游标分页：这张表只增不减，`OFFSET` 越翻越慢，而
-    "给我 id 小于 N 的下一批"在自增主键上是索引直查。
-    筛选一律用等值/范围（不做 `LIKE` 模式匹配）：`model` 里的 `_` `/` `.`
-    在 `LIKE` 里全是陷阱，而这几列本来就是有限枚举。
+    筛选一律等值/范围（不做 LIKE 模式匹配）：`model` 里的 `_` `/` `.` 在 LIKE 里全是陷阱。
     """
     clauses: list[str] = []
     params: list[Any] = []
@@ -312,11 +272,9 @@ def total(
     since: float | None = None,
     until: float | None = None,
 ) -> int:
-    """历史条数（分页上的"总计"）。筛选条件与 `query()` 保持一致。
+    """历史条数（分页上的「总计」），筛选条件必须与 `query()` 一致。
 
-    必须是同一套 WHERE：分页上「总计 N」与「这一页」如果按不同条件算，
-    用户会看到「总计 5 条，但筛选后一页只有 2 条且没有下一页」这种自相矛盾。
-    查询失败按 0 处理，不抛。
+    两处按不同条件算，用户会看到「总计 5 条，但这一页只有 2 条且没有下一页」这种自相矛盾。失败按 0。
     """
     clauses: list[str] = []
     params: list[Any] = []
@@ -343,11 +301,9 @@ def total(
 
 
 def cleanup(*, days: int | None = None) -> int:
-    """删掉超过保留期的行，返回删除条数。`days <= 0` 表示不清理。失败按 0 处理，不抛。
+    """删掉超过保留期的行，返回删除条数；`days <= 0` 表示不清理。失败按 0 处理，不抛。
 
-    不传 `days` 时读配置 `USAGE_RETENTION_DAYS`（默认 30 天 —— 和写死常量时一致，
-    所以升级本身不改变行为）。改配置不需要重启进程的话术在这里不成立：这个值在
-    **每次写入顺手清理时**才被读，Settings 是 lru_cache 的，改 `.env` 仍需重启。
+    不传 `days` 时读 `USAGE_RETENTION_DAYS`（默认 30 天，与旧常量一致）；Settings 是 lru_cache 的，改 `.env` 仍需重启。
     """
     if days is None:
         days = get_settings().usage_retention_days

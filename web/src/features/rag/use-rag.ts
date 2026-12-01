@@ -1,17 +1,4 @@
-/**
- * RAG 三个区块的数据钩子：上传 / 检索 / 问答。
- *
- * 三个钩子刻意彼此独立 —— **一个区块失败不影响另外两个**。
- * 检索挂了不该把刚上传成功的文档结果清掉，问答挂了也不该让命中列表消失；
- * 老页面的 `#rag-*-status` 就是各管各的，这里保持同样的隔离。
- *
- * 共同的三个细节：
- * 1. 初始态一律是 `idle`，不在 effect 里 setState 进 loading（会触发
- *    `react/set-state-in-effect`，而且多一次无谓渲染）；
- * 2. 每次请求带 AbortController，卸载时 abort，`aborted` 错误静默丢弃；
- * 3. 断连（`network_error`）时通过 `reportHealth` 纠正左下角的后端状态 ——
- *    否则页面说「连不上」、侧栏还说「已连接」，跟模块 3 修过的是同一个毛病。
- */
+/** RAG 三个区块的数据钩子（上传 / 检索 / 问答，彼此独立，一个失败不影响另外两个）；初始态 idle，请求带 AbortController，`aborted` 静默丢弃，`network_error` 上报健康度。 */
 
 import { useCallback, useEffect, useRef, useState } from "react"
 
@@ -56,9 +43,6 @@ function asApiError(error: unknown, fallback: string): ApiError {
   return new ApiError("internal_error", fallback)
 }
 
-// ---------------------------------------------------------------------------
-// ① 上传
-// ---------------------------------------------------------------------------
 
 export type UploadState =
   | { phase: "idle" }
@@ -66,13 +50,7 @@ export type UploadState =
   | { phase: "done"; result: DocumentOut }
   | { phase: "error"; error: ApiError }
 
-/**
- * 文档上传。
- *
- * `history` 只是本页会话内的记录：后端没有「列文档」的接口
- * （`/v1/documents` 只有 POST），所以这里不假装能列出语料库。
- * 它存在的意义是让同一文件连传两次时能当场看到 `created` 从 true 变 false。
- */
+/** 文档上传；`history` 只是本页会话记录（后端没有列文档接口），用来看到 `created` 由 true 变 false。 */
 export function useUpload() {
   const { reportHealth } = useAppState()
   const [state, setState] = useState<UploadState>({ phase: "idle" })
@@ -119,9 +97,6 @@ export function useUpload() {
   return { state, history, upload, reset }
 }
 
-// ---------------------------------------------------------------------------
-// ② 检索
-// ---------------------------------------------------------------------------
 
 export type SearchState =
   | { phase: "idle" }
@@ -184,9 +159,6 @@ export function useSearch() {
   return { state, run, reset }
 }
 
-// ---------------------------------------------------------------------------
-// ③ 问答
-// ---------------------------------------------------------------------------
 
 export type AskState =
   | { phase: "idle" }
@@ -194,18 +166,7 @@ export type AskState =
   | { phase: "ready"; data: AskResponse }
   | { phase: "error"; error: ApiError }
 
-/**
- * 带引用的问答。
- *
- * `model` 参数只影响**生成**：检索用的 embedding 模型在入库时就定了，
- * 不在这个请求里（见 `GET /v1/index-info`）。前端把它单独传进来而不是塞进
- * `RagParams`，是因为检索页也要用 `RagParams`，而检索页没有生成段。
- *
- * `sessionId` 的三个约定（照抄 `page.py:974-981` 的客户端契约）：
- * - 每轮请求都带上它，为空时后端按单轮处理；
- * - 成功回来后 `sessionId = body.session_id || 旧值` —— 后端会在第一轮生成；
- * - 「新会话」把它清空，多轮与单轮的切换就靠这一个按钮。
- */
+/** 带引用的问答：`model` 只影响生成（检索 embedding 入库时就定了）；`sessionId` 每轮带上，成功后退回 `body.session_id || 旧值`，「新会话」清空。 */
 export function useAsk() {
   const { reportHealth } = useAppState()
   const [state, setState] = useState<AskState>({ phase: "idle" })
@@ -237,9 +198,7 @@ export function useAsk() {
             mode: params.mode,
             rerank: params.rerank,
             session_id: sessionId,
-            // 空串 → 不传，后端用默认部署。第三参是「生成段用谁」，
-            // 与 params 里的检索参数不是一类东西：检索参数两页共享，
-            // 生成模型是问答页自己的选择。
+            // 空串 → 不传，后端用默认部署；生成模型与 params 里的检索参数不是一类东西。
             model: model || null,
           },
           controller.signal

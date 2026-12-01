@@ -1,18 +1,6 @@
 /**
- * 仪表盘的数据接线。
- *
- * 为什么不复用设置里的 `useUsageData()`：那个 hook 会 `reportHealth()`、出错时
- * 还要 `openSettings("token")` —— 都是聊天页 `AppStateProvider` 的能力。
- * 控制台是独立入口，没有那个 Provider，直接复用会在运行时抛错。
- * 所以这里只抄「并行取、分类处理、可取消」这套骨架，数据形状保持一致，
- * 好让 `UsageKpiStrip` / `UsageCharts` / `UsageBalance` 这些纯展示组件直接复用。
- *
- * ## 必选与旁路
- *
- * 必选：`/admin/usage`、`/admin/resilience` —— 拉不到就是这一页坏了。
- * 旁路：`/admin/balance`、`/admin/audit/stats`、`/metrics` —— 拉不到降级成 null，
- * 在对应小节的标题旁边写「暂不可用」，而不是把整页打成错误态。
- * 理由同设置里的余额：旁路信息失败不该让人连 KPI 都看不了。
+ * 仪表盘数据接线：`/admin/usage`、`/admin/resilience` 必选，balance/audit/metrics 旁路降级 null；
+ * 不复用 `useUsageData()`，它依赖控制台没有的 `AppStateProvider`。
  */
 
 import { useCallback, useEffect, useState } from "react"
@@ -31,12 +19,7 @@ import {
 } from "@/lib/api"
 import { parseHttpMetrics, type HttpMetrics } from "@/lib/prometheus"
 
-/**
- * `recent` 要多少条。
- *
- * 与设置里的用量面板取同一个值：200 条是「够画走势又不至于让响应变大」的折中。
- * 少了曲线只有 20 个点看不出趋势，多了每次刷新都在传一份越来越长的明细。
- */
+/** 与设置里的用量面板同值：够画走势，又不至于让响应变大。 */
 const RECENT_LIMIT = 200
 
 export type DashboardData = {
@@ -56,7 +39,7 @@ export type DashboardState =
   | { phase: "error"; error: ApiError }
 
 export function useDashboardData() {
-  // 初值即 loading：effect 里不必再 setState 一次（同 `useUsageData` 的理由）。
+  // 初值即 loading，effect 里不必再 setState。
   const [state, setState] = useState<DashboardState>({ phase: "loading" })
   const [nonce, setNonce] = useState(0)
 
@@ -106,7 +89,7 @@ export function useDashboardData() {
   }, [nonce])
 
   const refresh = useCallback(() => {
-    // 在事件回调里切态：点一下立刻回骨架屏，而不是等新数据回来才知道点到了。
+    // 点一下立刻回骨架屏，不等新数据回来。
     setState({ phase: "loading" })
     setNonce((current) => current + 1)
   }, [])

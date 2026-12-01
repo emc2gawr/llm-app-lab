@@ -1,29 +1,4 @@
-/**
- * ③ 问答区块：带强制引用的 RAG 答案。
- *
- * 这一块的核心不是"显示答案"，而是**把三种拒答与两种元信息显性化**：
- *
- * | 字段 | 含义 | 视觉 |
- * |---|---|---|
- * | `abstained` | 低置信，**根本没调模型**（provider="none"、tokens=0、citations=[]） | 中性提示 + 原因 |
- * | `uncited`   | 答了，但正文一个有效引用都没有 | 警告条 |
- * | `no_evidence` | 模型自陈「资料不足」，但答案与引用仍然保留 | 警告条 |
- *
- * 三者可以同时为真（实测就出现过 `uncited && no_evidence`），所以这里用
- * 一组可叠加的提示条，而不是三选一的分支。
- *
- * ## 2026-11-15：composer + 平铺引用
- *
- * - **输入是一块 composer**（设计稿同款）：`rounded-2xl` 细边框的一张纸，
- *   上半是输入文字，下半是工具行（top-k / 精排 / 模型 / 发送）。原来输入框、
- *   参数栏、提交按钮各占一行，像三行表单；composer 把"我在问什么"和
- *   "按什么参数问"收进同一个盒子 —— 它们是同一次提交的两半。
- * - **引用行是平铺行**（`divide-y` + 上下 `border-y`），不是卡片。理由和
- *   检索结果一样：引用要按编号一条条读下来，卡片会把它们切碎。
- *
- * 生成中的等待态、三种拒答提示、成本元信息全部原样保留 —— 它们是这一页
- * 的取证材料，去掉等于把"这个答案凭什么可信"藏起来。
- */
+/** ③ 问答区块：带强制引用；`abstained`（低置信没调模型）、`uncited`（答了但无有效引用）、`no_evidence`（模型自陈资料不足）可同时为真，提示条叠加。 */
 
 import { useState } from "react"
 import {
@@ -54,15 +29,12 @@ import { useAsk } from "@/features/rag/use-rag"
 import type { RagParams } from "@/features/rag/use-rag"
 import { cn } from "cn"
 
-/** 次级小药丸（示例、展开原文、同页上下文、新会话）。 */
 const quietPill =
   "inline-flex h-6 shrink-0 items-center gap-1 rounded-full px-2 text-[11px] font-medium text-muted-foreground transition-colors duration-200 hover:bg-foreground/[0.06] hover:text-foreground motion-reduce:transition-none disabled:pointer-events-none disabled:opacity-50"
 
-/** composer 里的输入：剥掉 textarea 自己的底色/边框/圆角/聚焦环。 */
 const bareComposerInput =
   "min-h-0 resize-none overflow-y-auto border-0 bg-transparent px-2 py-1.5 text-[13.5px] leading-relaxed text-foreground shadow-none placeholder:text-muted-foreground/60 hover:bg-transparent focus-visible:bg-transparent focus-visible:ring-0 md:text-[13.5px] dark:bg-transparent dark:hover:bg-transparent dark:focus-visible:bg-transparent"
 
-/** 发送键：实心前景色圆键，一眼是"这一页唯一的主动作"。 */
 const sendButton =
   "grid size-7 shrink-0 place-items-center rounded-full bg-foreground text-background transition-[opacity,scale] duration-200 hover:opacity-90 active:scale-[0.96] disabled:pointer-events-none disabled:opacity-40 motion-reduce:transition-none"
 
@@ -79,21 +51,13 @@ export function AskSection({
 }: {
   params: RagParams
   onParamsChange: (next: RagParams) => void
-  /**
-   * 问答实例由 `RagWorkspaceProvider` 持有，不在这里 `useAsk()`：
-   * 「同页上下文」会跳到检索页，实例若挂在本组件里，切走就被卸载，
-   * 答案、轮次、`session_id` 全丢，回来还得重开一轮会话。
-   */
+/** 问答实例由 `RagWorkspaceProvider` 持有：跳走再回来，答案、轮次与 `session_id` 不丢。 */
   ask: ReturnType<typeof useAsk>
   question: string
   onQuestionChange: (next: string) => void
-  /**
-   * 生成段用的模型（空串 = 后端默认部署）。
-   *
-   * 只能选「用哪个模型写字」，不能选 embedding 模型 —— 库里的向量是入库时
-   * 那个模型算的，请求时换模型会让 query 与库里的向量不在同一个空间，
-   * 余弦距离照样给数、照样 200，但排序是噪声。见 `GET /v1/index-info`。
-   */
+/**
+ * 生成段用的模型（空串 = 后端默认部署）。不能换 embedding 模型：会让 query 与库里的向量不在同一空间，排序变噪声。
+ */
   askModel: string
   onAskModelChange: (next: string) => void
   /** 模型目录三态（加载中要禁用选择器）。 */
@@ -107,8 +71,7 @@ export function AskSection({
 
   const loading = state.phase === "loading"
   const canSubmit = question.trim().length > 0 && !loading
-  // 轮次直接读后端返回的 `turn_index`（0 起），显示时 +1。
-  // 自己维护一个计数器会跟后端不一致：拒答、寒暄都可能不推进轮次。
+  // 轮次读后端 `turn_index`（0 起）；自己计数会不一致（拒答、寒暄可能不推进轮次）。
   const turnLabel =
     state.phase === "ready" ? formatInt(state.data.turn_index + 1) : null
 
@@ -251,9 +214,6 @@ export function AskSection({
   )
 }
 
-// ---------------------------------------------------------------------------
-// 答案本体
-// ---------------------------------------------------------------------------
 
 function AnswerView({
   data,
@@ -307,13 +267,7 @@ function AnswerView({
   )
 }
 
-/**
- * 三种拒答语义 + 无效引用。
- *
- * 顺序按"严重程度"排：拒答（没花钱、没答案）在最上，
- * 然后是"答了但没依据"，最后是"引用编号越界"。
- * 每条只说一句人话，不解释后端是什么。
- */
+/** 三种拒答语义 + 无效引用，按严重程度从上到下排列。 */
 function AnswerSignals({ data }: { data: AskResponse }) {
   return (
     <div className="flex flex-col gap-2">
@@ -372,9 +326,7 @@ function AnswerMeta({ data }: { data: AskResponse }) {
   const items: Array<{ label: string; value: string; mono?: boolean }> = [
     { label: "耗时", value: formatMs(data.took_ms) },
     { label: "模式", value: modeLabel(data.mode) },
-    // 三段模型分开显示：检索用的 embedding、精排、生成是三件事，合成
-    // 一个「模型」字段就再也分不清「这个答案是谁写的」和「这段文字是拿谁
-    // 算出来的向量检索到的」。
+    // 检索 embedding / 精排 / 生成是三件事，分开显示；合成一个字段就分不清答案是谁写的。
     {
       label: "索引",
       value:
@@ -401,8 +353,7 @@ function AnswerMeta({ data }: { data: AskResponse }) {
     { label: "输出 token", value: formatInt(data.usage.completion_tokens) },
     { label: "总 token", value: formatInt(data.usage.total_tokens) },
     { label: "成本", value: formatUsd(data.usage.cost_usd) },
-    // 后端 `turn_index` 从 0 开始，而面板标题的「第 N 轮」是 1 起的。
-    // 两处都用 1 起，否则同一次回答会同时出现「第 4 轮」和「轮次 3」。
+    // 后端 `turn_index` 0 起，面板标题「第 N 轮」1 起；两处统一 1 起，避免同一次回答两个说法。
     { label: "轮次", value: formatInt(data.turn_index + 1) },
   ]
 
@@ -427,14 +378,7 @@ function AnswerMeta({ data }: { data: AskResponse }) {
   )
 }
 
-/**
- * 一条引用 = 一条证据行。
- *
- * 结构照设计稿：左边序号块、中间截断的原文 + `文件 · 页 · 小节` 的等宽元信息、
- * 右侧一个指向原文的箭头。「查看同页上下文」的动作仍然保留在行下方 ——
- * 那是旧页面的交互（`page.py:76` 的 hint），也是"从引用回原文"的唯一路径。
- * 这里用 `section || 前 60 字` 当查询词，与旧页面一致。
- */
+/** 一条引用 = 一条证据行；「同页上下文」用 `section || 前 60 字` 当查询词（与旧页面一致）。 */
 function CitationRow({
   citation,
   onSearchSimilar,

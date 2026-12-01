@@ -1,16 +1,6 @@
-/**
- * 数字 / 时间 / 容量的格式化。
- *
- * 为什么单独一个文件：这些规则会被 5 个页面共用，写在页面里必然出现
- * "成本一位页面显示 $0.00、另一位显示 $0.0001234567" 这种不一致。
- * 更实际的原因是 `cost_usd` 的值小到 1e-5 量级，`toFixed(2)` 会把所有
- * 真实成本都显示成 0.00 —— 这个坑必须在一个地方统一堵住。
- */
+/** 数字 / 时间 / 容量的格式化；`cost_usd` 常小到 1e-5，`toFixed(2)` 会把它显示成 $0.00。 */
 
-/**
- * 美元金额。成本量级从 1e-7 到 1 都有，所以精度按大小自适应：
- * 固定 2 位小数会把一次真实调用显示成 `$0.00`，等于把成本信息抹掉。
- */
+/** 美元金额；精度按量级自适应（成本可低至 1e-7，固定 2 位会显示成 `$0.00`）。 */
 export function formatUsd(value: number | null | undefined): string {
   if (value === null || value === undefined || !Number.isFinite(value)) {
     return "—"
@@ -31,7 +21,7 @@ export function formatUsd(value: number | null | undefined): string {
   return `$${value.toFixed(8)}`
 }
 
-/** 完整精度，用于 tooltip / 明细表，避免"页面显示 0 但账单不为 0"。 */
+/** 完整精度，用于 tooltip / 明细表。 */
 export function formatUsdExact(value: number | null | undefined): string {
   if (value === null || value === undefined || !Number.isFinite(value)) {
     return "—"
@@ -39,7 +29,7 @@ export function formatUsdExact(value: number | null | undefined): string {
   return `$${value.toFixed(10)}`
 }
 
-/** 毫秒 → `123 ms` / `1.23 s`。超过 1 分钟也继续用秒，运维场景下秒更直观。 */
+/** 毫秒 → `123 ms` / `1.23 s`；超过 1 分钟也继续用秒。 */
 export function formatMs(value: number | null | undefined): string {
   if (value === null || value === undefined || !Number.isFinite(value)) {
     return "—"
@@ -52,7 +42,7 @@ export function formatMs(value: number | null | undefined): string {
 
 const INT_FORMATTER = new Intl.NumberFormat("en-US")
 
-/** 整数带千分位。固定 en-US，避免不同浏览器 locale 导致表格宽度跳动。 */
+/** 整数带千分位；固定 en-US，避免 locale 变化导致表格宽度跳动。 */
 export function formatInt(value: number | null | undefined): string {
   if (value === null || value === undefined || !Number.isFinite(value)) {
     return "—"
@@ -60,7 +50,7 @@ export function formatInt(value: number | null | undefined): string {
   return INT_FORMATTER.format(Math.round(value))
 }
 
-/** 大数字缩写：`1.2k` / `3.4M`。只用于 KPI 卡这种空间紧张的位置。 */
+/** 大数字缩写 `1.2k` / `3.4M`，只用于空间紧张的 KPI 卡。 */
 export function formatCompact(value: number | null | undefined): string {
   if (value === null || value === undefined || !Number.isFinite(value)) {
     return "—"
@@ -75,10 +65,7 @@ export function formatCompact(value: number | null | undefined): string {
   return `${(value / 1_000_000).toFixed(1)}M`
 }
 
-/**
- * 比例 → 百分比。**入参是 0–1 的比例**，不是已经乘过 100 的数。
- * 这样调用处永远写 `formatPct(rerank.overlap)`，不需要在调用点想"这个字段是不是百分比"。
- */
+/** 比例（0–1，不是已乘 100 的数）→ 百分比。 */
 export function formatPct(
   value: number | null | undefined,
   digits = 1
@@ -89,7 +76,7 @@ export function formatPct(
   return `${(value * 100).toFixed(digits)}%`
 }
 
-/** 0–1 的比例转成 `Progress` 需要的 0–100，并夹在合法区间内。 */
+/** 比例 → `Progress` 需要的 0–100，并夹在合法区间内。 */
 export function toProgressValue(
   value: number | null | undefined,
   min = 0,
@@ -128,13 +115,7 @@ export function formatUnixTime(seconds: number | null | undefined): string {
   })
 }
 
-/**
- * 距离 → 相似度。`distance` 是余弦距离（越小越像），界面用进度条表达
- * "有多像"时要用 1−distance，而不是后端返回的 `score`。
- *
- * 为什么不直接用 `score`：`score` 在 vector=1−distance、bm25=原始分、
- * hybrid=RRF 分之间不可比，做进度条会让三个模式互相矛盾。
- */
+/** 余弦距离 → 相似度（1−distance）；不用 `score`，它在 vector/bm25/hybrid 之间不可比。 */
 export function distanceToSimilarity(
   distance: number | null | undefined
 ): number | null {
@@ -144,7 +125,7 @@ export function distanceToSimilarity(
   return 1 - distance
 }
 
-/** 截断长文本，用于卡片摘要。保留原意，不做省略号以外的改动。 */
+/** 截断长文本，用于卡片摘要。 */
 export function truncate(text: string, max: number): string {
   if (text.length <= max) {
     return text

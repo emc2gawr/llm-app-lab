@@ -1,20 +1,5 @@
-"""D3：把"视觉行"拼回"语义段落"。
-
-PDF 抽取出来的是视觉行：段落里每换一行就有一个 `\\n`，
-`get_text("dict")` 给的块其实是"视觉上的一段"，一段 200 字的中文会拆成 6 行。
-如果直接按行切片，一个句子会被切成两三片，检索时哪片都不完整 —— 这是 RAG 最典型的
-"切碎"事故，而且从检索结果上看起来像"模型没理解"，很难定位。
-
-三条规则：
-
-1. **行尾连字符**：`vec-\\ntor` → `vector`（英文断词跨行）。
-2. **两侧都是 ASCII 词字符** → 用一个空格连接（英文句子）。
-3. **至少一侧是 CJK/标点** → 直接粘（中文不空格；且 `。`/`，` 前不能有空格）。
-
-段落之间用空行分隔，空行保留 —— 靠空行判断"这是另一段"是 D4 做语义切片的输入之一。
-
-代价：这一步会**丢掉原来每一行的位置**（行级 bbox 在 D2 已经聚合到块级），
-所以"引用精确到行"做不到，W4 的粒度是"块 + 页码"。这也是 D1 里 `chunks.page` 只到页的原因。
+"""把视觉行拼回语义段落：行尾连字符合并、两侧都是 ASCII 词才补空格、CJK 直接粘。
+PDF 每个视觉行一个换行符，按行切片会切断句子；段落之间的空行保留，切片器靠它分段。
 """
 
 from __future__ import annotations
@@ -35,22 +20,17 @@ _NO_SPACE_AFTER = "（《「『【〔（([{'\"'"
 
 _ASCII_WORD = re.compile(r"[A-Za-z0-9]")
 
-#: 连续两个以上的空格/制表符/全角空格 → 一个半角空格。
-#: PostgreSQL 的 text 列不允许 NUL（0x00）；PDF 子集字体还会漏出 0x01/0x13/0x17，
-#: PPT 里出现过竖制表符 0x0B。肉眼不可见，但会让 INSERT 直接失败。
-#: 保留 `\n`(0x0A) 与 `\t`(0x09)：换行是段落边界，制表符是表格分隔符，都有语义。
+#: 删 C0/C1 控制字符：PostgreSQL 的 text 列不收 NUL，PDF 子集字体与 PPT 还会漏出
+#: 0x01/0x0B 等。保留换行与制表符（段落边界 / 表格分隔符）。
 _CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
 
 
 def strip_control_chars(text: str) -> str:
-    """删掉 C0/C1 控制字符（保留换行与制表符）。
-
-    为什么放在清洗入口而不是入库前：D5 只负责"搬运"，脏字符是 D2/D3 的问题；
-    而且切片文本和 `content_hash` 都基于清洗后的结果，越早剥掉越一致。
-    """
+    """删掉 C0/C1 控制字符（保留换行与制表符）。"""
     return _CONTROL_CHARS.sub("", text)
 
 
+#: 连续两个以上的空格/制表符/全角空格 → 一个半角空格。
 _MULTI_SPACE = re.compile(r"[ \t\u3000]{2,}")
 
 
@@ -62,8 +42,7 @@ def _needs_space(left: str, right: str) -> bool:
         return False
     if left[-1] in _NO_SPACE_AFTER:
         return False
-    # 只有"两侧都是 ASCII 词字符"才补空格：英文句子需要，中文不需要，
-    # `2026` + `年` 也不需要（中文里数字和量词连着写）。
+    # 只有两侧都是 ASCII 词字符才补空格：`2026` + `年`、中文句子里都不补。
     return bool(_ASCII_WORD.match(left[-1]) and _ASCII_WORD.match(right[0]))
 
 
@@ -100,11 +79,7 @@ def merge_hard_wraps(text: str) -> tuple[str, int]:
 
 
 def normalize_spaces(text: str) -> str:
-    """压掉多余空白，并去掉每行首尾空白。
-
-    代价：PPT 备注里的缩进（`    • 第二点`）会被拍平。W4 不靠缩进表达结构，
-    结构信息在 `block_kind` 和标题层级里，所以这个代价可以接受。
-    """
+    """压掉多余空白，并去掉每行首尾空白。"""
     collapsed = _MULTI_SPACE.sub(" ", text.replace("\u3000", " "))
     return "\n".join(line.strip() for line in collapsed.split("\n")).strip()
 

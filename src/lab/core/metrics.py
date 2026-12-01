@@ -1,17 +1,4 @@
-"""W3-D2：Prometheus 文本格式的进程内指标注册表。
-
-为什么手写而不是引入 `prometheus_client`：
-1. 当前只需要 HTTP 计数、延迟直方图、并发 gauge 三类指标，约 100 行就能覆盖；
-2. 少一个运行时依赖，面试时每个数字/标签都能讲清楚；
-3. 输出格式严格遵循 Prometheus text exposition format，接真实 Prometheus 不用改。
-
-常用 PromQL（`/metrics` 只负责暴露原始指标，QPS/分位/错误率在查询侧算）：
-- QPS：`rate(llm_gateway_requests_total[1m])`
-- P95 延迟：
-  `histogram_quantile(0.95, sum by (le) (rate(llm_gateway_request_duration_seconds_bucket[5m])))`
-- 5xx 错误率：
-  `sum(rate(llm_gateway_requests_total{status=~"5.."}[5m])) / sum(rate(llm_gateway_requests_total[5m]))`
-"""
+"""Prometheus 文本格式的进程内指标注册表：HTTP 计数、延迟直方图、并发 gauge。"""
 
 from __future__ import annotations
 
@@ -20,8 +7,7 @@ from dataclasses import dataclass, field
 
 METRIC_PREFIX = "llm_gateway"
 
-# Prometheus 官方推荐的 HTTP 延迟桶（秒），再补 30s 覆盖慢模型。
-# 桶必须是递增的；每个观测值会同时落进所有大于等于它的桶，渲染时才是累计值。
+# Prometheus 官方推荐的 HTTP 延迟桶（秒），补 30s 覆盖慢模型；桶必须递增，渲染成累计值。
 DEFAULT_BUCKETS: tuple[float, ...] = (
     0.005,
     0.01,
@@ -72,11 +58,7 @@ class _Histogram:
 
 
 class MetricsRegistry:
-    """线程安全的进程内指标注册表。
-
-    FastAPI 的同步路由跑在线程池里，中间件也会被多个请求并发调用，
-    因此所有读写都在 `threading.Lock` 下完成。
-    """
+    """线程安全的进程内注册表：FastAPI 同步路由跑线程池，所有读写都在 `threading.Lock` 下。"""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()

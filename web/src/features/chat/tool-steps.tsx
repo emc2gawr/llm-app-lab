@@ -1,49 +1,7 @@
 /**
- * Agent 的工具调用轨迹：收起时一行摘要，展开看每步的入参与结果。
- *
- * 为什么是折叠而不是平铺：一条回答可能调五六个工具，其中四个是中间步骤
- * （查工单、查设备、算一次中间值），用户真正要看的是结论。全平铺会把
- * 三行正文淹在三十行 JSON 里 —— 参考产品（LobeChat / ChatGPT）也是这个
- * 处理方式：过程可查，但不占版面。
- *
- * 收起时那一行必须**信息量足够**：工具名 + 次数 + 总耗时 + 是否被护栏截断。
- * 只写「使用了工具」等于让用户点开才能判断这次调用靠不靠谱，那这行就没有
- * 存在的价值了。
- *
- * ## 文件操作要单独渲染（W8-F4）
- *
- * 七个内置文件工具的入参不是「几个标量」，而是 `{"path": "notes/a.md",
- * "content": "<几百字正文>"}` 这种。原样铺成 JSON 有两个问题：
- *
- * 1. 最关键的那个字段（改的是**哪个文件**）埋在一堆转义字符里，扫不出来。
- *    而「模型动了什么」正是用户展开轨迹时唯一想确认的事。
- * 2. `content` / `new_string` 动辄几百字，JSON 里的人话被 `\\n` 切成一条长串，
- *    既读不出改了什么，也看不出改了多大。
- *
- * 所以文件工具走一张专门的卡片：图标 + 人话动作 + 路径（等宽字体突出）
- * + 一行关键细节（模式 / 大小 / 旧哈希），正文改动给多行预览。非文件工具
- * （计算器、知识库检索、MCP 工具）仍然是原样 JSON —— 对它们来说 JSON 就是
- * 最准确的表达，硬套模板反而会丢字段。
- *
- * ## 外观（重构后）
- *
- * 卡面照 demo `chat-thread` 里那张工具步骤卡：
- * `rounded-2xl border border-border/60 bg-background dark:bg-popover`，
- * 宽度跟随对话列（列可拖，见 `use-chat-column-width.ts`）。
- * - 收起态是**一整条可点的纸面**，左边 chevron、中间摘要、右边等宽计数器
- *   （`3/4` / `3 done` / `1 failed`）再跟一个状态图标（转圈 / 对勾 / 叉）。
- *   原来是裸的一行文字，在浅色背景上几乎看不出它可点；
- * - 展开后每步是**一行**「状态图标 + 等宽工具名 + 目标路径（截断）+ 耗时」，
- *   细节（入参 JSON / 文件改动预览 / 返回值）缩进挂在那一行下面 ——
- *   视觉上是一条轨迹而不是一堆卡片；
- * - 三种状态只用车轮色：**运行中 = 蓝**（`live`）、**完成 = 绿**、
- *   **失败/拦截 = 红**。琥珀色整套退役（DESIGN.md 规则 5），原来的
- *   `text-amber-600 dark:text-amber-500` 两处都归到红色那一档 ——
- *   "被护栏截断"和"重复调用被拦"本来就不是正常路径。
- *
- * 只导出组件，不导出 hook / 常量：本仓 oxlint 开了
- * `react-refresh/only-export-components`，一个文件同时导出组件与非组件会
- * 新增 warning（基线 6 条全在第三方文件里，多一条就是回归）。
+ * Agent 的工具调用轨迹：收起一行摘要（工具名 + 次数 + 耗时 + 是否被截断），展开看每步入参与结果。
+ * 文件工具走专门卡片（路径 + 关键细节 + 正文预览），其余仍是原始 JSON —— 对它们 JSON 就是最准的表达。
+ * 只导出组件：本仓 oxlint 开了 `react-refresh/only-export-components`，同文件导出非组件会新增 warning。
  */
 
 import { Fragment, useState } from "react"
@@ -84,11 +42,8 @@ import type {
 import type { ToolStep } from "@/features/chat/use-chat"
 
 /**
- * 护栏终止原因 → 人话。
- *
- * `final` 之外的两个都意味着**回答是被截断的**，必须显式说出来。不说的话，
- * 用户会把「跑到第 6 步被迫收尾的答案」当成完整答案，而它可能漏了一半的
- * 取证 —— 这比直接报错更危险，因为它看起来是成功的。
+ * 护栏终止原因 → 人话：`final` 之外两个都意味着回答被截断，必须显式说出来 —— 不说的话，
+ * 用户会把「跑到第 6 步被迫收尾的答案」当成完整答案，这比直接报错更危险，因为它看起来是成功的。
  */
 const STOP_REASON_TEXT: Record<AgentStopReason, string> = {
   final: "",
@@ -97,10 +52,8 @@ const STOP_REASON_TEXT: Record<AgentStopReason, string> = {
 }
 
 /**
- * 七个内置文件工具的展示信息。
- *
- * 名字必须和 `src/lab/agent/tools.py` 里注册的一致 —— 对不上会静默退化成
- * 原始 JSON 卡片（不影响可用性，但用户就看不到这份整理了）。
+ * 七个内置文件工具的展示信息：名字必须和 `src/lab/agent/tools.py` 里注册的一致，
+ * 对不上会静默退化成原始 JSON 卡片（不影响可用性，但用户就看不到这份整理了）。
  */
 const FILE_TOOLS: Record<
   string,
@@ -116,11 +69,8 @@ const FILE_TOOLS: Record<
 }
 
 /**
- * 审批结局 → 人话。
- *
- * 必须和「失败」分开：`ok === false` 有六七种原因，其中只有这几种是用户
- * 自己做过的决定。混在一起说成「失败」，用户会去翻参数是不是写错了；
- * 而真正该看的是「我刚才点的是拒绝」。`allowed-once` 不算异常，所以不显示。
+ * 审批结局 → 人话：必须和「失败」分开 —— `ok === false` 有六七种原因，只有这几种是用户自己的决定。
+ * `allowed-once` 不算异常，所以不显示。
  */
 const APPROVAL_TEXT: Record<
   Exclude<AgentApprovalOutcome, "allowed-once">,
@@ -132,11 +82,8 @@ const APPROVAL_TEXT: Record<
 }
 
 /**
- * 单次工具耗时。
- *
- * `formatMs` 会把 0.16ms round 成 `0 ms`，看上去像「没测到」。工具是本地函数
- * 调用，亚毫秒是常态（实测 `calculate` 就是 0.16ms），所以这里单独说
- * `< 1 ms`。整轮耗时仍走 `formatMs` —— 那里不可能小于 1ms。
+ * 单次工具耗时：`formatMs` 会把 0.16ms round 成 `0 ms`，看上去像「没测到」，所以这里单独说 `< 1 ms`。
+ * 整轮耗时仍走 `formatMs` —— 那里不可能小于 1ms。
  */
 function formatToolMs(value: number): string {
   if (value > 0 && value < 1) {
@@ -146,10 +93,8 @@ function formatToolMs(value: number): string {
 }
 
 /**
- * 把模型给的参数 JSON 解析成对象。解析失败返回 `null`。
- *
- * 模型偶尔会带注释或尾逗号（`json-repair` 在服务端能兜住大部分，但这里
- * 只是展示层），所以失败不是错误 —— 上层退回原始 JSON 展示。
+ * 解析模型给的参数 JSON，解析失败返回 `null`：这里是展示层不是校验点，
+ * 模型偶尔带注释或尾逗号，失败时上层退回原始 JSON 展示。
  */
 function parseArguments(raw: string): Record<string, unknown> | null {
   if (!raw.trim()) {
@@ -183,8 +128,7 @@ function summarize(steps: ToolStep[], stopReason?: AgentStopReason): string {
   if (steps.length === 0) {
     return "未调用工具"
   }
-  // 工具名去重后按首次出现顺序排列：同一个工具连续调两次只算一个名字，
-  // 但次数照实说 —— 用户关心的是「查了几次」，不是「用了几个不同工具」。
+  // 工具名去重但次数照实说：用户关心「查了几次」，不是「用了几个不同工具」。
   const names: string[] = []
   for (const step of steps) {
     if (!names.includes(step.toolName)) {
@@ -207,16 +151,14 @@ function summarize(steps: ToolStep[], stopReason?: AgentStopReason): string {
   }
   parts.push(`耗时 ${formatToolMs(totalMs)}`)
   if (denied > 0) {
-    // 审批没放行的调用也是 `ok === false`，但它不是「工具坏了」。
-    // 单列出来，否则摘要里会显示成一次莫名其妙的失败。
+    // 审批没放行的调用也是 `ok === false`，但不是「工具坏了」，单列否则摘要里会显示成一次莫名其妙的失败。
     parts.push(`${formatInt(denied)} 个未获批准`)
   }
   if (failed > 0) {
     parts.push(`${formatInt(failed)} 个失败`)
   }
   if (blocked > 0) {
-    // 被拦下的重复调用不是失败：工具根本没执行。单独说，否则用户会以为
-    // 工具报错了。
+    // 被拦下的重复调用不是失败（工具根本没执行），单独说否则用户会以为工具报错了。
     parts.push(`${formatInt(blocked)} 次重复被拦`)
   }
   const hint = stopReason ? STOP_REASON_TEXT[stopReason] : ""
@@ -242,8 +184,7 @@ function statusLabel(step: ToolStep): { text: string; tone: "muted" | "warn" | "
 }
 
 /**
- * 一步的状态 → 一个图标格。照 assistant-ui `ToolGroup` 的词汇：
- * 转圈 = 还在跑（蓝）、叉 = 失败/被拦（红）、对勾 = 完成（绿）。
+ * 一步的状态 → 一个图标格：转圈 = 还在跑（蓝）、叉 = 失败/被拦（红）、对勾 = 完成（绿）。
  */
 function StepMark({ step }: { step: ToolStep }) {
   // 还没结束就是"运行中"。`settled` 由 use-chat 在收到 tool_result 时置位。
@@ -276,9 +217,7 @@ function TextPreview({ text, limit }: { text: string; limit: number }) {
 }
 
 /**
- * 文件工具的参数卡片。
- *
- * 三行结构：路径（突出）/ 关键细节（模式、大小、哈希）/ 正文改动预览。
+ * 文件工具的参数卡片：路径（突出）/ 关键细节（模式、大小、哈希）/ 正文改动预览，
  * 顺序按「用户最想先确认什么」排 —— 先看动的是哪个文件，再看怎么动的。
  */
 function FileCall({ step, args }: { step: ToolStep; args: Record<string, unknown> }) {
@@ -388,10 +327,7 @@ function FileCall({ step, args }: { step: ToolStep; args: Record<string, unknown
 }
 
 /**
- * 一步的名字后面跟什么 —— 照 demo 那行的 `font-mono text-[11px] text-muted-foreground`。
- *
- * 文件工具取 `path`，其余工具取第一个字符串参数（检索工具是 `query`、工单是
- * `ticket_id`）。取不到就返回空串，让那一格消失而不是留一个空 `span`
+ * 一步的名字后面跟什么：文件工具取 `path`，其余取第一个字符串参数；取不到返回空串让那一格消失
  * （空 `span` 仍然吃 `gap-2`，会在标题后面留一段说不清的空隙）。
  */
 function stepTarget(args: Record<string, unknown> | null): string {
@@ -411,10 +347,8 @@ function stepTarget(args: Record<string, unknown> | null): string {
 }
 
 /**
- * `todo_write` 的参数卡片。
- *
- * 不显示模型给的原始 JSON：那串东西里唯一的语义就是"清单长什么样"，而清单
- * 恰好有更好的画法（状态点 + 一行一条）。原始 JSON 只会让人去数括号。
+ * `todo_write` 的参数卡片：不显示模型给的原始 JSON —— 那串东西唯一的语义就是「清单长什么样」，
+ * 而清单恰好有更好的画法（状态点 + 一行一条）。
  */
 function TodoCall({ todos }: { todos: AgentTodoItem[] }) {
   return (
@@ -449,17 +383,8 @@ function TodoCall({ todos }: { todos: AgentTodoItem[] }) {
 }
 
 /**
- * 一步之前的思考链（推理模型才有）。
- *
- * 为什么单列一行而不是塞进工具行：思考是「我打算这么做」的理由，工具行是
- * 「我真的这么做了」。把它们混在一行里，读的人分不清哪句是模型的想法、
- * 哪句是事实。
- *
- * **不编号、不计步数**：步数是工具调用的数量（`StepStarted` 决定），思考只是
- * 附着在工具前面的一段话。所以这里也不显示「第 N 步」。
- *
- * 默认只露三行：思考动辄上千字，全展开会把真正的答案推出屏幕 —— 那正是
- * 「工具调用全部展开」被抱怨的原因；点一下可以看全文。
+ * 一步之前的思考链（推理模型才有）：单列一行，因为思考是「打算这么做」的理由、工具行是「真的这么做了」。
+ * 不编号、不计步数（步数是 `StepStarted` 决定的工具调用数）；默认只露三行，点一下看全文。
  */
 function ThoughtRow({ text }: { text: string }) {
   const [open, setOpen] = useState(false)
@@ -495,8 +420,7 @@ function StepRow({
   open: boolean
   onOpenChange: (open: boolean) => void
 }) {
-  // 结果可能很长（检索返回的文档片段、工单列表）。折叠区本身就是"按需查看"，
-  // 但仍要限高 —— 一条 4000 字的工具结果会把后面的所有消息推出屏幕。
+  // 结果可能很长（检索片段、工单列表）：折叠区是按需查看，但仍要限高，一条 4000 字会把后面的消息推出屏幕。
   const preview = step.content.length > 1200 ? `${step.content.slice(0, 1200)}…` : step.content
   const args = parseArguments(step.arguments)
   const isFileTool = step.toolName in FILE_TOOLS
@@ -591,14 +515,7 @@ function StepRow({
 }
 
 /**
- * 工具轨迹折叠区。
- *
- * `defaultOpen={false}`：默认收起。理由是这一行位置在助手正文**上方**
- * （过程发生在答案之前，顺序上更自然），而正文才是用户要读的东西；
- * 默认展开会把每条回答都往下推几十行。
- *
- * 收起态是一整条纸面（可点区域 = 整行），因为它现在是一个"卡片"而不是
- * 一行文字：点到哪都该展开。
+ * 工具轨迹折叠区：默认收起 —— 它位于助手正文上方，正文才是要读的东西；收起态整条纸面可点。
  */
 export function ToolSteps({
   steps,
@@ -607,8 +524,7 @@ export function ToolSteps({
   steps: ToolStep[]
   stopReason?: AgentStopReason
 }) {
-  // 每一步的展开状态：用户点过就以用户为准；没点过时「还在跑的那一步」
-  // 自动展开，跑完自动收起 —— 否则一次十来步的任务会默认摊开十几屏。
+  // 每步的展开状态：用户点过以用户为准；没点过时「还在跑的那一步」自动展开、跑完自动收起。
   const [toggled, setToggled] = useState<Record<string, boolean>>({})
 
   if (steps.length === 0) {
@@ -616,8 +532,7 @@ export function ToolSteps({
   }
 
   const truncated = stopReason === "max_steps" || stopReason === "token_budget"
-  // 还在跑的那一步决定头部观感：有一步没结束就是"运行中"（蓝色转圈 +
-  // 摘要 shimmer），否则按有没有失败/被拦给红或绿。
+  // 还在跑的那一步决定头部观感：有未结束的就是运行中（蓝色转圈 + shimmer），否则按有无失败给红或绿。
   const runningCount = steps.filter((step) => !step.settled).length
   const running = runningCount > 0
   const badCount = steps.filter((step) => {
@@ -626,17 +541,12 @@ export function ToolSteps({
     }
     return step.blocked || !step.ok
   }).length
-  // 运行中显示「已完成/总数」；跑完就只剩右边的图标（红叉或绿勾）——
-  // 摘要行里已经写了「· 1 个失败」，别再挂一个英文 `1 failed` 说两遍。
+  // 运行中显示「已完成/总数」；跑完后摘要行已写「· 1 个失败」，别再挂一个英文 `1 failed` 说两遍。
   const counter = `${steps.length - runningCount}/${steps.length}`
 
   return (
-    // 卡面照 demo 的工具步骤卡：`rounded-2xl border border-border/60
-    // bg-background dark:bg-popover`。
-    // 宽度**跟随对话列**（`w-full`）。原来写死 `max-w-[34rem]`（544px），
-    // 理由是「过程比正文窄一档」—— 但对话列本身可拖（480–1440px），写死上限
-    // 之后就变成：把列拖宽，正文变宽而卡片一动不动，看起来像渲染坏了。
-    // 区分「过程」和「答案」现在靠边框、底色和等宽字体，不靠宽度。
+    // 卡面照 demo 的工具步骤卡；宽度**跟随对话列**（`w-full`）—— 列本身可拖（480–1440px），
+    // 写死 `max-w-[34rem]` 会变成「把列拖宽，正文变宽而卡片一动不动」。区分「过程」和「答案」靠边框、底色和等宽字体。
     <Collapsible className="group/steps flex w-full flex-col overflow-hidden rounded-2xl border border-border/60 bg-background dark:bg-popover">
       <CollapsibleTrigger className="hover:bg-foreground/[0.03] flex items-center gap-2 px-3.5 py-2.5 text-start transition-colors motion-reduce:transition-none">
         <ChevronRightIcon className="text-muted-foreground size-3.5 shrink-0 transition-transform duration-200 group-data-[state=open]/steps:rotate-90 motion-reduce:transition-none" />
@@ -669,8 +579,7 @@ export function ToolSteps({
         )}
       >
         {steps.map((step) => (
-          // `toolCallId` 是后端给的唯一 id（`call_00_...`），比索引稳：
-          // 轨迹会随着流式一帧帧追加，用索引当 key 会让 React 复用错节点。
+          // `toolCallId` 是后端给的唯一 id，比索引稳：轨迹随流式一帧帧追加，用索引当 key 会让 React 复用错节点。
           <Fragment key={step.toolCallId}>
             {step.reasoning ? <ThoughtRow text={step.reasoning} /> : null}
             <StepRow

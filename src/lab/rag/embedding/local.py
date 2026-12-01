@@ -1,21 +1,7 @@
-"""W6-D5：LM Studio 本地 embedding（OpenAI 兼容 `/v1/embeddings`）。
-
-为什么要有这个实现：W6 第六周 DashScope 账号欠费（`Arrearage`），重灌索引、
-跑基线、跑生成评估全都卡住。本地模型让「评测周」不再依赖付费账号 —— 这本身
-就是课程里"评测要能反复跑"的前提。
-
-和 `DashScopeEmbedder` 的四处差别（每处都有实测理由，不是随手抄改）：
-
-1. **不需要 key**。LM Studio 本地服务没有鉴权，`Authorization` 头留空即可；
-   但保留可选 key 参数，将来换成需要鉴权的自建服务（vLLM / TEI）时不用改调用方。
-2. **不传 `dimensions`**。DashScope 用它做服务端截断；LM Studio 实测会**忽略**它
-   （4b 模型传 1024 仍返回 2560），传了只会让人误以为能截断。维度一致性改由
-   客户端校验兜底 —— 返回维度和 `EMBEDDING_DIM` 不一致时直接报错，不写坏表。
-3. **批次可以更大**。DashScope 单批硬上限 10，本地没有；实测 batch=8/16 吞吐相同
-   （12 ms/条），默认给 16，重灌 1587 切片约 19 秒。
-4. **必须 `trust_env=False`**。WSL 里设了 `http_proxy=http://127.0.0.1:7897`，
-   httpx 默认读环境变量，会把发往 `127.0.0.1:1234` 的请求也塞给代理，
-   结果是连接被拒或代理回 403 —— 这个坑第一次接本地服务一定会踩。
+"""LM Studio 本地 embedding（OpenAI 兼容 `/v1/embeddings`）。
+与 `DashScopeEmbedder` 的差别：不需要 key（`Authorization` 可选）；不传 `dimensions`（LM Studio 会忽略它，
+维度一致性改由客户端校验兜底）；批次可以更大（默认 16，不是服务端限制）；必须 `trust_env=False`，
+否则 `http_proxy` 会把发往 127.0.0.1 的请求也塞给代理。
 """
 
 from __future__ import annotations
@@ -39,13 +25,13 @@ _DEFAULT_BATCH = 16
 
 
 class _Retryable(Exception):
-    """内部信号：这个错误值得再试一次。不对外暴露。"""
+    """内部信号：这个错误值得再试一次。"""
 
 
 class LocalEmbedder:
     """LM Studio（或任何 OpenAI 兼容服务）的批量 embedding 客户端。
 
-    `sleep` 可注入：测试里传假 sleep 就不用真的等退避。
+    `sleep` 可注入：测试传假 sleep 就不必真的等退避。
     """
 
     def __init__(
@@ -85,9 +71,6 @@ class LocalEmbedder:
         self._transport = transport
         self._api_calls = 0
 
-    # ------------------------------------------------------------------
-    # Embedder 协议
-    # ------------------------------------------------------------------
     @property
     def dim(self) -> int:
         return self._dim
@@ -126,9 +109,6 @@ class LocalEmbedder:
             connect_timeout_s=settings.connect_timeout_s,
         )
 
-    # ------------------------------------------------------------------
-    # 内部
-    # ------------------------------------------------------------------
     async def _embed_batch(self, batch: Sequence[str]) -> list[list[float]]:
         last: Exception | None = None
         for attempt in range(1, self._max_attempts + 1):
@@ -157,7 +137,7 @@ class LocalEmbedder:
             headers["Authorization"] = f"Bearer {self._api_key}"
         self._api_calls += 1
         try:
-            # trust_env=False：见模块 docstring 第 4 条，否则 http_proxy 会把本地请求也劫走。
+            # trust_env=False：否则 http_proxy 会把发往 127.0.0.1 的请求也塞给代理。
             async with httpx.AsyncClient(
                 transport=self._transport, timeout=self._timeout, trust_env=False
             ) as client:

@@ -1,38 +1,7 @@
-"""W6-D5：LM Studio 本地 reranker（`qwen3-reranker` 系列，chat + logprobs 打分）。
+"""LM Studio 本地 reranker：`qwen3-reranker` 走 chat + logprobs 打分。
 
-## 为什么不用 `/v1/rerank`
-
-LM Studio 的 Local Server 只暴露 OpenAI 兼容端点（`/v1/chat/completions`、
-`/v1/embeddings`、…），**没有 `/v1/rerank`** —— 实测 `POST /v1/rerank` 返回
-`{"error":"Unexpected endpoint or method. (POST /v1/rerank)"}`。
-
-但 `qwen3-reranker` 系列本身是 decoder-only 的分类式重排模型：官方用法就是
-「把 query 和 document 拼进 chat 模板，问它 yes/no」，取 `yes` 的概率当分数。
-所以这里走 `chat/completions` + `logprobs` + `top_logprobs`。
-
-## 两个实测出来的坑
-
-1. **必须把 reasoning 关掉**。4b 若按 reasoning 模型加载，`logprobs` 会返回
-   `null`（模型去自言自语了，不给 token 概率），整个方案失效。关掉之后
-   `logprobs` 正常，且判别力反而比 0.6b 好（跨年细粒度 4/5 vs 2/4）。
-   实现上用 `chat_template_kwargs={"enable_thinking": False}` 显式请求，
-   不依赖用户在 UI 里点对开关。
-
-2. **大小写不同的 token 要概率相加，不能覆盖**。`yes` / `Yes` / `YES` 是三个
-   不同 token，都会出现在 `top_logprobs` 里。第一版用
-   `probs[token.lower()] = exp(logprob)` 折叠，后写的覆盖先写的，`P(yes)` 从
-   0.9838 被覆盖成 0.2 左右，分数完全失真（把正确答案排到第 2）。现在按
-   「意图等价集合」求和。
-
-## 分数口径
-
-`score = P(yes) / (P(yes) + P(no))`，取值 [0, 1]，越大越相关。
-
-为什么不直接用 `P(yes)`：模型对「长文档」和「短文档」的 yes 基础概率不同，
-归一化后两个 token 的此消彼长被消掉一部分，排序更稳。
-
-**注意：和 DashScope 的 `relevance_score` 一样，这个分数只在本次请求内可比**，
-不能拿去当拒答阈值（拒答走向量距离）。
+没有 `/v1/rerank`，改走 chat 模板问 yes/no，取 `top_logprobs`；必须 `enable_thinking=False`（否则 logprobs 为 null）。
+`yes`/`Yes`/`YES` 是不同 token，概率要相加；`score = P(yes)/(P(yes)+P(no))`，只在本次请求内可比。
 """
 
 from __future__ import annotations
@@ -132,13 +101,7 @@ def _score_from_choice(choice: dict[str, Any]) -> float:
 
 
 class LocalRerankClient:
-    """LM Studio 上的 `qwen3-reranker` 客户端（chat + logprobs）。
-
-    与 `RerankClient` 的接口完全一致（`calls` / `tokens` / `async rerank(...)`），
-    所以 `rerank_hits()` 不需要知道底层是 DashScope 还是本地。
-
-    不做重试：和 DashScope 客户端同样的理由 —— 精排是可选增强，失败就降级用粗排顺序。
-    """
+    """LM Studio 上的 `qwen3-reranker` 客户端；不重试，超时/失败由 `rerank_hits` 降级用粗排顺序。"""
 
     def __init__(
         self,
@@ -161,8 +124,7 @@ class LocalRerankClient:
         self._timeout_s = timeout_s
         self._transport = transport
         self.calls = 0
-        #: 本地推理没有 token 计费，但保持与 `RerankClient` 同名字段，
-        #: 上层的 `tokens=used.tokens - tokens_before` 不用改。恒为 0。
+        #: 本地推理不计费，但保持与 `RerankClient` 同名字段；上层的 tokens 差值算法因此不用改，恒为 0。
         self.tokens = 0
 
     @property
@@ -188,12 +150,7 @@ class LocalRerankClient:
         *,
         top_n: int | None = None,
     ) -> list[tuple[int, float]]:
-        """逐条打分后排序，返回 `(原始下标, 分数)`，降序。
-
-        为什么逐条而不是一次批：chat 模板是「一对 query/document」，
-        N 条候选就是 N 次推理，LM Studio 的并行由它自己的 worker 池决定。
-        实测 4b 单次 22 ms，20 条候选约 0.44 s，与 DashScope 的 294 ms 同量级。
-        """
+        """逐条打分后按分数降序（chat 模板是一对 query/document，N 条候选就是 N 次推理；4b 单次约 22ms）。"""
         if not documents:
             return []
         if len(documents) > MAX_CANDIDATES:

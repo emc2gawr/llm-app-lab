@@ -22,15 +22,8 @@ import { formLabel } from "./labels"
 import type { ProviderFormApi } from "./use-provider-form"
 
 /**
- * 余额查询（可选）折叠块。
- *
- * 三种状态对应用户心智，也正好对应后端 `BalanceIn` 与 PATCH 语义：
- * - 开关关着 → 提交 `null`（对后端就是「关掉」这个能力）；
- * - 开关打开 + preset/unit（+ custom 的 url/path/per_unit）→ 提交对象；
- * - 编辑时压根没碰这组字段 → 请求体里不带 `balance`，后端保持原配置。
- *
- * `per_unit` 是「返回值 ÷ 这个数 = 金额」（分 → 美元填 100）。非正数或空值一律
- * 退回 1，避免把 0 发出去让后端 422。
+ * 余额查询（可选）折叠块：开关关 → 提交 `null`（对后端就是关掉）；开着 → 提交对象；编辑时没碰这组字段 → 请求体不带 `balance`。
+ * `per_unit` 是「返回值 ÷ 这个数 = 金额」（分 → 美元填 100）；非正数或空值退回 1，避免把 0 发出去让后端 422。
  */
 export function BalanceFields({ form }: { form: ProviderFormApi }) {
   return (

@@ -1,19 +1,6 @@
 /**
  * 渠道页：清单 + 新建 / 编辑 / 删除 / 余额 / 测试。
- *
- * 版式照 new-api 的「渠道」页（`http://127.0.0.1:3100/channels`，真机截过图）：
- * 顶上 KPI 卡，下面一张**表格**卡片 —— 列是「渠道 / 协议 / 模型 / 密钥 / 余额 /
- * 操作」，动作收在行尾 kebab 菜单里，删除排最后且标红。P1 那版把每家渠道画成
- * 一张多行卡片，扫一行要横跨三四行文字；表格一屏能看十家，这才是管理页该有的密度。
- *
- * ## 为什么删除用行内确认而不是弹窗
- *
- * 第一次实现用了 `ui/alert-dialog.tsx`，一个组件把入口 bundle 顶上去 37 kB ——
- * 那是每个控制台用户都要下载的体积，换来的只是一个确认框。现在点「删除」后
- * 表格下方插一行红色确认带（`列 span 6`），代价是一个 `useState`。
- * J1 要求的二次确认满足：菜单里的「删除」是第一次，确认带是第二次。
- *
- * 写操作在后端各落一条 `config.change` 审计（P2 · T1），界面不重复报账。
+ * 删除用行内确认带（菜单「删除」是第一次、确认带是第二次），不为一个确认框引入 alert-dialog 的体积。
  */
 
 import { Fragment, lazy, Suspense, useState } from "react"
@@ -118,12 +105,7 @@ export function ProvidersPage() {
     )
   }
 
-  /**
-   * 上移 / 下移一位。
-   *
-   * 整份顺序提交：后端把数组顺序原样写回 `providers.json`，`/v1/models` 与
-   * 对话页的模型选择器下一次取数就跟着变 —— 顺序只在仓库里存一份。
-   */
+  /** 上移 / 下移一位：提交整份 id 顺序（幂等），后端原样写回 `providers.json`，`/v1/models` 与模型选择器下次取数跟着变。 */
   async function moveProvider(provider: ProviderPublic, delta: number) {
     const ids = providers.map((item) => item.id)
     const from = ids.indexOf(provider.id)

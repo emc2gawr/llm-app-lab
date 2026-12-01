@@ -1,17 +1,7 @@
 #!/usr/bin/env bash
-# W4-D6 上半端到端冒烟：真数据库 + 真 uvicorn + 真 HTTP，embedding 用离线 hash 实现。
-#
-# 为什么用 `EMBEDDING_PROVIDER=hash` 而不是真调通义：
-# 冒烟要在 CI / 无 key 环境里也能跑；hash embedder 的向量没有语义，但"上传 → 解析 →
-# 切片 → 写库 → 查询 → 排序 → 返回"整条链路的接线错误全能测出来。
-# 真实语义质量由 M6 报告里的语料实验和 W6 评测集负责，不靠冒烟。
-#
-# 断言清单：
-#   1) /healthz 200 且 status=ok；
-#   2) 首次上传 = 201 + created=true + chunk_count>0；
-#   3) 同一份文件再传 = 200 + created=false（幂等）；
-#   4) 检索返回 hits 非空，字段齐全，score == 1 - distance；
-#   5) 库里既有切片也有向量（不是空文档混过去）。
+# /v1 端到端冒烟：真数据库 + 真 uvicorn + 真 HTTP，embedding 用离线 hash（无 key 也能跑）。
+# 用法: bash scripts/api_smoke.sh
+# 会按文件名与 content_hash 删掉库里同名/同内容的旧记录（让首次上传一定是 201），需要可写数据库。
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 1
 
@@ -57,9 +47,8 @@ if [ ! -f "$SRC_FILE" ]; then
   exit 1
 fi
 echo "    样本：$SRC_FILE"
-# 清掉上一次冒烟留下的记录，让"首次上传"一定是 201。
-# 只按文件名删是不够的：M6 的全语料入库用的是语料原始文件名，同一份文件已经在库里，
-# 上传时 content_hash 命中会走 skipped 分支返回 200。所以按内容哈希一起删。
+# 清掉上次冒烟留下的记录，让「首次上传」一定是 201。只按文件名删不够：同名同内容的文件
+# 已在库里时 content_hash 会命中 skipped 分支返回 200，所以按内容哈希一起删。
 SRC_HASH="$(sha256sum "$SRC_FILE" | cut -d' ' -f1)"
 export SRC_HASH
 "$UV" run python - <<'PY' || exit 1
@@ -198,7 +187,7 @@ for hit in hits:
     if hit["matched_by"] == "bm25":
         assert hit["distance"] is None, hit
 print("    混合命中 " + str(len(hits)) + " 条，来源=" + ",".join(sorted({h["matched_by"] for h in hits})))
-# 冒烟里 RERANK_ENABLED=false，必须看到降级事实而不是报错
+# RERANK_ENABLED=false：应看到 rerank 降级元信息而不是报错。
 assert body["rerank"] is not None, "响应里应该有 rerank 元信息"
 assert body["rerank"]["applied"] is False, body["rerank"]
 print("    精排降级：" + str(body["rerank"]["reason"]))

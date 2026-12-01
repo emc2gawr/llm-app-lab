@@ -1,35 +1,7 @@
 #!/usr/bin/env python3
-"""校验发布 zip 的「可安装契约」—— 打出来了不等于装得上。
+"""校验发布 zip 的「可安装契约」：唯一顶层目录 / 恰好一个 wheel / 三件套齐 / start.sh 可执行 / 无 zip slip。
 
-为什么要有这个脚本：`scripts/build_release.sh` 的第 4 步已经把同样的四件事
-（唯一顶层目录 / wheel 一个 / 三件套齐全 / start.sh 可执行位）验了一遍，
-但那是**构建时**验的，而 W9 出的事故是另一个形状 —— 构建脚本当天是对的，
-CI 里却没人**再验一次**，于是「修 `--tmpfs` 之前」的旧 zip 挂在了 release 上
-整整三天，下载下来 `run_code` 一律 `execvp ... No such file or directory`。
-构建脚本会随代码漂移，验证必须能独立跑在**任何**已有的 zip 上。
-
-它验的不是「内容对不对」（那是测试的事），而是「这个 zip 交给用户之后，
-解压 + `./start.sh` 这条路径上会不会因为打包失误而断掉」。四类失误都不会
-让打包过程报错，所以只能事后验：
-
-  1. **顶层目录不止一层或名字不对** → 解压到下载文件夹里是一堆散文件，
-     或者 `cd llm-app-lab-<version>` 这个所有人都照抄的路径不存在。
-  2. **wheel 不在或不止一个** → 前者装不上；后者 `dist/*.whl` 通配到两个，
-     `uv pip install dist/*.whl` 直接报错。
-  3. **`start.sh` 没有可执行位** → `./start.sh` 是 Permission denied，而
-     `bash start.sh` 又能跑，于是只有一半用户会撞上（W8 踩过）。
-  4. **zip slip / 条目跑出顶层目录** → 解压会往上层写文件。
-
-用法：
-
-    python scripts/verify_release_zip.py dist/llm-app-lab-0.4.0.zip
-    python scripts/verify_release_zip.py            # 自动找 dist/ 里唯一的 zip
-    python scripts/verify_release_zip.py --expect-version 0.4.0 dist/*.zip
-
-`--expect-version` 不给时从 `pyproject.toml` 读 —— CI 里 checkout 出来就是
-「这个提交声称的版本」，拿它比 zip 里的目录名与 wheel 名，能当场抓住
-「改了版本号忘了重建包」。
-"""
+构建脚本会随代码漂移，验证必须独立于构建；用法: python scripts/verify_release_zip.py [--expect-version 0.4.0] [dist/*.zip]"""
 
 from __future__ import annotations
 
@@ -52,11 +24,7 @@ def _project_version() -> str:
 
 
 def _pick_zip(explicit: Path | None) -> Path:
-    """没给路径时，在 dist/ 里找唯一的 zip。
-
-    唯一性是有意的：`dist/` 里躺着两版 zip（旧版没删）时，CI 若「找到一个
-    就验」，验的可能是上一版 —— 那正是这道校验要防的假绿。
-    """
+    """没给路径时在 dist/ 里找唯一的 zip（唯一性是故意的：有旧版 zip 时「找到一个就验」可能验的是上一版）。"""
     if explicit is not None:
         return explicit
 
@@ -89,7 +57,6 @@ def verify(zip_path: Path, expected_version: str | None) -> bool:
         fail("zip 是空的")
         return ok
 
-    # ---- 1) 只有一个顶层目录，且名字带版本 --------------------------------
     top_level = {n.split("/", 1)[0] for n in names}
     if len(top_level) != 1:
         fail(f"顶层目录不唯一：{sorted(top_level)}（解压后会是散文件）")
@@ -107,7 +74,6 @@ def verify(zip_path: Path, expected_version: str | None) -> bool:
     if expected_version is not None and zip_version != expected_version:
         fail(f"目录名里的版本 {zip_version} != 期望 {expected_version}（改完版本号忘了重建包？）")
 
-    # ---- 2) wheel 恰好一个，名字对得上版本 -------------------------------
     wheels = [n for n in names if n.endswith(".whl")]
     if len(wheels) != 1:
         fail(f"wheel 数量应为 1，实际 {len(wheels)}：{[Path(w).name for w in wheels]}")
@@ -117,7 +83,6 @@ def verify(zip_path: Path, expected_version: str | None) -> bool:
         if not wheel_name.startswith(f"lab-{zip_version}-"):
             fail(f"wheel 名里的版本与目录名不一致：{wheel_name} vs {zip_version}")
 
-    # ---- 3) 三件套齐全，start.sh 有可执行位 ------------------------------
     for required in _REQUIRED:
         if f"{root}/{required}" in infos:
             print(f"  {required}")
@@ -137,7 +102,7 @@ def verify(zip_path: Path, expected_version: str | None) -> bool:
                 "（bash start.sh 又能跑，所以只有一半用户会撞上）"
             )
 
-    # ---- 4) zip slip：所有条目都必须在顶层目录下 -------------------------
+    # zip slip：所有条目都必须在顶层目录下。
     for bad in names:
         if not bad.startswith(f"{root}/"):
             fail(f"条目不在 {root}/ 下：{bad}")

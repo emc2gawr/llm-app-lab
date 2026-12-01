@@ -38,19 +38,13 @@ class MockProvider(BaseProvider):
         self._usage = usage or Usage(prompt_tokens=5, completion_tokens=3)
         self.name = name or "mock"
         self._error = error
-        # W7：脚本化工具轮。给了就进入「离线脚本模式」：前 N 次 complete()
-        # 按顺序返回这些 tool_calls，之后每次返回 `content` 当最终回答。
-        # 关键是不能在脚本耗尽后掉回 `super().complete()`——那条路会真发
-        # HTTP 到 mock.local，测试就不是离线的了。
+        # 给了就进入离线脚本模式：前 N 次 complete() 返回这些 tool_calls，之后返回 content。
+        # 不能在脚本耗尽后掉回 super().complete()——那条路会真发 HTTP 到 mock.local。
         self._scripted_rounds = [list(round_calls) for round_calls in tool_call_rounds]
         self._scripted_mode = bool(tool_call_rounds)
 
     def complete(self, req: LLMRequest) -> LLMResponse:
-        """测试用：可以注入一个异常，模拟 provider 故障。
-
-        给了 `tool_call_rounds` 时全程直接构造响应、不发网络请求；
-        没给时保持 W1 的老行为（走模板方法，由测试 monkeypatch 掉 httpx）。
-        """
+        """测试用：可以注入异常模拟故障；脚本模式下全程直接构造响应、不发网络请求。"""
         if self._error is not None:
             raise self._error
         if self._scripted_mode:
@@ -76,11 +70,7 @@ class MockProvider(BaseProvider):
     def complete_stream(
         self, req: LLMRequest, *, on_usage: UsageCallback | None = None
     ) -> Iterator[str]:
-        """按字符切块，模拟真实流式输出；同样支持注入异常。
-
-        收尾时回传固定用量，成本固定为 0：mock 的模型名不在价格表里，
-        这里要验的是"链路通不通"，不是"钱算得对不对"。
-        """
+        """按字符切块模拟流式；收尾回传固定用量，成本固定为 0。"""
         if self._error is not None:
             raise self._error
         for piece in self._content:

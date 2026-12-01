@@ -1,23 +1,7 @@
-"""W5-D3：精排（rerank）——把粗排候选交给 `qwen3-rerank` 重新排序。
+"""精排：把粗排候选交给 `qwen3-rerank` / 本地 reranker 重新排序。
 
-三段式检索的第三段：
-
-1. **粗排**：向量 + BM25 各召回 20 条，RRF 融合（`lab.rag.hybrid`）；
-2. **精排**：本模块取前 `rerank_candidates`（默认 20）条送 `qwen3-rerank`，
-   按 `relevance_score` 重排，只留 `top_n`（默认 = 请求的 `top_k`）条；
-3. **生成**：M5 的事。
-
-为什么值得多一次外部调用：RRF 只看排名，不知道"query 和这段文字到底有多贴"。
-cross-encoder 把 query 和文档拼在一起过模型，能判断"这段在回答这个问题吗"；
-代价是每对都要跑一次推理，所以只能用在 20 条候选上，不能对 1587 个切片全量重排。
-
-为什么失败要降级而不是报错：重排是可选增强。服务超时 / 没配 key 时，用户应该
-拿到粗排结果（还能用），而不是一个 502。降级事实写进 `applied=False` 与
-`reason`，既能在响应里看见，也能被测试断言。
-
-关于 `overlap`：重排后 top_n 里还有几条属于重排前的 top_n。它是"精排到底改了多少"
-的度量 —— 一点都不改说明精排没起作用（候选本来就对），改得面目全非要警惕
-（可能是分数失真）。课程 D3 要求的"前后对比"就是靠它 + 耗时 + tokens 三件事。
+失败一律降级：服务超时/没配 key 时返回粗排结果（`applied=False` + `reason`），不抛 502。
+`overlap` = 重排后仍在原 top_n 里的比例，衡量"精排到底改了多少"。
 """
 
 from __future__ import annotations
@@ -35,8 +19,7 @@ from lab.rag_settings import effective_settings
 
 logger = logging.getLogger(__name__)
 
-#: 送进 rerank 的候选数上限。20 是课程口径，也是"成本/覆盖率"的平衡点：
-#: 再往上加，多数 query 的答案早在前 20 里了，收益递减而调用费线性涨。
+#: 送进 rerank 的候选数上限（课程口径 20：成本与覆盖率的平衡点，再往上收益递减、调用费线性涨）。
 DEFAULT_CANDIDATES: Final[int] = 20
 
 #: 少于两条时重排没有意义（没有"顺序"可改），跳过能省一次网络调用。
@@ -44,11 +27,7 @@ MIN_CANDIDATES: Final[int] = 2
 
 
 class RerankableHit(Protocol):
-    """能被精排的命中：需要 `content` 送模型、`chunk_id` 算重合率。
-
-    `SearchHit` 与 `HybridHit` 都满足；这里用结构类型而不是联合类型，
-    是因为三种模式的命中类型不同，但精排逻辑完全一致。
-    """
+    """能被精排的命中：需要 `content` 送模型、`chunk_id` 算重合率（`SearchHit`/`HybridHit` 都满足）。"""
 
     @property
     def chunk_id(self) -> int: ...
@@ -58,22 +37,14 @@ class RerankableHit(Protocol):
 
 
 class RerankCallable(Protocol):
-    """精排客户端的最小契约（`RerankClient` 与测试替身都满足）。
-
-    把参数类型写成协议而不是具体类，测试就不必造 `httpx` 传输层。
-    """
+    """精排客户端的最小契约（`RerankClient`、`LocalRerankClient` 与测试替身都满足）。"""
 
     @property
     def tokens(self) -> int: ...
 
     @property
     def model(self) -> str:
-        """实际被调用的模型名。
-
-        回显必须来自客户端对象：`RERANK_PROVIDER=local` 时调的是
-        `local_rerank_model`，照着 `settings.rerank_model` 回显会显示一个
-        从来没被调用过的名字（embedding 那边就是同一个错误，见 base.py）。
-        """
+        """实际被调用的模型名；必须来自客户端对象（`local` 时是 `local_rerank_model`，不是配置里的 `rerank_model`）。"""
         ...
 
     async def rerank(
@@ -97,10 +68,7 @@ class RerankOutcome[HitT: RerankableHit]:
 
 
 def _make_client(settings: Settings) -> RerankCallable:
-    """按 `RERANK_PROVIDER` 造客户端：`api` = DashScope，`local` = LM Studio。
-
-    两者接口一致（`tokens` + `async rerank`），所以下面的流程完全不用分支。
-    """
+    """按 `RERANK_PROVIDER` 造客户端：`api` = DashScope，`local` = LM Studio（两者接口一致，下游不用分支）。"""
     if settings.rerank_provider == "local":
         from lab.rag.rerank.local import LocalRerankClient
 
@@ -111,16 +79,8 @@ def _make_client(settings: Settings) -> RerankCallable:
 def rerank_model_name(settings: Settings | None = None) -> str | None:
     """当前生效的重排模型名；`RERANK_ENABLED=false` 时为 None。
 
-    走 `_make_client(...).model` 而不是照 `settings.rerank_model` 拼字符串：
-    `RERANK_PROVIDER=local` 时真正被调用的是 `local_rerank_model`，
-    照配置拼会显示一个从来没被调用过的名字 —— embedding 那边犯过同一个错
-    （见 `lab.rag.embedding.base.Embedder.model` 的注释），这次不重犯。
-
-    构造客户端不发网络请求，所以可以安全地用在只读端点里。
-
-    `settings` 缺省时取 `effective_settings()`（`.env` + `data/rag.json` 的覆盖）：
-    设置页里改了精排模型，只读端点立刻显示新名字。显式传入的 `settings` 优先，
-    这样测试与 `rerank_hits(settings=...)` 的语义保持一致。
+    走 `_make_client(...).model` 而不是拼 `settings.rerank_model`：`local` 时真正被调用的是 `local_rerank_model`。
+    构造客户端不发网络请求，可安全用于只读端点；`settings` 缺省取 `effective_settings()`（`.env` + `data/rag.json`）。
     """
     resolved = settings if settings is not None else effective_settings()
     if not resolved.rerank_enabled:
@@ -150,8 +110,7 @@ async def rerank_hits[HitT: RerankableHit](
     if top_n <= 0:
         raise ValueError(f"top_n 必须是正数，收到 {top_n}")
 
-    # 缺省取「`.env` + `data/rag.json`」的合成结果：设置页里调了候选数/开关，
-    # 下一个请求就该照新的来，不需要重启进程（rerank 客户端每次新建，没有缓存）。
+    # 缺省取 .env + data/rag.json 的合成结果：设置页改了候选数/开关，下一个请求就生效（客户端每次新建，无缓存）。
     resolved = settings or effective_settings()
     requested = candidates if candidates is not None else resolved.rerank_candidates
     limit = max(MIN_CANDIDATES, min(requested, len(hits)))
@@ -184,7 +143,7 @@ async def rerank_hits[HitT: RerankableHit](
     except RerankError as exc:
         took = (time.perf_counter() - started) * 1000
         logger.warning("rerank 失败，降级为粗排顺序：%s", exc.message)
-        # 带上模型名：失败时更要知道「本来要调哪个」—— 排查时第一个问题就是它。
+        # 失败时更要知道「本来要调哪个模型」—— 排查时第一个问题就是它。
         return _skip(f"重排服务不可用：{exc.message}", ms=took, model=used.model)
     took = (time.perf_counter() - started) * 1000
 

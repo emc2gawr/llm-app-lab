@@ -1,14 +1,6 @@
-"""中文/英文关键词分词：CJK 用 bigram，拉丁字母/数字用词。
-
-为什么不装 zhparser、不用 jieba：
-- `pgvector/pgvector:pg16` 里只有 pg_trgm / unaccent，没有 zhparser、pg_bigm、pgroonga
-  （实测 `/usr/share/postgresql/16/extension/`）；自建镜像要编 SCWS + 扩展，
-  体积和 CI 构建时间都要涨，而它给的还是 tsvector 的 ts_rank，不是真 BM25。
-- bigram 无字典、确定性、对未登录词（人名/机构名/新词）不挑食；
-  代价是索引条目变多（n 个汉字 → n-1 个 token）、丢掉词序信息。
-
-对 BM25 来说，"token 是什么"只影响召回集合与 tf，不影响打分公式本身：
-把 bigram 当成"词"用，IDF 自然会压低"的了是"这类高频片段。
+"""中文/英文关键词分词：CJK 连续段取 bigram，非 CJK 段取 `[0-9a-z]+` 词。
+不做词典分词：bigram 确定性、对未登录词不挑食；代价是索引条目变多（n 个汉字 → n-1 个 token）且丢词序。
+`MAX_TOKEN_LEN` 必须与 `lab.db.models.MAX_TERM_LEN`（`chunk_terms.term` 列宽）一致，测试里有断言钉住。
 """
 
 from __future__ import annotations
@@ -24,8 +16,7 @@ _CJK_RANGES = (
     (0xF900, 0xFAFF),
 )
 
-#: 词条长度上限，必须与 `lab.db.models.MAX_TERM_LEN`（`chunk_terms.term` 的列宽）一致；
-#: `tests/unit/test_rag_lexical_tokenizer.py` 里有一条断言把这个耦合钉住。
+#: 词条长度上限，必须与 `lab.db.models.MAX_TERM_LEN`（`chunk_terms.term` 列宽）一致。
 MAX_TOKEN_LEN = 40
 
 # 非 CJK 段里只认字母数字；`GPT-4` 会拆成 `gpt` + `4`，够用且可预期。

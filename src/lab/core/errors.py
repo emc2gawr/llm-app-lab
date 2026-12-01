@@ -1,4 +1,4 @@
-"""W1-D3：业务异常体系。上层只 catch AppError，就能统一记录 / 降级 / 返回错误码。"""
+"""业务异常体系：上层只 catch AppError，就能统一记录 / 降级 / 返回错误码。"""
 
 from __future__ import annotations
 
@@ -57,22 +57,17 @@ class RateLimitError(ProviderError):
 class NoModelConfiguredError(AppError):
     """一个模型都没配：`data/providers.json` 里没有任何 provider 或模型。
 
-    409 而不是 500：服务本身是健康的，只是**还没配**。前端拿到这个码应该
-    直接把人引到设置页，而不是显示一句「服务器错误」。
-
-    也不和 `ConfigError` 合并：`ConfigError` 是「配置写错了」，用户得去**改**；
-    这条是「配置还是空的」，用户得去**加**。两种引导完全不同。
+    409 而不是 500：服务健康，只是还没配，前端应把人引到设置页；也不与 ConfigError 合并
+    —— 那是「写错了要去改」，这条是「还是空的要去加」。
     """
 
     code = "no_model_configured"
 
 
 class UnknownModelError(AppError):
-    """客户端点名了一个不存在（或已被删除）的 `provider/model`。
+    """客户端点名了不存在（或已被删除）的 `provider/model`。
 
-    单独一个类而不是复用 `ConfigError`：`ConfigError` 的语义是「服务端配置坏了」，
-    HTTP 映射到 500；而这条是**调用方给的名字不对**，必须是 422。混用会让
-    前端把「你选的模型没了」显示成「服务挂了」，也会让 500 监控里混进用户输入错误。
+    必须是 422：这是调用方给的名字不对，不是服务端配置坏了（500）。
     """
 
     code = "unknown_model"
@@ -87,17 +82,7 @@ class ConcurrencyLimitError(AppError):
 class ContextWindowExceeded(ProviderError):
     """上游拒了这次请求：输入超过模型的上下文窗口。
 
-    单独一个类而不是让 `ProviderServerError` 兜住，唯一的原因是**它的处理方式
-    完全不同**：5xx 该重试或降级到别的 provider，而超窗重试一百次也不会成功
-    —— 同样的输入就是同样超长，换个 provider 也只是把错误换一句话。
-    唯一有效的动作是**把历史压短再试**（`lab.agent.compaction`）。
-
-    归在 `ProviderError` 下（而不是 `AppError`）：它确实是上游报的错，
-    而且在没开压缩的场景下，让它走 `FallbackChain` 的常规失败处理是对的。
-
-    识别门槛故意定得很低（见 `providers.openai_compat.classify_status`）：
-    宁可把一个普通的 400 误判成超窗（代价是多压一次历史，形状正确、无损），
-    也不能漏判（代价是整轮对话直接失败）。误判只会让历史提前变短一点。
+    重试/换 provider 都不会成功，只能把历史压短（`lab.agent.compaction`）；归在 `ProviderError` 下，未开压缩时仍走 `FallbackChain`；识别门槛故意低：误判多压一次，漏判整轮失败。
     """
 
     code = "context_window_exceeded"
@@ -106,9 +91,7 @@ class ContextWindowExceeded(ProviderError):
 class InvalidWorkingDirectory(AppError):
     """用户提交的工作目录不合法：相对路径、空串、指向文件、无法解析。
 
-    单独建类而不是复用 `ConfigError`：`ConfigError` 在 `api/errors.py` 里映射成
-    500（语义是「服务端配置坏了」），而这条是**用户在设置页填错了**，必须是 422。
-    混用会让「路径打错了」看起来像「服务挂了」，也会让 500 监控里混进用户输入错误。
+    必须是 422（用户在设置页填错了），不能复用映射到 500 的 `ConfigError`。
     """
 
     code = "invalid_working_directory"
@@ -117,8 +100,7 @@ class InvalidWorkingDirectory(AppError):
 class WorkingDirectoryNotFound(AppError):
     """用户提交的工作目录不存在。
 
-    404 而不是 422：请求体格式没问题，是「那个东西不存在」。前端拿到 404 可以
-    直接说「这个目录不存在，请检查是不是还没创建」，不需要解析文案。
+    404 而不是 422：请求体格式没问题，是「那个东西不存在」。
     """
 
     code = "working_directory_not_found"
@@ -127,21 +109,16 @@ class WorkingDirectoryNotFound(AppError):
 class InvalidRagSettings(AppError):
     """用户提交的「向量与精排」设置不合法：provider 取值不认识、候选数越界、模型名为空。
 
-    单独建类而不是复用 `ConfigError`：`ConfigError` 在 `api/errors.py` 里映射成
-    500（语义是「服务端配置坏了」），而这条是**用户在设置页填错了**，必须是 422。
-    前端已经把这个错误码接在表单的字段级提示上了（`web/src/lib/api.ts` 的
-    `ErrorCode`），复用别的码会让提示落不到正确的位置。
+    必须是 422；前端按这个错误码做表单字段级提示（`web/src/lib/api.ts` 的 `ErrorCode`）。
     """
 
     code = "invalid_rag_settings"
 
 
 class RagSettingsUnavailable(AppError):
-    """「向量与精排」设置暂时读不出来（覆盖文件在、但读不了 / 写不进去）。
+    """「向量与精排」设置暂时读不出来（覆盖文件存在但读写失败）。
 
-    503 而不是 500：这不是代码 bug，是**环境问题且可能自己好**
-    （权限、磁盘满、另一进程正占着），前端可以照常提示「稍后重试」。
-    也不和 `invalid_rag_settings` 合并：那条要用户改输入，这条改输入没用。
+    503 而不是 500：这是环境问题（权限、磁盘满、文件被占用）且可能自己好，改输入没用。
     """
 
     code = "rag_settings_unavailable"

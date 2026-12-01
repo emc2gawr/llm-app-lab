@@ -1,11 +1,6 @@
 """解析器入口：按扩展名分发到具体实现。
 
-只有一个公开函数 `parse_document`。上层（D6 的 `POST /v1/documents`）只认这个入口，
-所以后面加格式（.md/.html/.xlsx）只改这张表，不碰调用方。
-
-为什么用表而不是 `if suffix == ".pdf": ... elif`：
-新增格式时 diff 只有一行，且 `SUPPORTED_SUFFIXES` 能直接喂给 API 层做 400 校验
-和前端上传框的 `accept` 属性 —— 一处定义，三处使用。
+表驱动分发的理由：新增格式只改 `_PARSERS`，一处定义同时供上层 400 校验与前端 `accept` 使用。
 """
 
 from __future__ import annotations

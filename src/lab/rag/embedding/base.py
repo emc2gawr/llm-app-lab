@@ -1,8 +1,5 @@
 """embedding 的协议与结果结构。
-
-为什么用 `Protocol` 而不是抽象基类：索引流程只需要"能把一批文本变成一批向量"这一个
-能力，继承一个基类会把测试替身也绑到继承树上。协议是结构化类型，`HashEmbedder`、
-`DashScopeEmbedder`、以及测试里的随手类都能直接满足，不需要 import 任何东西。
+用 `Protocol` 而不是抽象基类：索引流程只需要"一批文本 → 一批向量"，实现与测试替身都不必继承。
 """
 
 from __future__ import annotations
@@ -16,12 +13,8 @@ from typing import Protocol, runtime_checkable
 class Embedder(Protocol):
     """把一个批次的文本变成同序的向量列表。
 
-    约定（三个实现都必须满足，索引流程依赖它们）：
-
-    1. **顺序对齐**：`vectors[i]` 对应 `texts[i]`，长度相等；
-    2. **维度一致**：每个向量长度等于 `dim`，等于 `lab.db.models.EMBEDDING_DIM`；
-    3. **`api_calls` 是累计计数**：索引报告里的"调用了几次 API"直接读它，
-       不要用"文本数 / 批大小"去推算（重试会让两者不一致）。
+    约定（索引流程依赖）：`vectors[i]` 对应 `texts[i]`；每个向量长度等于 `dim`，也等于
+    `lab.db.models.EMBEDDING_DIM`；`api_calls` 是含重试的累计计数，不能用"文本数 / 批大小"推算。
     """
 
     @property
@@ -33,19 +26,16 @@ class Embedder(Protocol):
     def model(self) -> str:
         """真正被调用的模型名。
 
-        接口回显必须读这个属性，不能读 `Settings` 里那个"看起来像默认值"的字段：
-        `EMBEDDING_PROVIDER=local` 时真正干活的是 `local_embedding_model`，
-        而 `embedding_model` 仍然是 DashScope 的默认值 —— 照着配置回显的话，
-        界面会长期显示一个从来没被调用过的模型名。
+        接口回显必须读这里，不能读 `Settings`：`EMBEDDING_PROVIDER=local` 时真正干活的是
+        `local_embedding_model`，而 `embedding_model` 仍是 DashScope 的默认值。
         """
         ...
 
     @property
     def provider(self) -> str:
-        """这个 embedder 的来源：`api` / `local` / `hash`。
+        """来源：`api` / `local` / `hash`。
 
-        同样只能来自对象本身：调用方可以显式传 `make_embedder(settings, kind="hash")`
-        绕过配置，此时 `settings.embedding_provider` 是错的。
+        只能来自对象本身：`make_embedder(settings, kind=...)` 可以绕过配置。
         """
         ...
 

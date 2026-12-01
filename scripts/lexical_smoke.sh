@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# 关键词检索冒烟（W5-M1）：迁移 → 入库落词频 → BM25 查询 → 幂等。
-# 不检查 API 层（W5-M2 才把 BM25 接进 /v1/search 的 mode 参数）。
+# 关键词检索冒烟：迁移 → 入库落词频 → BM25 查询 → 幂等。
+# 用法: bash scripts/lexical_smoke.sh
 set -uo pipefail
 cd "$(dirname "$0")/.."
 

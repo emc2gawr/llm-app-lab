@@ -1,34 +1,9 @@
 #!/usr/bin/env python3
-"""W12-A1：前端死代码复核（只读，不改任何文件）。
+"""前端死代码复核（只读）。
 
-## 为什么需要它
-
-`web/src/` 里有大量从 assistant-ui 搬过来的组件，真正被入口引用的只是其中一部分。
-只看 `ls` 或凭印象删文件是不可接受的：一个文件可能被**间接**引用（A 引 B、B 引 C），
-也可能被动态 `import()` 引用。这个脚本从两个真实入口出发做可达性遍历，把「没人
-走得到」的文件列出来，并给出可复跑的量化数字。
-
-## 判定方式
-
-1. 从 `web/src/main.tsx`（聊天）与 `web/src/console/main.tsx`（控制台）出发；
-2. 每个文件里的 import 都被解析一次，支持本仓的两种写法：
-   - 相对路径 `./x` / `../x`；
-   - 别名 `@/x` → `web/src/x`；
-   - 目录形式（`./x` 其实指 `./x/index.ts`）；
-3. 走不到的模块 = 死代码；
-4. 另外两栏输出是为了排查误报：
-   - 「只被 1 处引用」：可合并候选（**不等于**可以删）；
-   - 「computed 动态 import」：`import(变量)` 这种，人工确认后再删。
-
-## 怎么用它
-
-```bash
-python3 scripts/deadcode_audit.py          # 打印报告
-python3 scripts/deadcode_audit.py --json   # 机器可读（给 CI / 对比用）
-```
-
-脚本**永远返回 0**：它是一份报告，不是门禁。想让它当门禁，自己比对 `--json` 的
-`dead` 数量。
+从 `web/src/main.tsx` 与 `web/src/console/main.tsx` 做可达性遍历（支持相对路径、
+`@/` 别名、目录 index），列出走不到的模块；额外输出「只被 1 处引用」与
+`import(变量)` 供人工确认。永远返回 0——它是报告不是门禁。
 """
 
 from __future__ import annotations

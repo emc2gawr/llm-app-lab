@@ -1,13 +1,5 @@
 /**
- * 对话页与「会话存档」之间的两个纯函数：存进去怎么摊平，读出来怎么复原。
- *
- * 单独一个文件、只放纯函数，是因为这两件事都值得单独读一遍：
- * - `toSavePayload`：界面上的 `turns` → 后端 `PUT` 的请求体；
- * - `fromDetail`：后端 `GET` 的响应 → 界面上的 `turns`。
- *
- * 中间那层 `meta` 是**前端自己定义的形状**（`TurnMeta`）被原样存进
- * `chat_messages.meta`（JSONB）。后端不解释它，只保管。所以恢复时必须自己
- * 做一遍防御式读取 —— 库里的 JSON 可能来自旧版本前端，字段少几个不该让整页崩。
+ * 会话存档的两个纯函数：`toSavePayload` 摊平落库、`fromDetail` 防御式读回。
  */
 
 import {
@@ -22,13 +14,7 @@ import type { ChatTurn, ToolStep, TurnMeta } from "@/features/chat/use-chat"
 const TITLE_CHARS = 30
 
 /**
- * 生成会话 id（uuid v4）。
- *
- * 为什么要有兜底：`crypto.randomUUID()` **只在安全上下文可用**（https 或
- * localhost）。这个应用常见的一种跑法是「后端监听 0.0.0.0，用手机连局域网
- * IP 打开」—— 那是 http + 非 localhost，`crypto.randomUUID` 直接是 undefined，
- * 点「新建对话」会抛 `TypeError`。用它自己的 `getRandomValues` 手搓一个 v4，
- * 再退一步用 Math.random（uuid 在这里只是主键，不是安全令牌）。
+ * 生成会话 id（uuid v4）；`crypto.randomUUID` 只在安全上下文可用，http + 局域网 IP 打开时是 undefined。
  */
 export function newConversationId(): string {
   const webCrypto = globalThis.crypto
@@ -56,7 +42,7 @@ export function newConversationId(): string {
   ].join("-")
 }
 
-/** 侧栏标题：首条用户提问的前 30 字；一句话都没有时给个中性占位。 */
+  /** 侧栏标题：首条用户提问的前 30 字；没有提问时为空串。 */
 export function titleFromTurns(turns: ChatTurn[]): string {
   const first = turns.find((turn) => turn.role === "user")
   if (!first) {
@@ -78,12 +64,7 @@ function asNumber(value: unknown): number | undefined {
 }
 
 /**
- * 库里读出来的单条工具轨迹 → `ToolStep`。
- *
- * 这是**最容易被忘掉的一处**：`meta` 存进 JSONB 时是强转过去的（见文件尾部
- * `toSavePayload`），写的时候 TypeScript 一声不响；读的时候如果不在白名单里
- * 加一个字段，刷新页面后轨迹就静默消失了 —— 界面上只是「折叠区不见了」，
- * 既不报错也没日志。所以新增任何落库字段都必须同时改这里。
+ * 库里单条工具轨迹 → `ToolStep`；白名单漏字段不会报错，只会让刷新后轨迹静默消失。
  */
 function readStep(raw: unknown): ToolStep | undefined {
   if (!raw || typeof raw !== "object") {
@@ -101,9 +82,7 @@ function readStep(raw: unknown): ToolStep | undefined {
     toolCallId,
     toolName,
     arguments: asString(record.arguments) ?? "",
-    // 落库发生在这一轮结束之后（见文件头的 `toSavePayload`），所以从库里
-    // 读出来的轨迹一定是跑完的 —— 老版本没有这个字段，缺省按 true 读，
-    // 否则 `tool-steps.tsx` 会把十几步全默认展开（一次任务摊开十几屏）。
+    // 落库只发生在回合结束后，读出来的轨迹一定已 settled；老版本缺字段按 true，否则会全展开。
     settled: record.settled !== false,
     ok: record.ok === true,
     blocked: record.blocked === true,
@@ -112,19 +91,14 @@ function readStep(raw: unknown): ToolStep | undefined {
     durationMs: asNumber(record.durationMs) ?? 0,
     // 旧版本存下的轨迹没有这个字段，`?? null` 就是"这次调用不需要审批"。
     approval: asApprovalOutcome(record.approval),
-    // 思考链：老会话没有这个字段，缺省空串。不写进白名单的话，
-    // 刷新页面后折叠区里的思考会静默消失（界面上只是少几行）。
+    // 思考链：老会话没有该字段，缺省空串；不写进白名单刷新后就静默消失。
     reasoning: asString(record.reasoning) ?? "",
     todos: readTodos(record.todos),
   }
 }
 
 /**
- * 落库的思考过程上限（字符）。流式期间 `use-chat.ts` 也按 20,000 截尾
- * （`slice(-20000)`），两边同一个数：否则「当场看到的」和「刷新后看到的」
- * 会是两个长度，用户会以为丢了内容。
- *
- * 截**尾**而不是截头：思考通常先列计划、结论在最后；把结论留下更有用。
+ * 落库的思考过程上限（字符）；`use-chat.ts` 流式也按同一个数截尾（留结论）。
  */
 const THINKING_LIMIT = 20_000
 
@@ -136,10 +110,7 @@ const APPROVAL_OUTCOMES: readonly AgentApprovalOutcome[] = [
 ]
 
 /**
- * 库里的审批结局 → 联合类型。
- *
- * 认不出的一律当 `null`：宁可界面上少写一句"为什么没执行"，也不能因为库里
- * 存了一个未来版本的取值就让整段轨迹读不出来（`readStep` 会整条丢掉）。
+ * 库里的审批结局 → 联合类型；认不出的一律 `null`，不能让未来取值把整条轨迹读没。
  */
 function asApprovalOutcome(value: unknown): AgentApprovalOutcome | null {
   if (typeof value !== "string") {
@@ -166,20 +137,14 @@ function readStopReason(raw: unknown): AgentStopReason | undefined {
 }
 
 /**
- * 库里读出来的 `meta` → `TurnMeta`。
- *
- * 字段缺一个就当没有（`undefined`），不补默认值也不抛错：这条消息的正文本来
- * 就已经在列表里了，为了一个统计数字把整通对话读不出来是不划算的。
- * 唯一的例外是 `mode` 和 `latencyMs` —— 它们决定元信息行排版（`流式` / `非流式`
- * 与耗时是必显项），缺了就填最保守的值。
+ * 库里的 `meta` → `TurnMeta`：缺字段就当没有，不抛错（正文已经在列表里）。
  */
 function readMeta(raw: Record<string, unknown> | null): TurnMeta | undefined {
   if (!raw) {
     return undefined
   }
   const meta: TurnMeta = {
-    // 三态是互斥的，用"认得出才算"的写法：库里出现一个没见过的 mode 时
-    // 退化成 `stream` 而不是崩掉 —— 那只是元信息行少一个词。
+    // 认不出的 mode 退化成 `stream`，元信息行最多少一个词。
     mode: raw.mode === "agent" ? "agent" : raw.mode === "once" ? "once" : "stream",
     requestId: asString(raw.requestId) ?? null,
     latencyMs: asNumber(raw.latencyMs) ?? 0,
@@ -216,9 +181,7 @@ function readMeta(raw: Record<string, unknown> | null): TurnMeta | undefined {
   if (stopReason) {
     meta.stopReason = stopReason
   }
-  // 累计压缩次数。读不回来这个角标在刷新页面后就凭空消失了，而那正好是
-  // 用户最需要它的时候（重开旧对话，想知道它到底被压缩过几轮）。
-  // 0 也当没有：0 次和「这条老消息当时还没这功能」在界面上是同一件事。
+  // 累计压缩次数；0 与「老消息没这功能」在界面上一致，都当没有。
   const compactions = asNumber(raw.compactions)
   if (compactions !== undefined && compactions > 0) {
     meta.compactions = compactions
@@ -253,9 +216,7 @@ function readMeta(raw: Record<string, unknown> | null): TurnMeta | undefined {
 export function fromDetail(detail: ConversationDetail): ChatTurn[] {
   return detail.messages.map((message) => {
     const turn: ChatTurn = {
-      // 消息 id 只用来当 React key，本地再生成一次即可 —— 用它自己的
-      // 数据库自增 id 会让「重新载入同一通对话」产生与上一份不同的 key 集合，
-      // 白白让所有气泡重挂一遍。
+      // id 只做 React key：用库里的自增 id 会让重新载入时所有气泡重挂一遍。
       id: `saved-${message.id}-${newConversationId().slice(0, 8)}`,
       role: message.role,
       content: message.content,
@@ -263,8 +224,7 @@ export function fromDetail(detail: ConversationDetail): ChatTurn[] {
     const meta = readMeta(message.meta)
     if (meta) {
       turn.meta = meta
-      // 思考块渲染读的是 `turn.reasoning`（流式路径也写这里），不是 meta。
-      // 读回时复制一份，渲染层就不必区分「刚说完的」和「从库里读出来的」。
+      // 读回时复制到 turn.reasoning：渲染层与流式路径读到同一处。
       if (meta.reasoning) {
         turn.reasoning = meta.reasoning
       }
@@ -274,11 +234,7 @@ export function fromDetail(detail: ConversationDetail): ChatTurn[] {
 }
 
 /**
- * 一条消息要落库的 `meta`：原样保留 `turn.meta`，再补上这一轮的思考过程。
- *
- * 为什么思考不直接放进 `TurnMeta.steps[].reasoning`：纯聊天没有工具步，
- * 一轮里没有任何 `steps`，思考就永远存不下来。后端把 `meta` 当不透明 JSONB
- * 保管，所以这里是唯一需要改的地方。
+ * 一条消息要落库的 `meta`：原样保留 `turn.meta`，再补上本轮思考过程（纯聊天没有 steps）。
  */
 function buildMeta(turn: ChatTurn): Record<string, unknown> | null {
   const reasoning = turn.role === "assistant" ? (turn.reasoning ?? "").trim() : ""
@@ -293,11 +249,7 @@ function buildMeta(turn: ChatTurn): Record<string, unknown> | null {
 }
 
 /**
- * 界面上的 `turns` → `PUT` 的请求体。
- *
- * 空正文的消息**要留着**：那是用户中途停止时的那半句，`meta.incomplete` 记着
- * 它没说完。后端也按「有正文或有 meta 就留」过滤，两边一致 —— 但真正把它
- * 排除出上下文的是 `use-chat.ts` 的 `buildHistory()`，不是这里。
+ * 界面 `turns` → `PUT` 请求体，全量覆盖；空正文但带 `meta` 的消息要留着（中途停止的半句）。
  */
 export function toSavePayload(
   turns: ChatTurn[],

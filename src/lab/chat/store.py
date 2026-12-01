@@ -1,19 +1,6 @@
-"""W6.5 补 3：对话页落库的读写实现。
+"""对话页落库：保存是「全量覆盖」（DELETE + INSERT，天然幂等），列表不读消息正文。
 
-三条约束决定了这个模块的形状：
-
-1. **保存是「全量覆盖」**：一次对话几十条消息，`DELETE + INSERT` 比维护「客户端
-   存到第几条」的增量游标便宜得多，而且天然幂等 —— 网络的自动重试不会变出重复消息。
-   `updated_at` 在同一次事务里显式 set，不依赖 ORM 的 `onupdate` 钩子（那个钩子在
-   `session.execute(update(...))` 这条路上不生效，属于「不报错但也不工作」的坏）。
-
-2. **列表不读消息正文**：侧栏要的是「标题 + 时间 + 几条 + 最后一句预览」。
-   预览用一条相关子查询取最后一条，而不是把整个会话的消息捞出来在 Python 里截 ——
-   后者在对话变长之后会变成每打开一次侧栏就读几百 KB。
-
-3. **删会话靠外键 CASCADE**：`chat_messages.conversation_id` 是
-   `ondelete="CASCADE"`，所以 `DELETE FROM chat_conversations` 一条语句就完了。
-   在应用层先删消息再删会话的写法，会在删除失败时留下孤儿消息。
+删会话靠外键 CASCADE；`updated_at` 在同一次事务里显式 set（ORM `onupdate` 对 execute(update()) 不生效）。
 """
 
 from __future__ import annotations
@@ -46,11 +33,7 @@ async def list_conversations(
     *,
     limit: int = DEFAULT_LIST_LIMIT,
 ) -> list[dict[str, Any]]:
-    """按最近更新倒序取会话摘要。
-
-    只查 `chat_conversations` + 三条聚合/相关子查询，不读整段消息：
-    `message_count` 走 `count()`，`preview` 走「最后一条消息」的相关子查询。
-    """
+    """按最近更新倒序取会话摘要：只查会话表 + count/最后一条的相关子查询，不读整段消息。"""
     bounded = max(1, min(limit, MAX_LIST_LIMIT))
     rows = (
         await session.execute(
@@ -63,11 +46,7 @@ async def list_conversations(
 
 
 def _summary_query() -> tuple[Any, ...]:
-    """列表与「单个会话摘要」共用的列集合。
-
-    抽出来是为了让两处永远返回同一个形状 —— 否则 PATCH 之后返回的
-    `message_count` 和列表里看到的可能不一致，前端会以为保存丢了消息。
-    """
+    """列表与「单个会话摘要」共用的列集合（两处必须同形，否则 PATCH 后计数会看起来丢了消息）。"""
     last_content = (
         select(ChatMessage.content)
         .where(ChatMessage.conversation_id == ChatConversation.id)
@@ -143,21 +122,11 @@ async def save_conversation(
     model: str | None,
     messages: list[dict[str, Any]],
 ) -> ChatConversation:
-    """全量覆盖保存：新建或替换整段消息。**只 flush，不 commit。**
-
-    事务边界留给路由，因为「这次保存要不要和别的写一起提交」是路由的决定。
-    """
-    # 同一个会话的并发保存必须串行化，否则会把消息写重。
-    #
-    # 两条同时到达的 PUT 都会做「删掉所有消息 + 插入自己这一份」。后一条的
-    # DELETE 看不见前一条刚插入的行 —— 那些行在它的事务快照里还不存在 ——
-    # 于是两份消息都留下。线上表现是「4 条变 8 条」，每条都出现两遍。
-    #
-    # `SELECT ... FOR UPDATE` 解决不了：会话第一次保存时还没有行可锁。
-    # 咨询锁（advisory lock）按 id 加在事务上，两种情形都能用，事务结束自动
-    # 释放，不需要额外的解锁路径。项目本来就只跑 Postgres（`PgUUID`、`JSONB`、
-    # `gen_random_uuid()` 都是它的方言），为这一个并发正确性问题用它的锁是
-    # 诚实的，不是把一个可换库的抽象弄脏。
+    """全量覆盖保存：新建或替换整段消息。**只 flush，不 commit**（事务边界留给路由）。"""
+    # 同一会话的并发保存必须串行化：两条 PUT 都做「删光 + 插入自己这一份」，
+    # 后一条的 DELETE 看不见前一条未提交的行，两份消息都会留下（线上表现「4 条变 8 条」）。
+    # SELECT ... FOR UPDATE 对首次保存无效（还没有行可锁）；advisory lock 按 id 加在
+    # 事务上，事务结束自动释放，而项目本来就只跑 Postgres。
     await session.execute(
         text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
         {"key": str(conversation_id)},
@@ -178,8 +147,7 @@ async def save_conversation(
         conversation.title = title
         conversation.model = model
         conversation.updated_at = now
-        # 先删后插：全量覆盖。用 `delete()` 而不是逐条 `session.delete(row)`，
-        # 后者会先把所有行 SELECT 出来再逐条 DELETE（N 条消息 N 次往返）。
+        # 先删后插：用 `delete()` 而不是逐条 `session.delete(row)`，后者 N 条消息 N 次往返。
         await session.execute(
             delete(ChatMessage).where(ChatMessage.conversation_id == conversation_id)
         )

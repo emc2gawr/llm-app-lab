@@ -1,12 +1,6 @@
 """BM25：打分公式 + 基于 `chunk_terms` 的查询。
-
-为什么自己算而不是让数据库算：Postgres 没有内置 BM25。`ts_rank` / `ts_rank_cd`
-是"词频 + 覆盖密度"的启发式，没有 IDF 的文档频率项，也不是 BM25 的长度归一，
-所以课程里"用 BM25 做关键词召回"这句话，靠 tsvector 只能算 BM25-like。
-
-我们的做法：**分词和 tf 落库（`chunk_terms`），df/长度归一的打分发在应用层**。
-代价是查询时多两次往返（语料统计 + 候选行），换来的是公式能讲清、参数能调、
-换分词器只要换 `tokenize()`。
+Postgres 没有内置 BM25（`ts_rank` 没有 IDF、也不是长度归一），所以 tf 落库、df 与打分在应用层算。
+代价是查询多两次往返（语料统计 + 候选行），换来公式可解释、参数可调、换分词器只改 `tokenize()`。
 """
 
 from __future__ import annotations
@@ -37,7 +31,7 @@ MAX_QUERY_TOKENS = 64
 
 @dataclass(frozen=True, slots=True)
 class BM25Params:
-    """BM25 的两个可调参数，单独成类是为了能在脚本里扫参（k1 × b 网格）。"""
+    """BM25 的两个可调参数，便于在脚本里扫 k1 × b 网格。"""
 
     k1: float = DEFAULT_K1
     b: float = DEFAULT_B
@@ -52,9 +46,7 @@ class BM25Params:
 def inverse_document_frequency(n_docs: int, df: int) -> float:
     """`ln(1 + (N - df + 0.5) / (df + 0.5))`。
 
-    `+1` 不是装饰：经典 BM25 的 IDF 在 `df > N/2`（"的""是"这种词）时会变成负数，
-    多词查询里负分会和正分互相抵消，出现"词越多分越低"的反直觉排序。
-    这个变体保证 IDF 恒为正。
+    `+1` 保证 IDF 恒为正：经典式在 `df > N/2`（"的""是"这种词）时为负，多词查询会互相抵消。
     """
     if n_docs <= 0 or df <= 0:
         return 0.0
@@ -70,12 +62,7 @@ def bm25_score(
 ) -> float:
     """单个文档对单个查询词的贡献分。
 
-    - `tf` 是该词在文档里的出现次数；
-    - `dl` 是文档长度（词条数），`avgdl` 是语料平均长度；
-    - 分母里的 `k1 * (1 - b + b * dl / avgdl)` 就是长度归一：长文档要付"篇幅税"。
-
-    `params` 用 None 而不是 `BM25Params()` 当默认值：可变/可构造的默认参数会被
-    ruff 的 B008 拦下，而且默认值在函数定义时就固化了，改了类默认值不会生效。
+    `tf` 是词频，`dl` 是文档词条数，`avgdl` 是语料平均长度；`k1 * (1 - b + b * dl / avgdl)` 是长度归一。
     """
     if tf <= 0 or dl <= 0 or avgdl <= 0 or idf_value <= 0:
         return 0.0
@@ -114,8 +101,7 @@ async def bm25_search(
 ) -> list[LexicalHit]:
     """按 BM25 打分返回 top_k 条切片。
 
-    三次查询：语料统计 → 查询词的 df → 候选 (chunk, term, tf) + 长度。
-    打分在 Python 里做，因为公式属于业务规则，放 SQL 里既难读也不好调参。
+    三次查询：语料统计 → 查询词 df → 候选 (chunk, term, tf) + 长度；打分在 Python 里做，便于调参。
     """
     if top_k <= 0:
         raise ValueError(f"top_k 必须是正数，收到 {top_k}")

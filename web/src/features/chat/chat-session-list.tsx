@@ -1,24 +1,5 @@
 /**
- * 侧栏里的「话题」区块 —— 多对话管理的入口。直接读 `useChatWorkspace()`。
- *
- * **W6.5 补 4 的结构性改动**：这一块原来在对话页里，是页面自己的左列
- * （`w-56` 的 `aside`）。挪进主导航侧栏之后不再与对话区抢宽度，也让「话题」
- * 与「页面」处在同一个导航体系里 —— 参考图（LobeChat）就是这么放的。
- *
- * 三条结构照抄参考图：
- * 1. 「开启新话题」是**侧栏顶部的整行动作**（在 `app-sidebar.tsx` 的 header
- *    里），不是列表头一个小按钮。新建是这一列最常做的动作，它该在列表生长
- *    的方向上，而不是缩在角落。
- * 2. 列表上面有一个**「话题 N ▾」区块头**，可以折叠整块。列表不是永远都要
- *    占满侧栏 —— 只想看页面导航时把它收起来。
- * 3. 条目**按自然日分组**（今天 / 昨天 / 更早），组头也可折叠。
- *
- * 行本身只有「标题」和（选中时的）底色，其余信息全在 ⋯ 菜单里：一行承担的
- * 视觉元素越少，扫读越快。参考图里选中行是整行浅底、没有图标也没有条数。
- *
- * 窄屏不需要单独的 Sheet —— 侧栏本身在 `<md` 时就是一个 Sheet
- * （`ui/sidebar.tsx` 里 `isMobile` 分支），这一块作为它的子树自动出现在抽屉里。
- * 原来是「常驻列 + 窄屏 Sheet」两套，现在只有一套。
+ * 侧栏里的「话题」区块：按自然日分组的多对话列表，直接读 `useChatWorkspace()`。
  */
 
 import { useMemo, useState } from "react"
@@ -63,10 +44,7 @@ function startOfToday(): number {
 }
 
 /**
- * `updated_at`（ISO 字符串）→ 菜单里那行小字。
- *
- * 分组已经把「哪一天」说清楚了，所以这里对今天/昨天的条目不必再说日期，
- * 只说时刻；更早的条目才需要日期。
+ * `updated_at` → 菜单里那行小字：今天/昨天只说时刻，更早才带日期。
  */
 function formatUpdated(raw: string, todayStart: number): string {
   const time = new Date(raw)
@@ -87,8 +65,7 @@ function formatUpdated(raw: string, todayStart: number): string {
 type Group = { label: string; items: ConversationSummary[] }
 
 /**
- * 按自然日分组。三组足够：再细（本周 / 本月 / 更早）会让折叠区间变小、
- * 组标题反而比条目还多。
+ * 按自然日分组：三组足够，再细会让组标题比条目还多。
  */
 function groupByDay(
   sessions: ConversationSummary[],
@@ -131,8 +108,7 @@ export function ChatSessionNav() {
     refreshSessions,
   } = useChatWorkspace()
   const { state: sidebarState, setOpenMobile } = useSidebar()
-  // 折叠成图标栏时整块隐藏：图标栏里放不下一行标题，硬塞只会露出半截字。
-  // `Sidebar` 的 collapsible="icon" 只给每个菜单按钮留 32px。
+  // 折叠成图标栏时整块隐藏：那里每个菜单按钮只有 32px。
   const iconOnly = sidebarState === "collapsed"
 
   const todayStart = startOfToday()
@@ -143,7 +119,6 @@ export function ChatSessionNav() {
   )
   const total = sessions.phase === "ready" ? sessions.sessions.length : 0
 
-  /** 收起的日期分组标签集合。 */
   const [closedGroups, setClosedGroups] = useState<ReadonlySet<string>>(
     () => new Set<string>()
   )
@@ -181,10 +156,7 @@ export function ChatSessionNav() {
         ) : null}
 
         {sessions.phase === "error" ? (
-          // 列表读不出来不挡住聊天：这里就是一句说明 + 一个重试按钮，
-          // 对话页的输入框照常能用。
-          // 用 `field` 淡底而不是虚线边框：虚线框在这套语言里是空态的语汇，
-          // 一条"读取失败"的提示不该长得像空态卡片。
+          // 列表读不出来不挡住聊天：一句说明 + 重试按钮，输入框照常能用。
           <div
             className={cn("flex flex-col gap-1 rounded-xl px-2.5 py-2", field)}
           >
@@ -273,10 +245,7 @@ function SessionRow({
   onRename: (conversationId: string, title: string) => void
   onDelete: (conversationId: string) => void
 }) {
-  // 三态：正常 / 改名 / 确认删除。
-  //
-  // 不用 `window.confirm`：深色主题下它是白底，跟整页割裂；而且它是个模态，
-  // 一次误触就得先关掉它。行内二次确认的写法与提供商列表保持一致。
+  // 三态：正常 / 改名 / 确认删除。行内二次确认，不用 window.confirm（深色主题下是白底且模态）。
   const [mode, setMode] = useState<"idle" | "rename" | "confirm">("idle")
   const [draft, setDraft] = useState(session.title)
 
@@ -316,8 +285,7 @@ function SessionRow({
                 setMode("idle")
               }
             }}
-            // 原生 input 而不是 <Input>：这里要的是「就地编辑」的行内观感，
-            // ui/input.tsx 的 h-8 + 边框会把这一行撑高、与相邻行错位。
+            // 原生 input：ui/input.tsx 的 h-8 + 边框会撑高这一行、与相邻行错位。
             className="min-w-0 flex-1 rounded border-0 bg-transparent px-0 py-0 text-[13px] outline-none"
           />
           <Button
@@ -399,8 +367,7 @@ function SessionRow({
             </Button>
           </div>
         ) : (
-          // ⋯ 平时不占视觉：桌面端悬停/聚焦该行才浮现，所以标题不再被两个
-          // 图标按钮挤掉 21% 的宽度。选中行恒显示（那是用户正在看的那条）。
+          // ⋯ 桌面端悬停/聚焦该行才浮现，选中行恒显示。
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Button

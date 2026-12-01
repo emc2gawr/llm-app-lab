@@ -1,12 +1,6 @@
-"""把 D1 评测集的 gold 切片正文快照下来。
+"""把 D1 评测集的 gold 切片正文快照到 `eval/gold_snapshot.json`。
 
-为什么必须先快照：D4 要换 chunk_size 重灌索引，重灌后 chunk_id 全部重排，
-`eval/dataset.jsonl` 里的 gold_chunk_ids 会指向完全不相关的切片（或者是空）。
-只有把「gold 切片当时是什么内容」存下来，重灌后才能按内容重新定位。
-
-产物 `eval/gold_snapshot.json` 结构：
-    {"chunk_size": 400, "chunk_overlap": 60, "chunks": {"174": {...}}}
-"""
+D4 换 chunk_size 重灌索引后 chunk_id 全部重排，只有按内容快照才能重新定位 gold。"""
 
 from __future__ import annotations
 

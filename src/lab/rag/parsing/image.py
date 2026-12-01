@@ -1,16 +1,7 @@
 """图片 / 扫描件的 OCR 解析：DashScope `qwen-vl-ocr-latest`（OpenAI 兼容接口）。
 
-为什么 W4 只做"云 OCR"，不在本地装 PaddleOCR：
-
-- 本机确实有 RTX 4070 Ti SUPER，跑得动 PaddleOCR / RapidOCR，但要多 2~3GB 依赖
-  （paddlepaddle + 模型权重），而 W4 的 15 份语料里图片件只有几张；
-- 云 OCR 是**一次 HTTP 调用**，没有本地模型加载时间，也不需要 GPU 常驻；
-- 代价写清楚：**依赖外部服务**（延迟 1~3s/张、按量计费、图片要上传），
-  以及离线环境不可用。本地 OCR 留在 W5 之后的优化项，接口已经隔离在 `parse_image` 后面。
-
-另一个刻意的选择：**没有配置凭据时抛 `OcrNotConfiguredError`，而不是静默返回空文本**。
-图片件在 RAG 里最容易被无声吞掉 —— 解析"成功"了、库里没内容、检索永远命中不到，
-这种 bug 要花几小时才能定位。让它在解析阶段就炸，是最便宜的失败方式。
+依赖外部服务（1~3s/张、按量计费、需上传图片，离线不可用）；本地 OCR 留在 `parse_image` 后面替换。
+没配凭据时抛 `OcrNotConfiguredError` 而不是返回空文本，避免图片件被静默吞掉。
 """
 
 from __future__ import annotations
@@ -139,7 +130,7 @@ def _call_ocr(data: bytes, mime: str, settings: Settings, api_key: SecretStr) ->
     try:
         response = httpx.post(url, json=payload, headers=headers, timeout=settings.ocr_timeout_s)
     except httpx.HTTPError as exc:
-        # 网络层错误（DNS/连接/超时）统一收口：调用方不需要区分 httpx 的十几个异常类型
+        # 网络层错误（DNS/连接/超时）统一收口，调用方不必区分 httpx 的十几个异常类型。
         raise ParseError(
             "调用 OCR 服务失败",
             detail=f"{type(exc).__name__}: {exc}",
@@ -154,12 +145,7 @@ def _call_ocr(data: bytes, mime: str, settings: Settings, api_key: SecretStr) ->
 
 
 def _extract_content(payload: object) -> str:
-    """从 OpenAI 兼容响应里抠出文本。
-
-    为什么要写得这么防御：`content` 在视觉接口里可能是字符串，也可能是
-    `[{"type":"text","text":...}]` 的数组（多模态返回）。两种都遇到过，
-    硬取 `payload["choices"][0]["message"]["content"]` 会在第二种上静默变成 dict。
-    """
+    """抠出 `content` 文本：视觉接口可能返回字符串，也可能返回 `[{"type":"text","text":...}]` 数组。"""
     if not isinstance(payload, dict):
         raise ParseError("OCR 响应不是 JSON 对象", detail=str(payload)[:500])
 

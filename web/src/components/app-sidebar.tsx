@@ -1,40 +1,7 @@
 /**
- * 侧栏：品牌 → 页面导航（知识库/检索/问答）→ 新对话 → 话题列表 → 底部设置。
- *
- * ## 顺序为什么是这样（2026-11 布局重做）
- *
- * 之前的顺序是「品牌 → 新话题 → 5 个页面导航 → 话题列表 → 页脚」。新布局
- * 照用户给定的参考图调整成两段式：
- *
- * 1. **页面导航在上**，只三页（知识库 / 检索 / 问答）—— 这三页是「工具」，
- *    用户是主动去用的；
- * 2. 一条分隔线；
- * 3. **对话相关在下**：「新对话」+ 话题列表 —— 这一块是「内容」，它会一直
- *    变长，放在下面才有生长的余地。
- *
- * 「对话」页因此不再是一个导航项：它由「新对话」和话题条目进入（点哪条就
- * 回到哪一对话）。这是参考图的组织方式，也更符合实际使用 —— 用户几乎不会
- * 想「打开对话页」，而是想「打开某一通对话」。
- *
- * 「运行状态」那一页已经删掉了（2026-11-16）：它的主体「用量与账单」成了
- * 设置弹窗里的一个分区，见 `features/usage/usage-section.tsx`。日常三页之外
- * 的一切配置与运营信息都收在页脚那个「设置」按钮后面 —— 点一下直接开弹窗，
- * 没有中间菜单。
- *
- * 窄屏没有侧栏（它是覆盖式抽屉），页面导航由 `MobileTabBar` 承担。
- *
- * ## 对齐
- *
- * 所有「可点的一行」共用 `row` 常量，左内边距因此严格一致：
- *
- * ```
- * 父容器 px-2 (8px) + 行 px-2.5 (10px) = 18px   ← 图标列起点
- *     + 图标 size-4 (16px) + gap-2 (8px) = 42px ← 标签列起点
- * ```
- *
- * 品牌行在 `SidebarHeader` 里自己用 `px-3`，比导航行多 4px —— 它上面是
- * 一个 `size-6` 的方块而不是 `size-4` 图标，靠内边距把方块的中线对到图标
- * 列上反而不齐，所以让品牌行自成一条基线（参考图也是这样）。
+ * 侧栏：品牌 → 页面导航（知识库/检索/问答，三个「工具」）→ 分隔线 → 新对话 + 话题列表（「内容」）→ 页脚设置。
+ * 「对话」不是导航项：由「新对话」与话题条目进入；窄屏没有侧栏（覆盖式抽屉），页面导航由 `MobileTabBar` 承担。
+ * 所有可点行共用 `row` 常量，左内边距因此严格一致（父容器 px-2 + 行 px-2.5 = 18px 图标列起点）。
  */
 
 import {
@@ -66,27 +33,13 @@ import type { TabId } from "@/lib/tabs"
 import { cn } from "cn"
 
 /**
- * 侧栏里所有可点行的公共配方。改这一处就是改整列（对齐靠共享同一个内边距）。
- *
- * - `h-8` 行高 + `rounded-xl`：平铺行，不是「每项一个小圆角块」；
- * - `p-0 px-2.5`：基件的 `p-2` 是全向内边距，配上 `h-8` 会把 13px 文字的行盒
- *   挤到 16px 可用高度然后被 `overflow-hidden` 裁掉。先清零再给左右，纵向
- *   交给 `h-8` + `items-center` 居中；
- * - `text-muted-foreground` → `hover:text-foreground`：安静态靠颜色降级；
- * - `data-active:*` 覆盖 shadcn 基件的 `bg-sidebar-accent`，把选中态换成
- *   前景透明度（`data-active` 由 `SidebarMenuButton` 的 `isActive` 打上）；
- * - `data-active:font-normal` 抵掉基件的 `data-active:font-medium`：这套
- *   设计里选中态靠底色，不靠加粗（层级只用 medium 一档）。
+ * 侧栏所有可点行的公共配方：`p-0 px-2.5` 而非基件的 `p-2`（全向内边距配 `h-8` 会把 13px 行盒挤到 16px 再被裁掉），
+ * `data-active:*` 把选中态换成前景透明度、`font-normal` 抵掉基件的 `font-medium`（选中靠底色，不靠加粗）。
  */
 const row =
   "h-8 gap-2 rounded-xl p-0 px-2.5 text-[13px] text-muted-foreground hover:bg-foreground/[0.04] hover:text-foreground active:bg-foreground/[0.04] active:text-foreground data-active:bg-foreground/[0.06] data-active:font-normal data-active:text-foreground"
 
-/**
- * 只在侧栏出现的三个页面。顺序即显示顺序。
- *
- * 「对话」不在这里（由「新对话」与话题条目进入），「运行状态」也不在这里
- * （收进页脚设置菜单）。理由见文件头。
- */
+/** 只在侧栏出现的三个页面，顺序即显示顺序（「对话」与「运行状态」都不在这里）。 */
 const NAV = [
   { id: "knowledge" as const, title: "知识库", icon: DatabaseIcon },
   { id: "search" as const, title: "检索", icon: SearchIcon },
@@ -104,9 +57,7 @@ export function AppSidebar({
   ...props
 }: AppSidebarProps) {
   const { startNew } = useChatWorkspace()
-  // 窄屏时侧栏是覆盖层抽屉：点完「新对话」必须把它收起来，
-  // 否则用户看见的还是那个挡在聊天区上面的抽屉。宽屏时 setOpenMobile
-  // 是个空操作（`openMobile` 只在 `isMobile` 为真时被读）。
+  // 窄屏时侧栏是覆盖层抽屉：点完「新对话」必须收起，否则挡在聊天区上面；宽屏时 setOpenMobile 是空操作。
   const { setOpenMobile } = useSidebar()
 
   return (
@@ -137,8 +88,7 @@ export function AppSidebar({
             <SidebarMenu className="gap-0.5">
               {NAV.map((item) => {
                 const Icon = item.icon
-                // 折叠成图标栏时 <span> 会被隐藏，此时 tooltip 是唯一的
-                // 可读标签，所以它必须始终传。
+                // 折叠成图标栏时 <span> 会被隐藏，tooltip 是唯一可读标签，必须始终传。
                 return (
                   <SidebarMenuItem key={item.id}>
                     <SidebarMenuButton

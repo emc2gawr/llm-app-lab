@@ -1,18 +1,6 @@
 /**
- * ① 对话页的数据层：流式与非流式两条路径，共用一条消息列表。
- *
- * 为什么两种模式都要留着（交接文档 §8.1）：这是唯一能当场对照
- * 「同样的请求，流式和非流式差在哪」的地方 —— 流式逐字到达，
- * 非流式要等服务端算完再一次性给。两条路径都带 token 与成本：
- * 流式的用量来自收尾帧（后端通过 `stream_options.include_usage` 拿到后回传）。
- *
- * 两条路径写同一条消息列表，靠 `meta.mode` 区分来源，
- * 界面上能直接看出哪条是流式产物、哪条带了用量。
- *
- * **多轮上下文**：`/v1/chat/completions` 是 OpenAI 兼容的无状态接口 ——
- * 服务端不记对话，历史必须由客户端每轮全量带上。所以这里用 `turnsRef`
- * 作为权威消息源，发请求时把最近若干轮压成 `messages`。过滤规则见
- * `buildHistory()`，那三条各自对着一个真实的坏情况。
+ * ① 对话页的数据层：流式（stream）/ 非流式（once）/ Agent 三条路径共用一条消息列表，靠 `meta.mode` 区分来源。
+ * `/v1/chat/completions` 是无状态接口，历史必须由客户端每轮全量带上：`turnsRef` 是权威消息源，过滤规则见 `buildHistory()`。
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
@@ -35,12 +23,8 @@ import {
 } from "@/lib/api"
 
 /**
- * 一次工具调用 + 它的结果，摊平成一条。
- *
- * 后端的 `StepTrace` 是**按轮分组**的（一步里可能有多个并行工具调用），
- * 但 SSE 帧是**扁平的**：`tool_call` / `tool_result` 各一帧，各自带
- * `tool_call_id`。前端按 `tool_call_id` 把两者合成一条，界面上就是一个工具
- * 一次折叠行 —— 轮次（`step`）只用来排序和分组显示，不参与配对。
+ * 一次工具调用 + 它的结果，摊平成一条：后端 `StepTrace` 是**按轮分组**的，但 SSE 帧是**扁平**的
+ * （`tool_call` / `tool_result` 各一帧、各带 `tool_call_id`），前端按 id 合成一条；轮次（`step`）只用来排序分组，不参与配对。
  */
 export type ToolStep = {
   step: number
@@ -57,22 +41,17 @@ export type ToolStep = {
   error: string | null
   durationMs: number
   /**
-   * 这次调用的审批结局。`null` 表示不需要审批（读工具）或还在等。
-   *
-   * 必须和 `ok` 分开：`ok === false` 有六七种原因，其中只有审批那几种是
-   * 用户自己做过的决定。混在一起说成"失败"，用户会去找参数错误。
+   * 这次调用的审批结局。`null` 表示不需要审批（读工具）或还在等。必须和 `ok` 分开：
+   * `ok === false` 有六七种原因，其中只有审批那几种是用户自己做过的决定，混在一起说成"失败"用户会去找参数错误。
    */
   approval: AgentApprovalOutcome | null
   /**
-   * 这一步之前的思考链（推理模型才有）。**不是一步**：界面把它显示在
-   * 这一行上方，不参与步数统计。空串表示上游没给 / 不是推理模型。
+   * 这一步之前的思考链（推理模型才有）。**不是一步**：界面显示在这一行上方，不参与步数统计。空串表示上游没给。
    */
   reasoning: string
   /**
-   * 这次调用带回来的待办清单。**只有 `todo_write` 会给**，其余是空数组。
-   *
-   * 存在轨迹里而不是只存在 meta 里：展开这一行时要能看见"它当时写下的
-   * 是这份清单"，那是这次调用的参数，不是整轮的结果。
+   * 这次调用带回来的待办清单。**只有 `todo_write` 会给**，其余是空数组；存在轨迹里而不是只存 meta，
+   * 因为展开这一行时要能看见"它当时写下的是这份清单"—— 那是这次调用的参数，不是整轮的结果。
    */
   todos: AgentTodoItem[]
 }
@@ -80,10 +59,8 @@ export type ToolStep = {
 /** 一条助手消息的调用元信息。两条路径都可能有 usage，流式拿不到时为空。 */
 export type TurnMeta = {
   /**
-   * `stream` = `/v1/chat/completions`；`once` = 非流式；`agent` = 带工具的
-   * `/v1/agent/chat`。三者分开而不是复用 `stream`，是因为界面上要能一眼看出
-   * 「这条回答是 Agent 自己调工具查出来的」还是「纯模型背出来的」—— 这两者
-   * 的可信度不一样，混在一起就把区别抹掉了。
+   * `stream` = `/v1/chat/completions`；`once` = 非流式；`agent` = 带工具的 `/v1/agent/chat`。三者分开而不是复用
+   * `stream`：界面要能一眼看出「这条回答是 Agent 自己调工具查出来的」还是「纯模型背出来的」，两者可信度不一样。
    */
   mode: "stream" | "once" | "agent"
   requestId: string | null
@@ -96,63 +73,41 @@ export type TurnMeta = {
   /** 这条回复没说完（用户中途停止，或请求失败时只到一半）。见 `ChatTurn.incomplete`。 */
   incomplete?: boolean
   /**
-   * 这一轮的思考过程（推理模型才有）。流式期间由 `use-chat.ts` 追加，落库时
-   * 由 `chat-session.ts` 的 `buildMeta` 塞进 `meta` —— `chat_messages.meta` 是
-   * JSONB、后端不解释，所以加这个字段不需要迁移。刷新页面后 `fromDetail` 会把它
-   * 读回 `turn.reasoning`，折叠区里的思考就不再「一刷新就消失」。
-   *
-   * 纯聊天这一轮没有 `steps`，思考没有别的地方可存；有工具的那些步各自在
-   * `steps[].reasoning` 里，这里存的是整轮的累计（和流式期间看到的一致）。
+   * 这一轮的思考过程（推理模型才有）。流式期间由本文件追加，落库时由 `chat-session.ts` 的 `buildMeta` 塞进 `meta`
+   * —— `chat_messages.meta` 是 JSONB、后端不解释，加字段不需要迁移；刷新后 `fromDetail` 会读回 `turn.reasoning`。
+   * 有工具的那些步各自在 `steps[].reasoning` 里，这里存的是整轮的累计（和流式期间看到的一致）。
    */
   reasoning?: string
   /**
-   * Agent 这一轮的工具轨迹。**只在 `mode === "agent"` 且真的调过工具时才有**。
-   *
-   * 为什么不单独存一张表：轨迹是这条消息的一部分（换一条消息就没有意义），
-   * 而 `chat_messages.meta` 是 JSONB、后端不解释它 —— 天生适合放这种
-   * 「前端自己定义形状、后端只保管」的数据。代价是后端查询看不见工具名，
-   * 所以真要做「按工具统计成功率」时得从这里扫，那是 W8 的事。
+   * Agent 这一轮的工具轨迹。**只在 `mode === "agent"` 且真的调过工具时才有**。不单独存一张表：轨迹是这条消息的
+   * 一部分（换一条消息就没有意义），而 `meta` 是后端只保管不解释的 JSONB —— 代价是后端查询看不见工具名。
    */
   steps?: ToolStep[]
   /**
-   * 护栏为什么停下。`final` 之外的两个都意味着**答案是被截断的**：
-   * `max_steps` 步数用尽、`token_budget` 预算用尽。三者要分开存，否则
-   * 界面上「跑满步数的答案」和「正常结束的答案」长得一模一样。
+   * 护栏为什么停下。`final` 之外的两个都意味着**答案是被截断的**：`max_steps` 步数用尽、`token_budget` 预算用尽。
+   * 三者要分开存，否则界面上「跑满步数的答案」和「正常结束的答案」长得一模一样。
    */
   stopReason?: AgentStopReason
   /**
-   * 这一轮里上下文被压缩了几次。
-   *
-   * 存的是**次数**而不是被压掉的条数：条数是差异化细节，而「这条回答是在
-   * 上下文被截过之后才写出来的」才是用户需要知道的事 —— 它解释了
-   * 「它为什么忘了前面那句话」。
+   * 这一轮里上下文被压缩了几次。存**次数**而不是被压掉的条数：条数是差异化细节，而「这条回答是在上下文被截过
+   * 之后才写出来的」才是用户需要知道的事 —— 它解释了「它为什么忘了前面那句话」。
    */
   compactions?: number
   /**
-   * 这一轮开始的那一刻（`Date.now()` 的毫秒数）。
-   *
-   * 界面用它显示「几秒前」这种相对时间 —— 参考产品的助手消息头部就是这个
-   * 样子。选毫秒数而不是 ISO 字符串：`meta` 是原样存进 JSONB 的，数字更小，
-   * 也免掉「字符串解析失败」这一类坏情况。
+   * 这一轮开始的那一刻（`Date.now()` 的毫秒数）。界面用它显示「几秒前」；选毫秒而不是 ISO 字符串：`meta` 是原样
+   * 存进 JSONB 的，数字更小，也免掉「字符串解析失败」这一类坏情况。
    */
   at?: number
   /**
-   * 这一轮最后的待办清单（`todo_write` 的结果）。
-   *
-   * 跟着助手消息走而不是单独存一份全局状态：清单是"这一轮打算做什么"，
-   * 换一通对话就该消失，而 `meta` 正好是按消息存的 JSONB。放这里还顺带
-   * 解决了刷新复原 —— 只要 `chat-session.ts` 的白名单认它。
+   * 这一轮最后的待办清单（`todo_write` 的结果）。跟着助手消息走而不是单独存一份全局状态：清单是"这一轮打算做什么"，
+   * 换一通对话就该消失；放这里还顺带解决刷新复原 —— 只要 `chat-session.ts` 的白名单认它。
    */
   todos?: AgentTodoItem[]
 }
 
 /**
- * 一轮请求进行中的可变草稿。
- *
- * 存在的理由：`sendStream` 与 `sendAgent` 的**开头和收尾完全一样**（建
- * controller、追加两条消息、成功后写 meta、失败时收拾空气泡），只有中间
- * 「怎么读流」不同。把这些字段收进一个对象，两个路径就能共用同一份收尾与
- * 失败处理 —— 否则「空回复要删掉气泡」这类规则只会在其中一条路径上被改对。
+ * 一轮请求进行中的可变草稿：`sendStream` 与 `sendAgent` 的**开头和收尾完全一样**，只有中间「怎么读流」不同，
+ * 收进一个对象才能共用同一份收尾与失败处理 —— 否则「空回复要删掉气泡」这类规则只会在其中一条路径上被改对。
  */
 type TurnDraft = {
   started: number
@@ -172,12 +127,8 @@ type TurnDraft = {
 }
 
 /**
- * 一张等待答复的审批卡。
- *
- * 除了帧里给的字段，还带上 `arguments`：审批帧刻意不带参数副本（见
- * `api.ts` 里 `AgentApprovalRequest` 的说明），但界面上必须让用户看见
- * "它到底要做什么"。所以注册时按 `toolCallId` 去轨迹里捞一次原文，
- * 捞不到就退回帧里的 `preview`。
+ * 一张等待答复的审批卡。除帧里给的字段，还带上 `arguments`：审批帧刻意不带参数副本（见 `api.ts` 的说明），
+ * 但界面必须让用户看见"它到底要做什么"，所以注册时按 `toolCallId` 去轨迹里捞一次原文，捞不到就退回帧里的 `preview`。
  */
 export type PendingApproval = AgentApprovalRequest & {
   /** 参数原文。空串表示没找到那次 `tool_call`。 */
@@ -189,9 +140,8 @@ export type ChatTurn = {
   role: "user" | "assistant"
   content: string
   /**
-   * 这一轮模型说出的思考过程（推理模型才有）。**只在流式过程中有意义**：
-   * 正文一到就不再显示，也不写进会话历史 —— 后端不存它，下一次读会话也
-   * 拿不回来，所以它不是消息的一部分，只是"正在等正文"时的临时内容。
+   * 这一轮模型说出的思考过程。**只在流式过程中有意义**：正文一到就不再显示，也不写进会话历史 ——
+   * 它不是消息的一部分，只是"正在等正文"时的临时内容。
    */
   reasoning?: string
   meta?: TurnMeta
@@ -210,36 +160,19 @@ function nextId(): string {
 }
 
 /**
- * 把界面上的消息列表压成请求里的 `messages`。
- *
- * 两条过滤规则，每条都对着一个真实的坏情况：
- *
- * 1. **空正文不发**。后端 `ChatMessage.content` 是 `min_length=1`，发空串直接
- *    422。流式首字未到达时的助手占位正好是空串。
- * 2. **没说完的半句话不发**（`meta.incomplete`）。留着它，模型会以为那就是
- *    它的完整回答，然后顺着半句话往下续写。
- *
- * **不再按条数截断了。** 以前这里有一行 `.slice(-40)`，它就是「对话模式上下文
- * 有问题」的真凶：超过 40 条的消息被**静默丢掉**，用户看不出边界在哪里，只会
- * 觉得模型变笨了、忘了前面说的。超长的处理交给后端 —— 它在超窗时会把早期
- * 消息压成一条摘要再重发（见 `context_compacted` 帧 / `compaction` 响应字段）。
- *
- * `skip` 是「前多少条已经被摘要代表了」，是 **`turns` 里的下标**，所以必须
- * **在 filter 之前** slice：下面那两条过滤会把空正文和 incomplete 的条目剔掉，
- * 先过滤再 slice 的话同一个下标就指向另一条消息了 —— 而且只要有一条被过滤，
- * 就会开始静默地多发或少发，不报错。
+ * 把界面上的消息列表压成请求里的 `messages`。三条规则各自对着一个真实的坏情况：
+ * 1. **空正文不发**（后端 `content` 是 `min_length=1`，发空串直接 422；流式首字未到时的助手占位正好是空串）；
+ * 2. **没说完的半句话不发**（`meta.incomplete`）：留着它模型会以为那就是完整回答，顺着半句话往下续写；
+ * 3. **不再按条数截断**（旧的 `.slice(-40)` 会静默丢消息，用户只觉得模型变笨、忘了前面说的）—— 超窗交给后端压成摘要重发。
+ * `skip` 是「前多少条已被摘要代表」，是 **`turns` 里的下标**，必须**在 filter 之前** slice，否则过滤会把下标整体挪位。
  */
 function buildHistory(turns: ChatTurn[], skip = 0): ChatMessage[] {
   return turns.slice(skip).filter(isSendable).map(toChatMessage)
 }
 
 /**
- * 这条消息能不能进请求。
- *
- * 抽成函数是为了让「发出去的条数」和「`turns` 里的下标」之间的换算有**唯一**
- * 一份过滤条件（`buildHistory` 与 `advanceCovered` 共用）。两边各写一遍，
- * 以后加第三条过滤规则时必漏一边 —— 症状是压缩后下一次请求多发或少发，
- * 不报错。
+ * 这条消息能不能进请求。抽成函数是为了让「发出去的条数」和「`turns` 里的下标」之间只有**唯一**一份过滤条件
+ * （`buildHistory` 与 `advanceCovered` 共用）；各写一遍，加第三条规则时必漏一边 —— 症状是压缩后多发或少发，不报错。
  */
 function isSendable(turn: ChatTurn): boolean {
   return !turn.meta?.incomplete && turn.content.trim().length > 0
@@ -250,16 +183,10 @@ function toChatMessage(turn: ChatTurn): ChatMessage {
 }
 
 /**
- * 「后端说它压掉了前 `dropped` 条」→「这在 `turns` 里是第几条」。
- *
- * 不能直接用 `skip + dropped`：`dropped` 数的是**发出去的那些消息**，而
- * `turns` 里还夹着空正文和没说完的半句话（它们没发出去，自然也不在被压掉的
- * 那一段里）。差一条，下一次请求就会把已经压进摘要的那条原文再发一遍 ——
- * 既费 token，又和摘要重复，而且每压一次还会再错一次。
- *
- * 走同一套 `isSendable` 逐条数过去，下标才对得上。找不到那么多条
- * （`dropped` 比实际发出去的多，例如后端多算了一条摘要消息）就停在末尾，
- * 宁可多发原文，也不要让下标越界把整段历史抹掉。
+ * 「后端说它压掉了前 `dropped` 条」→「这在 `turns` 里是第几条」。不能直接用 `skip + dropped`：`dropped` 数的是
+ * **发出去的那些消息**，而 `turns` 里还夹着空正文和没说完的半句话 —— 差一条，下一次请求就会把已经压进摘要的原文
+ * 再发一遍（既费 token 又和摘要重复）。走同一套 `isSendable` 逐条数过去，下标才对得上；找不到那么多条
+ * （`dropped` 比实际发出去的多，例如后端多算了一条摘要消息）就停在末尾，宁可多发原文，也不要下标越界把整段历史抹掉。
  */
 function advanceCovered(turns: ChatTurn[], skip: number, dropped: number): number {
   if (dropped <= 0) {
@@ -284,43 +211,27 @@ export function useChat() {
   const [state, setState] = useState<ChatState>({ phase: "idle" })
   const [turns, setTurns] = useState<ChatTurn[]>([])
   /**
-   * 正在等用户答复的审批。
-   *
-   * 放在 hook 里而不是审批卡组件里：对话页在切 Tab 时是**隐藏而不是卸载**
-   * （见 `app.tsx`），但一旦哪天改成卸载，组件内的队列会跟着消失 —— 卡片
-   * 没了，后端还在 120 秒里等一个永远不会来的答复。状态跟着数据层走，
-   * 这个失效模式就不存在。
+   * 正在等用户答复的审批。放在 hook 里而不是审批卡组件里：对话页在切 Tab 时是**隐藏而不是卸载**，
+   * 但一旦哪天改成卸载，组件内的队列会跟着消失 —— 卡片没了，后端还在 120 秒里等一个永远不会来的答复。
    */
   const [pendingApprovals, setPendingApprovals] = useState<PendingApproval[]>([])
   /** 正在提交答复的审批 id。点过之后按钮要立刻失效，否则会连点两次。 */
   const [answeringId, setAnsweringId] = useState<string | null>(null)
   const controllerRef = useRef<AbortController | null>(null)
   /**
-   * `turns` 的镜像，但**同步**更新。
-   *
-   * `sendStream` 必须在 append 之后立刻读到最新列表去拼历史，而 `useState`
-   * 的更新是异步的；有了这个 ref，`sendStream` 的依赖数组里也不必塞 `turns`
-   * —— 否则流式每一帧 `patch` 都会让两个 callback 重建一遍。
-   *
-   * 唯一写入口是 `commit()`，所以两个值不会分叉。
+   * `turns` 的镜像，但**同步**更新：`sendStream` 必须在 append 之后立刻读到最新列表去拼历史，而 `useState` 是异步的；
+   * 有了它依赖数组里也不必塞 `turns`（否则流式每一帧 `patch` 都会让两个 callback 重建一遍）。唯一写入口是 `commit()`。
    */
   const turnsRef = useRef<ChatTurn[]>([])
   /**
-   * 已经被压缩掉的早期历史的摘要。
-   *
-   * 它和 `turns` 是**两份不同的东西**：`turns` 是界面要显示的全部消息（一条不少，
-   * 用户往上滚还能看到），而发送请求时只需要「摘要 + 还没被压缩的部分」——
-   * 把被压缩的原文再发一遍等于压缩白做。
-   *
-   * 这两个值只影响**发送窗口**，不影响渲染：收到压缩事件时界面上已有的
-   * `turns` 一条都不能删，删了用户就没法往回看了。
+   * 已经被压缩掉的早期历史的摘要。它和 `turns` 是**两份不同的东西**：`turns` 是界面要显示的全部消息（一条不少，
+   * 用户往上滚还能看到），而发送请求时只需要「摘要 + 还没被压缩的部分」—— 把被压缩的原文再发一遍等于压缩白做。
+   * 这两个值只影响**发送窗口**，不影响渲染：收到压缩事件时已有的 `turns` 一条都不能删，删了用户就没法往回看。
    */
   const [summary, setSummary] = useState<string | null>(null)
   /**
-   * `turns` 里前多少条已经被 `summary` 代表。
-   *
-   * 用**计数**而不是记录 id 集合：后端压缩的是消息序列前缀的一个连续区间，
-   * 存一个数字就够了，而且不会随着 `turns` 增长而膨胀。
+   * `turns` 里前多少条已经被 `summary` 代表。用**计数**而不是记录 id 集合：后端压缩的是消息序列前缀的一个连续
+   * 区间，存一个数字就够了，而且不会随着 `turns` 增长而膨胀。
    */
   const [coveredMessages, setCoveredMessages] = useState(0)
 
@@ -330,26 +241,19 @@ export function useChat() {
   }, [])
 
   /**
-   * 收到一次压缩结果：记下摘要，把「发送窗口」往前移。
-   *
-   * 只改发送窗口，**不动 `turns`**：界面上那些被压缩的消息必须一条不少地留着，
-   * 否则用户往上滚就看不到自己说过什么。「压缩」只发生在那份发给模型的副本上。
-   *
-   * 必须用函数式更新累加：一轮里可能压缩不止一次，`prev + dropped` 才不会被
-   * 第二次覆盖掉第一次（两次拿到的都是同一份旧快照）。
+   * 收到一次压缩结果：记下摘要，把「发送窗口」往前移。只改发送窗口，**不动 `turns`** —— 界面上那些被压缩的
+   * 消息必须一条不少地留着，否则用户往上滚就看不到自己说过什么；「压缩」只发生在那份发给模型的副本上。
+   * 必须用函数式更新累加：一轮里可能压缩不止一次，两次拿到的都是同一份旧快照，`prev + dropped` 才不会被覆盖。
    */
   const applyCompaction = useCallback(
     (compaction: ContextCompaction): boolean => {
-      // 摘要为空就**不动窗口**。这是一条防静默丢数据的保险：`dropped` 一加，
-      // 那几条原文本轮就不再发了，如果摘要又没拿到，这段历史等于凭空消失
-      // （模型看不到、用户也不知道）—— 正是本功能要根治的那种故障。
-      // 宁可多发几十条原文，也不要发一段没有替身的空白。
+      // 摘要为空就**不动窗口**：这是一条防静默丢数据的保险 —— `dropped` 一加，那几条原文本轮就不再发了，如果摘要
+      // 又没拿到，这段历史等于凭空消失（模型看不到、用户也不知道）。宁可多发几十条原文，也不要发一段没有替身的空白。
       // 真实触发场景：老版本 / 精简配置的帧里只有 `summary_chars`，没有 `summary`。
       if (compaction.summary.length === 0) {
         return false
       }
-      // 换算见 `advanceCovered`：`dropped` 是「发出去的第几条」，不是「turns 的
-      // 第几条」。函数式更新保证一轮里压缩多次时每次都读到最新的窗口。
+      // 换算见 `advanceCovered`：`dropped` 是「发出去的第几条」，不是「turns 的第几条」；函数式更新保证一轮里压缩多次时读到最新窗口。
       setCoveredMessages((prev) =>
         advanceCovered(turnsRef.current, prev, compaction.dropped)
       )
@@ -390,11 +294,9 @@ export function useChat() {
   )
 
   /**
-   * 收尾与失败收拾，两条发送路径共用。
-   *
-   * 规则只有一条但有四个出口：**没收到任何正文就别留空气泡**。留着它，界面上
-   * 会永远挂着一个「正在输入…」的转圈 —— 这正是交接文档 §12.3 第 5 条禁止的
-   * 「无限转圈」。收到了一部分就留着并标 `incomplete`，用户看得见断在哪。
+   * 收尾与失败收拾，两条发送路径共用。规则只有一条但有四个出口：**没收到任何正文就别留空气泡** ——
+   * 留着它界面上会永远挂着一个「正在输入…」的转圈（交接文档 §12.3 第 5 条禁止的「无限转圈」）；
+   * 收到了一部分就留着并标 `incomplete`，用户看得见断在哪。
    */
   const settle = useCallback(
     (
@@ -410,8 +312,7 @@ export function useChat() {
       } else {
         patch(assistantId, {
           meta: {
-            // 保留调用方给的 mode：Agent 失败时若降级成 `stream`，
-            // 「这条是 Agent 答的」这个事实就丢了，而它正是用户要看的。
+            // 保留调用方给的 mode：Agent 失败时若降级成 `stream`，「这条是 Agent 答的」这个事实就丢了，而它正是用户要看的。
             mode,
             requestId: draft.requestId,
             latencyMs: Math.round(performance.now() - draft.started),
@@ -448,8 +349,7 @@ export function useChat() {
         return
       }
 
-      // 先定格「这一轮之前」的对话，再往列表里追加本轮的两条。
-      // 已被压成摘要的前缀不再重发（那份历史由 `context_summary` 代表）。
+      // 先定格「这一轮之前」的对话，再往列表里追加本轮的两条；已被压成摘要的前缀不再重发（那份历史由 `context_summary` 代表）。
       const history = buildHistory(turnsRef.current, coveredMessages)
 
       controllerRef.current?.abort()
@@ -475,8 +375,7 @@ export function useChat() {
           messages: [...history, { role: "user", content: prompt }],
           // 空字符串 = 不指定，走默认部署。后端把 undefined / 空串都当"没传"。
           model: requestedModel || null,
-          // 显式传 `null` 而不是省略：后端两种都接，但 `null` 能表达「我知道
-          // 这个字段存在、现在没有」，少一个 key 就多一处「是没传还是传丢了」。
+          // 显式传 `null` 而不是省略：后端两种都接，但 `null` 能表达「我知道这个字段存在、现在没有」，少一个 key 就多一处「是没传还是传丢了」。
           context_summary: summary,
           // 开关关掉时明确让上游别思考（打开 / 未设置 = 不表态，走厂商默认）。
           thinking: readThinking() ? undefined : false,
@@ -491,9 +390,8 @@ export function useChat() {
             patch(assistantId, { content: draft.accumulated })
           },
           onReasoning: (text) => {
-            // 思考内容**保留**在这条消息上：折叠块随时可以展开回看。
-            // 只留最后两万字 —— 思考偶尔会很长，长对话里逐条累积起来是几十 MB
-            // 级别的内存，而回看时没人会翻到最早那几句。
+            // 思考内容**保留**在这条消息上：折叠块随时可以展开回看。但只留最后两万字 —— 思考偶尔会很长，
+            // 长对话里逐条累积起来是几十 MB 级内存，而回看时没人会翻到最早那几句。
             draft.reasoning = ((draft.reasoning ?? "") + text).slice(-20000)
             patch(assistantId, { reasoning: draft.reasoning })
           },
@@ -504,8 +402,7 @@ export function useChat() {
             draft.usage = next
           },
           onCompacted: (compacted) => {
-            // 只有真的换上摘要才记一次：`applyCompaction` 会拒收空摘要，
-            // 那种情况下窗口没动，角标也不该说「压缩过」。
+            // 只有真的换上摘要才记一次：`applyCompaction` 会拒收空摘要，那种情况下窗口没动，角标也不该说「压缩过」。
             if (applyCompaction(compacted)) {
               draft.compactions += 1
             }
@@ -534,17 +431,10 @@ export function useChat() {
   )
 
   /**
-   * 带工具的流式对话（`/v1/agent/chat`）。
-   *
-   * 与 `sendStream` 的差别：除了正文，还会收到 `tool_call` / `tool_result` /
-   * `agent_finished` 三种带 `type` 的帧。**轨迹在流里就一路 patch 进 meta**，
-   * 不是等结束才写一次 —— 一个跑 3 步的 Agent 要十几秒，中途界面上什么都不
-   * 变的话用户会以为卡死了。折叠区收起时那一行摘要（「已调用 2 个工具 · …」）
-   * 正是靠这个实时更新的。
-   *
-   * 工具轨迹与正文分开累积：`tool_result` 里的 `content` 是**喂给模型的原始
-   * 文本**（可能含整段文档片段），不会出现在回答正文里；把两者混在一起会让
-   * 界面把「查到的资料」当成「模型的回答」显示出来。
+   * 带工具的流式对话（`/v1/agent/chat`）：除正文外还会收到 `tool_call` / `tool_result` / `agent_finished` 三种帧，
+   * **轨迹在流里就一路 patch 进 meta**（一个跑 3 步的 Agent 要十几秒，中途界面不变用户会以为卡死）。
+   * 轨迹与正文分开累积：`tool_result` 的 `content` 是**喂给模型的原始文本**（可能含整段文档片段），
+   * 混在一起会让界面把「查到的资料」当成「模型的回答」显示出来。
    */
   const sendAgent = useCallback(
     async (text: string, requestedModel?: string) => {
@@ -563,9 +453,8 @@ export function useChat() {
       const assistantId = nextId()
       append({ id: assistantId, role: "assistant", content: "" })
       setState({ phase: "sending", mode: "stream" })
-      // 思考帧先到、工具调用后到：暂存这一段，等 `tool_call` 到来时挂到那一步上。
-      // 放局部变量而不是 draft 字段：它不是要渲染的独立条目，只是同一个事件的
-      // 两个半截，写进 draft 会让 `flushSteps` 多存一份没有归属的文本。
+      // 思考帧先到、工具调用后到：暂存这一段，等 `tool_call` 到来时挂到那一步上。放局部变量而不是 draft 字段：
+      // 它不是要渲染的独立条目，只是同一个事件的两个半截，写进 draft 会让 `flushSteps` 多存一份没有归属的文本。
       let pendingReasoning = ""
 
 
@@ -579,11 +468,8 @@ export function useChat() {
       }
 
       /**
-       * 把当前轨迹拍一份快照写进 meta。
-       *
-       * 必须复制数组（`[...draft.steps]`）：`patch` 只是把 meta 对象塞进
-       * React state，如果直接存同一个数组引用，后续 `push` 会让「上一帧的
-       * meta」也跟着变，React 的浅比较就发现不了变化 —— 折叠区不刷新。
+       * 把当前轨迹拍一份快照写进 meta。必须复制数组（`[...draft.steps]`）：`patch` 只是把 meta 对象塞进 React state，
+       * 直接存同一个数组引用，后续 `push` 会让「上一帧的 meta」也跟着变，React 的浅比较就发现不了变化 —— 折叠区不刷新。
        */
       const flushSteps = () => {
         patch(assistantId, {
@@ -607,8 +493,7 @@ export function useChat() {
         await streamAgent({
           messages: [...history, { role: "user", content: prompt }],
           model: requestedModel || null,
-          // 这条路径（`fireStream` 的 `agent` 分支）后端只有一套预算，所以
-          // 请求体里没有任何预算字段 —— 要调就得改后端的常量。
+          // 这条路径（`fireStream` 的 `agent` 分支）后端只有一套预算，所以请求体里没有任何预算字段 —— 要调就得改后端的常量。
           context_summary: summary,
           signal: controller.signal,
           onStart: (id) => {
@@ -626,8 +511,7 @@ export function useChat() {
             draft.usage = next
           },
           onThinking: (thought) => {
-            // 思考先到、工具调用后到（同一步里顺序固定），暂存下来等
-            // `tool_call` 把它挂到那一步上。
+            // 思考先到、工具调用后到（同一步里顺序固定），暂存下来等 `tool_call` 把它挂到那一步上。
             pendingReasoning = thought.text
           },
           onToolCall: (call) => {
@@ -650,9 +534,8 @@ export function useChat() {
             flushSteps()
           },
           onToolResult: (result) => {
-            // 按 `tool_call_id` 回填，而不是按顺序配对：并行工具调用回来的
-            // 顺序不保证与发出顺序一致（后端 `for call in tool_calls` 是顺序
-            // 执行，但降级到并行实现时就不是了）。按 id 配对不用改这里。
+            // 按 `tool_call_id` 回填，而不是按顺序配对：并行工具调用回来的顺序不保证与发出顺序一致
+            // （后端 `for call in tool_calls` 是顺序执行，但降级到并行实现时就不是了）；按 id 配对不用改这里。
             const index = draft.steps.findIndex(
               (item) => item.toolCallId === result.toolCallId
             )
@@ -672,24 +555,21 @@ export function useChat() {
               todos: result.todos,
             }
             if (result.todos.length > 0) {
-              // 整份替换的语义（后端也是这么定义的）：新清单来了就顶掉旧的，
-              // 不是合并 —— 合并出来的清单既不是模型以为的那份，也不是用户
-              // 刚才看到的那份。
+              // 整份替换的语义（后端也是这么定义的）：新清单来了就顶掉旧的，不是合并 ——
+              // 合并出来的清单既不是模型以为的那份，也不是用户刚才看到的那份。
               draft.todos = result.todos
             }
             if (index >= 0) {
               draft.steps[index] = entry
             } else {
-              // 没见过这个 id 的 `tool_call` 帧（理论上不会发生）。留着记录，
-              // 比悄悄丢掉好 —— 丢掉之后界面会显示「调用了 1 个工具」但实际
-              // 有 2 条结果，数字对不上且无从查起。
+              // 没见过这个 id 的 `tool_call` 帧（理论上不会发生）。留着记录，比悄悄丢掉好 ——
+              // 丢掉之后界面会显示「调用了 1 个工具」但实际有 2 条结果，数字对不上且无从查起。
               draft.steps.push(entry)
             }
             flushSteps()
           },
           onApprovalRequest: (request) => {
-            // 参数从轨迹里按 id 找回来：审批帧不带参数副本（会让两份拷贝漂移），
-            // 但用户要判断"这件事该不该做"，必须看得见路径和内容。
+            // 参数从轨迹里按 id 找回来：审批帧不带参数副本（会让两份拷贝漂移），但用户要判断"这件事该不该做"，必须看得见路径和内容。
             const source = draft.steps.find(
               (item) => item.toolCallId === request.toolCallId
             )
@@ -712,8 +592,7 @@ export function useChat() {
         setState({ phase: "idle" })
         reportHealth({ ok: true })
       } catch (error) {
-        // 失败时也带上轨迹与 mode：用户最想知道的恰恰是「它调了哪些工具、
-        // 卡在哪一步」。丢掉等于把唯一有用的排查信息扔掉。
+        // 失败时也带上轨迹与 mode：用户最想知道的恰恰是「它调了哪些工具、卡在哪一步」，丢掉等于把唯一有用的排查信息扔掉。
         settle(assistantId, draft, error, "Agent 对话失败", "agent")
       }
     },
@@ -749,9 +628,7 @@ export function useChat() {
           } as ChatRequestPayload,
           controller.signal
         )
-        // 非流式没有 `context_compacted` 帧，压缩结果挂在响应体上。收下它，
-        // 否则下一次请求又会把这一整段原文重新发一遍 —— 压缩白做，而且每轮
-        // 都会再撞一次窗口。
+        // 非流式没有 `context_compacted` 帧，压缩结果挂在响应体上。收下它，否则下一次请求又会把这一整段原文重新发一遍 —— 压缩白做，而且每轮都会再撞一次窗口。
         const compactedOnce = body.compaction
           ? applyCompaction(body.compaction)
           : false
@@ -767,8 +644,7 @@ export function useChat() {
             provider: body.provider,
             usage: body.usage,
             at: firedAt,
-            // 非流式一次请求至多压缩一次，所以是 0/1。和流式一样按「真的
-            // 换上摘要了」算，而不是按响应里带没带这个字段算。
+            // 非流式一次请求至多压缩一次，所以是 0/1；和流式一样按「真的换上摘要了」算，而不是按响应里带没带这个字段算。
             compactions: compactedOnce ? 1 : undefined,
           },
         })
@@ -790,11 +666,8 @@ export function useChat() {
   )
 
   /**
-   * 答复一张审批卡。
-   *
-   * 失败不弹错：网络断掉时后端那边会超时变成 `unavailable`（拒绝），
-   * 该做的事本来就不会发生。这里只把卡片从队列里拿掉 —— 留着它让用户
-   * 反复点一个永远发不出去的请求，比拿掉更糟。
+   * 答复一张审批卡。失败不弹错：网络断掉时后端那边会超时变成 `unavailable`（拒绝），该做的事本来就不会发生；
+   * 这里只把卡片从队列里拿掉 —— 留着它让用户反复点一个永远发不出去的请求，比拿掉更糟。
    */
   const answerApproval = useCallback(
     async (approvalId: string, decision: "allowed-once" | "rejected") => {
@@ -814,11 +687,8 @@ export function useChat() {
   )
 
   /**
-   * 中途停止：只对流式有意义，非流式请求本身很快就回来了。
-   *
-   * 顺手清空待审批：abort 之后后端那边 `_agent_sse` 的 finally 会把登记的
-   * 单子全撤掉，那些 id 再答复过去只会拿到 `applied: false`。留着卡片
-   * 等于让用户点一个必定无效的按钮。
+   * 中途停止：只对流式有意义，非流式请求本身很快就回来了。顺手清空待审批 —— abort 之后后端那边 `_agent_sse` 的
+   * finally 会把登记的单子全撤掉，那些 id 再答复过去只会拿到 `applied: false`，留着卡片等于让用户点一个必定无效的按钮。
    */
   const stop = useCallback(() => {
     controllerRef.current?.abort()
@@ -829,19 +699,15 @@ export function useChat() {
     controllerRef.current?.abort()
     setPendingApprovals([])
     commit([])
-    // 摘要属于「这通对话的上下文」，清空消息就必须一起清：留着它，下一轮会带着
-    // 一段已经不存在的历史的摘要发出去，模型会答非所问，而界面上一片空白。
+    // 摘要属于「这通对话的上下文」，清空消息就必须一起清：留着它，下一轮会带着一段已经不存在的历史的摘要发出去，模型会答非所问。
     setSummary(null)
     setCoveredMessages(0)
     setState({ phase: "idle" })
   }, [commit])
 
   /**
-   * 整体替换消息列表。两个调用点：切到另一通历史对话、新建一通空对话。
-   *
-   * 不走 `append`/`patch` 是因为那两者都是「在现有列表上叠加」的语义，
-   * 而这里的语义是「换一份」。也顺手 abort：如果正在流式收字，那是上一通
-   * 对话的回复，落到新对话里就成了串台。
+   * 整体替换消息列表。两个调用点：切到另一通历史对话、新建一通空对话。不走 `append`/`patch` 是因为那两者都是
+   * 「在现有列表上叠加」的语义，而这里的语义是「换一份」。也顺手 abort：正在流式收的是上一通对话的回复，落到新对话里就成了串台。
    */
   const replaceTurns = useCallback(
     (next: ChatTurn[]) => {
@@ -849,10 +715,8 @@ export function useChat() {
       // 换了一通对话，上一通留下的审批单在新对话里既没意义也不好回答。
       setPendingApprovals([])
       commit(next)
-      // 摘要和「已经覆盖到第几条」都只对原来那通对话成立。漏掉这两行，新会话
-      // 会带着旧会话的摘要发出去 —— 症状是「新建对话后它答上一个话题」，
-      // 而且因为 `coveredMessages` 还停在上一个会话的计数上，新会话的前几条
-      // 消息会被整个跳过。这是本功能最容易埋的 bug。
+      // 摘要和「已经覆盖到第几条」都只对原来那通对话成立。漏掉这两行，新会话会带着旧会话的摘要发出去 ——
+      // 症状是「新建对话后它答上一个话题」；而且 `coveredMessages` 还停在上一个会话的计数上，新会话前几条消息会被整个跳过。
       setSummary(null)
       setCoveredMessages(0)
       setState({ phase: "idle" })
@@ -861,13 +725,8 @@ export function useChat() {
   )
 
   /**
-   * 只保留前 `count` 条消息，后面的丢掉。
-   *
-   * 唯一用途是**重试**：重试要把那条用户消息重新发一次，如果只是再 append
-   * 一遍，列表里就出现两条一模一样的提问；而且上一条失败的助手回复会留在
-   * 中间，下一轮拼历史时模型会看见一个空回复。截断到那条消息之前，
-   * 「重试」才真的等价于「把这次问答撤回重做一遍」。
-   *
+   * 只保留前 `count` 条消息，后面的丢掉。唯一用途是**重试**：不截断而只是再 append 一遍，列表里就出现两条一模一样
+   * 的提问，上一条失败的助手回复也会留在中间，下一轮拼历史时模型会看见一个空回复。
    * `turnsRef` 是同步更新的，所以紧跟其后的 `sendStream` 读到的是截断后的列表。
    */
   const rewindTo = useCallback(
@@ -876,9 +735,8 @@ export function useChat() {
       setPendingApprovals([])
       const next = turnsRef.current.slice(0, Math.max(0, count))
       commit(next)
-      // 被截掉的那段可能正是摘要的来源，也可能把发送窗口切在中间。两个值都
-      // 只对「原来那个列表」成立，所以退回到「整份历史都还在 `turns` 里」的
-      // 状态重来一次：宁可多发几条原文，也不要带着对不上的摘要去问。
+      // 被截掉的那段可能正是摘要的来源，也可能把发送窗口切在中间；两个值都只对「原来那个列表」成立，
+      // 所以退回到「整份历史都还在 `turns` 里」的状态重来一次：宁可多发几条原文，也不要带着对不上的摘要去问。
       setSummary(null)
       setCoveredMessages(0)
       setState({ phase: "idle" })
@@ -887,17 +745,9 @@ export function useChat() {
   )
 
   /**
-   * 待办面板要显示的那份清单。
-   *
-   * **从 `turns` 派生，不另存一份 state。** 清单本来就跟着助手消息走
-   * （`meta.todos`，已经落库），派生出来之后三件事同时成立而且是免费的：
-   * 刷新页面能复原、清空会话自动消失、`rewindTo` 截掉的轮次不会留下幽灵
-   * 条目。多存一份 state 就要为这三件事各写一行同步代码，而它们都是
-   * "忘了写也不报错"的那种。
-   *
-   * 取**最后一条带清单的助手消息**，哪怕它已经全部做完：面板自己会在全做
-   * 完时收起，点开仍能看到这一轮做过什么。直到下一次 `todo_write` 整份
-   * 替换它。
+   * 待办面板要显示的那份清单。**从 `turns` 派生，不另存一份 state**：清单本来就跟着助手消息走（`meta.todos`，
+   * 已经落库），派生之后刷新能复原、清空会话自动消失、`rewindTo` 截掉的轮次不会留下幽灵条目。
+   * 取**最后一条带清单的助手消息**，哪怕它已经全部做完：面板自己会在全做完时收起，点开仍能看到这一轮做过什么。
    */
   const todos = useMemo(() => {
     for (let index = turns.length - 1; index >= 0; index -= 1) {
@@ -913,8 +763,7 @@ export function useChat() {
     state,
     turns,
     todos,
-    /** 这通对话的早期历史摘要（被压缩掉那部分的替身）。界面目前不直接显示它， */
-    /** 只有 `meta.compactions` 那个角标。留给排查与将来的"查看摘要"入口。 */
+    /** 这通对话的早期历史摘要（被压缩掉那部分的替身）：界面目前只有 `meta.compactions` 那个角标，留给排查与将来的"查看摘要"入口。 */
     summary,
     pendingApprovals,
     answeringId,

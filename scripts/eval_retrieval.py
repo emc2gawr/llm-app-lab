@@ -1,22 +1,6 @@
-"""D2 检索基线：120 条题 × 4 个模式，跑 Recall@k / Hit@k / MRR / nDCG + badcase 归因。
+"""D2 检索基线：120 题 × 4 模式算 Recall@k / Hit@k / MRR / nDCG + badcase 归因。
 
-为什么是个脚本而不是 FastAPI 端点：评测要跑 480 次检索、花掉真实的 embedding
-和 rerank 费用，它属于"离线批处理"，和 `scripts/index_corpus.py` 同一类东西。
-
-成本控制（这是唯一值得说的工程细节）：同一条问题的向量在 4 个模式里被用了 4 次，
-如果每个模式各调一次 embedding，就是 480 次调用而不是 120 次。所以这里按
-问题文本做进程内缓存 —— 实测 120 条题只需 12 次批量 API 调用（DashScope 单批
-上限 10 条），embedding 费用从 ¥0.02 降到 ¥0.005。
-
-用法（在 WSL 仓库根）：
-    uv run python scripts/eval_retrieval.py                       # 四个模式全跑
-    uv run python scripts/eval_retrieval.py --modes vector hybrid  # 只跑两个
-    uv run python scripts/eval_retrieval.py --k 1 5 10 --out-md eval/report_baseline.md
-
-产物：
-    eval/baseline.json       机器可读（给 D4 实验脚本复用）
-    eval/report_baseline.md  人读的基线报告（D6 评测报告的底稿）
-"""
+问题向量按文本复用；产物 eval/baseline.json 与 report_baseline.md；用法: uv run python scripts/eval_retrieval.py [--modes vector hybrid] [--k 1 5 10] [--out-md PATH]"""
 
 from __future__ import annotations
 
@@ -91,11 +75,7 @@ def _is_latin_dominant(text: str) -> bool:
 
 
 def _judge_points(points: Sequence[str], content: str) -> float:
-    """要点覆盖率：正文里能找到多少条要点。
-
-    推导型要点（"推算""合计"这类）正文里本来就不会出现，不进分母；
-    千分位逗号与 4 位年份先剥掉，否则 `30,000` 会被抽成 `30` / `000`。
-    """
+    """要点覆盖率：正文里的要点匹配比例（推导型要点不进分母；先剥千分位逗号与 4 位年份）。"""
     if not points:
         return 1.0
     body = re.sub(r"\s+", "", content.replace(",", ""))
@@ -117,12 +97,7 @@ def _judge_points(points: Sequence[str], content: str) -> float:
 
 
 async def compute_coverage(session: object, cases: Sequence[EvalCase]) -> dict[str, float]:
-    """算每条题的要点覆盖率（只看 gold 切片自身）。
-
-    造集时 `d1_audit.py` 也做过这件事，但那次把跨语言题（中文问题 / 英文正文）
-    整类跳过了，于是"gold 漏标"和"解析丢信息"两类问题都没被查出来。
-    这里补一次：跨语言题也算，只是结论标成"判不了"（1.0），不当成 0。
-    """
+    """算每条题的要点覆盖率（只看 gold 切片）；跨语言题标 1.0「判不了」，不当 0。"""
     ids = sorted({cid for case in cases for cid in case.gold_chunk_ids})
     if not ids:
         return {}
@@ -143,11 +118,7 @@ async def compute_coverage(session: object, cases: Sequence[EvalCase]) -> dict[s
 
 
 class LibraryRetriever:
-    """直接调库函数，不走 HTTP。
-
-    绕开 `/v1/search` 的理由：那个端点每次请求都要过一次 embedding，
-    120 题 × 4 模式就是 480 次 API 调用。这里把向量缓存住，只花 12 次。
-    """
+    """直接调库函数不走 HTTP，问题向量进程内缓存（否则 120 题 × 4 模式是 480 次 embedding）。"""
 
     def __init__(
         self,

@@ -1,19 +1,4 @@
-/**
- * 问答页：带强制引用的 RAG 答案。
- *
- * 与检索页共用 `RagWorkspaceProvider` 里的参数、检索实例、问答实例：
- * - 参数栏改这里，检索页跟着变（同一个后端参数，没必要设两遍）；
- * - 「同页上下文」不再只是滚动，而是切回检索页并直接重查 —— 这是拆 tab
- *   之后唯一需要特殊处理的地方，见 provider 里的 `searchSimilar`；
- * - `ask` 实例与输入框内容都提在 provider 里，所以点「同页上下文」跳走、
- *   看完原文再切回来，答案、轮次和问题都还在。
- *
- * ## 2026-11-15：36rem 窄列
- *
- * 这一页比检索页更窄（36rem 对 52rem）。问答是**读**的页面：答案段落是
- * 连续中文，超过 40 个汉字一行就开始丢行，眼睛回行会串。检索页要摆下
- * 摘要 + 元信息 + 相似度条，36rem 塞不进，所以那页是 52rem。
- */
+/** 问答页：带强制引用的 RAG 答案；参数、检索与问答实例都来自 `RagWorkspaceProvider`。 */
 
 import { PageHeader } from "@/components/page-header"
 import { AskSection } from "@/features/rag/ask-section"

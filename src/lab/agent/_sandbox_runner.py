@@ -1,32 +1,5 @@
-"""`run_code` 的 Landlock 启动器：先把权限收紧，再 `exec` 真正的解释器。
-
-只由 `lab.agent.sandbox` 调用，不对外暴露。
-
-## 为什么必须是独立进程
-
-Landlock 只能限制**调用 `landlock_restrict_self` 的进程及其后代**，而且是单向的：
-规则一旦生效，本进程再也回不去。工具如果在自己进程里调它，整个服务立刻被降权 ——
-下一个请求连日志都写不了。所以只能 fork 一个孩子，让它自己收紧、自己 `exec`。
-
-同一个理由也是它能当 bwrap 兜底的原因：bwrap 靠**挂载命名空间**做隔离，需要
-`CAP_SYS_ADMIN`（或 user namespace）；Landlock 只需要内核 5.13+，容器里、rootless
-环境里、`--no-new-privs` 的 CI 里都能用。
-
-## 失败协议（照 DSH 的 fail-closed 契约）
-
-内核不支持、`prctl` 被拒、规则不合法 —— 一律往 stdout 之外打一行
-`landlock-run: <detail>` 并以 **127** 退出。父进程看到这个签名就知道「这一层用不了」，
-于是降到下一层；**绝不会因为 Landlock 不可用而裸跑**。
-
-## 为什么限制的是「读全部 + 写工作目录」
-
-这一档只做**写隔离**：读全部保留 —— 否则解释器、标准库、数据文件都读不到，代码
-根本跑不起来，只把工作目录开放为可写。跑飞的脚本能把自己的目录写坏，但不能删
-宿主的 `/etc`、`~/.ssh`。这和 DSH 的 `workspace-write` 策略是同一个目标（它
-`--ro-bind / /`，只把工作区做成可写）。
-
-需要「连读都不许」的严格隔离时得靠 bwrap 那一档（最小根）或容器，本启动器做不到
-—— 这正是它只当兜底、不当首选的原因。
+"""run_code 的 Landlock 启动器：先收紧权限、断网，再 exec 真正的解释器。
+必须是独立进程：Landlock 只降不升，在本进程调用会永久降权整个服务；失败一律回 landlock-run: 并 127 退出。
 """
 
 from __future__ import annotations
@@ -41,7 +14,7 @@ from typing import Final
 #: 失败签名。父进程靠它区分「这一层不可用」和「脚本自己失败了」。
 FAILURE_MARKER: Final[str] = "landlock-run"
 
-#: 内核不支持 / 规则被拒时的退出码（沿用 shell 的 127，语义是「找不到能执行的东西」）。
+#: 内核不支持 / 规则被拒时的退出码（沿用 shell 的 127）。
 FAILURE_EXIT: Final[int] = 127
 
 # ---- landlock 的 syscall 编号与访问位（内核 UAPI，不是 libc 常量） ----
@@ -97,12 +70,7 @@ def _libc() -> ctypes.CDLL:
 
 
 def abi_version() -> int:
-    """内核支持的 Landlock ABI 版本；不支持时返回 0。
-
-    `landlock_create_ruleset(NULL, 0, LANDLOCK_CREATE_RULESET_VERSION)` 是官方的
-    能力探测入口，比读 `/sys/kernel/security/lsm` 可靠 —— 后者在容器里常常读不到，
-    而系统调用该成功就成功、该 ENOSYS 就 ENOSYS。
-    """
+    """内核支持的 Landlock ABI 版本；不支持时返回 0（用官方探测入口，不读 /sys/kernel/security/lsm）。"""
     libc = _libc()
     result = libc.syscall(
         ctypes.c_long(SYS_CREATE_RULESET),
@@ -116,11 +84,7 @@ def abi_version() -> int:
 
 
 def _handled_access(abi: int) -> int:
-    """这一版内核认得的全部访问位。
-
-    `create_ruleset` 的 `handled_access` 里出现内核不认识的位会直接 `EINVAL`，
-    所以按 ABI 版本裁剪，而不是硬塞一个全 1。
-    """
+    """这一版内核认得的全部访问位（塞进它不认识的位会 EINVAL，所以按 ABI 版本裁剪）。"""
     bits = READ_ACCESS | WRITE_ACCESS
     if abi >= 2:
         bits |= ACCESS_REFER
@@ -136,8 +100,8 @@ def _add_rule(libc: ctypes.CDLL, ruleset_fd: int, path: str, access: int) -> Non
     except OSError as exc:
         raise LandlockUnavailable(f"打不开 {path}：{exc.strerror}") from exc
     try:
-        # struct landlock_path_beneath_attr { __u64 allowed_access; __s32 parent_fd; }
-        # 注意内核要求按 8 字节对齐打包（后面还有 4 字节隐式填充）。
+        # struct landlock_path_beneath_attr { __u64 allowed_access; __s32 parent_fd; }；
+        # 内核要求按 8 字节对齐打包（后面还有 4 字节隐式填充）。
         attr = ctypes.create_string_buffer(16)
         ctypes.memmove(attr, ctypes.byref(ctypes.c_uint64(access)), 8)
         ctypes.memmove(ctypes.byref(attr, 8), ctypes.byref(ctypes.c_int32(parent_fd)), 4)
@@ -213,10 +177,8 @@ def apply_landlock(
 
 
 def apply_rlimits(*, cpu_seconds: int, address_space: int) -> None:
-    """给子进程一身上限，防止一个 `while True` 把机器跑干。
-
-    这些是**软上限**：只限制本进程，不影响宿主。`RLIMIT_AS` 会同时限制 Python
-    自己的堆，所以给得比较宽（见 sandbox 里的常量）。
+    """给当前进程一身上限，防止一个 while True 把机器跑干。
+    RSS 上限取 min(宿主可用, RLIMIT_AS)：两者都设防 mmap 绕过；只影响本进程、不影响宿主。
     """
     limits: list[tuple[int, int]] = [
         (resource.RLIMIT_CORE, 0),
@@ -237,25 +199,14 @@ def apply_rlimits(*, cpu_seconds: int, address_space: int) -> None:
 
 
 def _reexec_in_netns(argv: list[str]) -> None:
-    """重新 exec 自己，但先套一层 `unshare -Urn`。
-
-    `-U` 建 user namespace 并把当前用户映射成里面的 root，`-n` 建 network
-    namespace。断网是靠「新 netns 里没有任何接口」实现的 —— 不需要真 root，
-    也不需要 iptables 规则。
-
-    为什么是「重新 exec 自己」而不是直接 exec 目标命令：Landlock 必须等进了
-    命名空间之后再收紧。反过来（先 Landlock 再 unshare）会失败，因为
-    `unshare` 要写 `/proc/self/uid_map` 才能建立 UID 映射，而 Landlock 生效后
-    `/proc` 已经是只读的了 —— 实测报 `unshare: cannot open /proc/self/uid_map:
-    Permission denied`。命名空间是「加能力」，Landlock 是「减权限」，减权限必须
-    最后一步做。
+    """重新 exec 自己，但先套一层 unshare -Urn：断网靠新 netns 里没有任何接口。
+    必须先 unshare 再 Landlock：unshare 要写 /proc/self/uid_map，Landlock 生效后 /proc 只读。
     """
     unshare = shutil.which("unshare")
     if unshare is None:
         raise LandlockUnavailable("需要断网，但这台机器上没有 unshare（util-linux）")
-    # argv 原样交给 unshare：它的首元素（python 解释器）就是 unshare 要去 exec 的程序。
-    # 不能丢掉首元素 —— 那会让 unshare 去直接 exec 这个 .py 文件（没有可执行位），
-    # 报 `failed to execute ..._sandbox_runner.py: Permission denied`。
+    # argv 原样交给 unshare，首元素（python 解释器）就是它要去 exec 的程序；丢掉首元素
+    # 会让 unshare 直接 exec 这个 .py 文件（没有可执行位）。
     os.execv(unshare, [unshare, "-Urn", "--", *argv])
 
 
@@ -281,14 +232,12 @@ def main(argv: list[str]) -> int:
             index += 1
             break
         if token == "--inside-netns":
-            # 内层调用：netns 已经建好了，这次只做 Landlock 然后 exec 目标。
-            # 靠这个标记防无限递归（内层再 unshare 就会再 exec 一次自己）。
+            # 内层调用：netns 已经建好，这次只做 Landlock 再 exec 目标。靠这个标记防无限递归。
             inside_netns = True
             index += 1
         elif token == "--no-landlock":
-            # bwrap 档已经在挂载命名空间里隔好了文件系统，Landlock 在这里不但多余，
-            # 还会因为「沙箱内的路径」和「宿主路径」对不上而误拒正常写入。
-            # rlimits 仍然生效 —— 那一层是防跑飞的，和隔离档位无关。
+            # bwrap 档已在挂载命名空间里隔好文件系统，Landlock 反而会因为沙箱内与宿主路径
+            # 对不上而误拒正常写入。rlimits 仍然生效 —— 那一层防跑飞，与隔离档位无关。
             skip_landlock = True
             index += 1
         elif token == "--write-root":

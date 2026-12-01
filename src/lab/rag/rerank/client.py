@@ -1,16 +1,7 @@
-"""W5-D3：DashScope `qwen3-rerank` 客户端（只做"重排"，不接入检索链路）。
+"""重排客户端：DashScope `qwen3-rerank` 的薄封装（一次 HTTP 调用，无重试）。
 
-为什么 W5-M2 就写它：M3 要拿它做"初召回 20 → 重排 → 3~5"的实验，而实验的
-价值在于**数字可比**（同一批候选、同一把尺子）。客户端先写好并单独跑通，
-M3 就只改链路、不改基础设施。
-
-两个必须记住的事实（都来自实测）：
-
-1. `gte-rerank-v2` 官方公告 2026-05-30 下线，别再用；`qwen3-rerank` 实测
-   5 条候选 148ms / 204 tokens，区分度正常。
-2. **`relevance_score` 是"本次请求内的相对分数"，跨请求不可比** —— 所以它
-   不能当拒答阈值用。拒答走向量余弦距离（绝对量），rerank 只负责"在这批候选
-   里谁更相关"。
+`relevance_score` 是**本次请求内的相对分数**，跨请求不可比，不能当拒答阈值；`gte-rerank-v2` 已下线。
+超时/HTTP 错误抛 `RerankError`，没配 key 抛 `RerankNotConfiguredError`，由 `rerank_hits` 降级成粗排顺序。
 """
 
 from __future__ import annotations
@@ -78,12 +69,7 @@ def usage_tokens(payload: object) -> int:
 
 
 class RerankClient:
-    """`qwen3-rerank` 的薄封装（一次 HTTP 调用，无重试）。
-
-    为什么不做重试：重排是**可选的增强步骤**，超时就该降级用初召回的顺序，
-    而不是把用户挡在 3 次退避后面（课程"常见坑"里 5 秒 P99 就是这么来的）。
-    需要重试的话由调用方决定。
-    """
+    """`qwen3-rerank` 的薄封装：一次 HTTP 调用、不重试（超时就由调用方降级用粗排顺序）。"""
 
     def __init__(
         self,
@@ -132,11 +118,7 @@ class RerankClient:
         *,
         top_n: int | None = None,
     ) -> list[tuple[int, float]]:
-        """把 `documents` 按与 `query` 的相关性重排，返回 `(原始下标, 分数)`。
-
-        返回的是**原始下标**而不是文档内容：调用方手里的候选列表还带着
-        chunk_id / page 这些溯源字段，用下标回填最省事，也不会因为文本重复而错位。
-        """
+        """把 `documents` 按相关性重排，返回 `(原始下标, 分数)`（下标回填溯源字段，重复文本也不错位）。"""
         if self._api_key is None:
             raise RerankNotConfiguredError(
                 "没有配置重排凭据：RERANK_API_KEY 为空，EMBEDDING_API_KEY 也没有",

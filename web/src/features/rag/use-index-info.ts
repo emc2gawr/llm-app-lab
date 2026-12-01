@@ -1,14 +1,4 @@
-/**
- * 索引与精排的当前配置（只读）。
- *
- * 为什么单独一个 hook 而不是复用 `useSearch` 的响应：`SearchResponse` 里的
- * `model` / `dim` 只有在「真的检索了一次」之后才有值，而检索页在空状态下
- * 也要能回答「你现在的向量是谁算的」—— 用户正是在还没检索的时候问这个。
- *
- * 三态与 `use-ops-data.ts` 同一套骨架：初始 loading、AbortController、
- * `aborted` 静默返回、`network_error` 上报健康度。失败不挡住检索本身：
- * 这是一条说明性信息，拿不到就只是不显示。
- */
+/** 索引与精排的当前配置（只读）；失败只影响这条说明、不挡住检索，空状态下也能回答「向量是谁算的」。 */
 
 import { useCallback, useEffect, useState } from "react"
 

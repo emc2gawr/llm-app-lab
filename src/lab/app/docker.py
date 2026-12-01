@@ -1,24 +1,6 @@
-"""W8-A4：Docker / Compose 编排。
+"""Docker / Compose 编排：把「数据库该在跑」变成可调用的函数，只报错不决定退出码。
 
-这个模块的职责只有一个：**把「数据库该在跑」这件事变成一句可调用的函数，
-失败时给一句人能读懂的话**。它不 print、不决定退出码 —— 那些是 `serve.py`
-和 `doctor.py` 的事。分开的好处是这一层可以完全用假 runner 测，不需要真的
-有 Docker。
-
-三层依赖是刻意隔离的：
-
-    docker.py       只知道「怎么敲 docker、怎么读输出」
-    serve.py        只知道「起了就该成功，失败就该带建议退出」
-    doctor.py       只知道「逐条检查、逐条报告」
-
-**为什么不用第三方 docker SDK**：`docker` PyPI 包要连 daemon 的 socket，
-在 Windows + Docker Desktop + WSL 的组合下比 CLI 更容易出怪问题；而我们要做
-的事只有 `info` / `compose up` / `inspect` / `compose stop` 四个，CLI 更稳。
-
-**超时分两层**：`docker_*` 的 every-call timeout（`docker info` 5 秒，
-`compose up` 60 秒）+ `wait_until_healthy` 的总超时（默认 90 秒）。前者防
-「命令挂死」，后者防「容器起不来但命令自己成功了」。
-"""
+用 CLI 不用 docker SDK（Windows + Desktop + WSL 下 SDK 易出怪问题）；每次命令与 `wait_until_healthy` 各一层超时。"""
 
 from __future__ import annotations
 
@@ -33,19 +15,16 @@ from typing import Any
 #: compose 里跑数据库的那个服务名。改这个要同步改 `compose.yaml`。
 POSTGRES_SERVICE = "postgres"
 
-#: `docker info` 的上限。实测本机 0.7 秒；5 秒还没回来说明 Desktop 在卡。
+#: `docker info` 的上限：超时说明 Desktop 卡住（实测本机 0.7 秒）。
 DAEMON_PROBE_TIMEOUT_S = 5.0
 
-#: `compose up -d` 的上限。冷启动要拉镜像时 60 秒往往不够，但那是**第一次**
-#: 才发生的事，用户能接受更长的等待；这里给 120 秒，多出来的时间只在
-#: 真正需要下载镜像时才花掉。
+#: `compose up -d` 的上限；冷启动拉镜像时才会花掉这么久。
 COMPOSE_UP_TIMEOUT_S = 120.0
 
-#: 等容器 healthy 的总上限。Docker Desktop 冷启动 30–60 秒 + 容器初始化 5–10 秒，
-#: 90 秒能覆盖绝大多数情况，再长用户就该收到一条可操作的建议而不是继续等。
+#: 等 healthy 的总上限（Docker Desktop 冷启动 30–60 秒 + 容器初始化）。
 HEALTH_TIMEOUT_S = 90.0
 
-#: 轮询间隔。1 秒足够（healthcheck 本身是 5 秒一次），再密只是白耗 CPU。
+#: 轮询间隔：1 秒足够（healthcheck 本身是 5 秒一次）。
 HEALTH_POLL_INTERVAL_S = 1.0
 
 
@@ -55,11 +34,7 @@ class DockerError(RuntimeError):
 
 @dataclass(frozen=True)
 class CommandResult:
-    """一次外部命令的结果。
-
-    `returncode` 用 `None` 表示**超时**（进程被杀，没有退出码）。这和「失败」
-    是两件事：超时要说「卡住了」，失败要说「报了什么错」。
-    """
+    """一次外部命令的结果；`returncode is None` 表示**超时**（进程被杀，没有退出码）。"""
 
     args: list[str]
     returncode: int | None
@@ -84,12 +59,7 @@ Runner = Callable[[Sequence[str], float], CommandResult]
 
 
 def _subprocess_runner(args: Sequence[str], timeout: float) -> CommandResult:
-    """真的去跑命令。
-
-    `errors="replace"` 是必须的：Windows 上 docker.exe 的报错偶尔是本地代码页，
-    直接 `text=True` 会在解码时抛 `UnicodeDecodeError` —— 报错信息变成一行
-    「解码失败」，用户完全看不到真正的原因（比如端口被占）。
-    """
+    """跑命令；`errors="replace"` 必需 —— Windows 上 docker.exe 会输出本地代码页，text=True 会抛 UnicodeDecodeError。"""
     argv = list(args)
     try:
         proc = subprocess.run(
@@ -105,8 +75,7 @@ def _subprocess_runner(args: Sequence[str], timeout: float) -> CommandResult:
     except subprocess.TimeoutExpired:
         return CommandResult(args=argv, returncode=None)
     except OSError as exc:
-        # FileNotFoundError / PermissionError 都走这里。CLI 是否存在由
-        # `docker_cli()` 提前判，能到这里说明是别的 I/O 问题（比如被策略拦）。
+        # FileNotFoundError/PermissionError：CLI 存在性由 docker_cli() 提前判，到这里是别的 I/O 问题。
         raise DockerError(f"执行 {argv[0]} 失败：{exc}") from exc
     return CommandResult(
         args=argv,
@@ -120,35 +89,20 @@ def _run(args: Sequence[str], timeout: float, runner: Runner | None) -> CommandR
     return (runner or _subprocess_runner)(args, timeout)
 
 
-# ---------------------------------------------------------------- 前置探测
-
-
 def docker_cli() -> str | None:
-    """docker CLI 的绝对路径；没装返回 `None`。
-
-    `shutil.which` 而不是硬写 `docker`：Windows 上 `subprocess` 找不找得到
-    `docker.exe` 取决于 PATH 的具体形式，先解析成绝对路径更可控，也方便
-    错误信息里说清楚「用的哪个 docker」。
-    """
+    """docker CLI 的绝对路径；没装返回 `None`（用 which 解析，比裸 `docker` 可控）。"""
     return shutil.which("docker")
 
 
 def daemon_running(
     *, timeout: float = DAEMON_PROBE_TIMEOUT_S, runner: Runner | None = None
 ) -> bool:
-    """`docker info` 能不能在超时内成功返回 —— 也就是「Desktop 开没开」。
-
-    **不能用 `docker --version`**：那个不连 daemon，Desktop 没开也会成功，
-    于是检查通过、下一条命令才失败，错误信息就拐了一个弯。
-    """
+    """`docker info` 在超时内成功即为真：`docker --version` 不连 daemon，Desktop 没开会误判。"""
     cli = docker_cli()
     if cli is None:
         return False
     result = _run([cli, "info", "--format", "{{.ServerVersion}}"], timeout, runner)
     return result.ok
-
-
-# ---------------------------------------------------------------- 容器状态
 
 
 @dataclass(frozen=True)
@@ -162,18 +116,13 @@ class ContainerStatus:
 
     @property
     def ready(self) -> bool:
-        """可用的判定：跑着，并且要么健康、要么根本没有 healthcheck。
-
-        `starting` 不算就绪 —— postgres 在初始化数据目录时就是 starting，
-        这时候连上去会得到 "the database system is starting up"。
-        """
+        """跑着且（健康或没有 healthcheck）才算可用；`starting` 不算 —— 那时连上去会报 database system is starting up。"""
         if self.status != "running":
             return False
         return self.health in ("healthy", "none")
 
 
-#: `docker inspect` 的输出模板。用一个 `|` 分隔两个字段，比 `--format json`
-#: 好解析（后者字段名多、嵌套深，且不同 docker 版本会加字段）。
+#: `docker inspect` 输出模板：用 `|` 分隔两字段，比 --format json 好解析。
 _INSPECT_FORMAT = (
     "{{.State.Status}}|{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}"
 )
@@ -182,12 +131,7 @@ _INSPECT_FORMAT = (
 def container_id(
     compose: Path, service: str = POSTGRES_SERVICE, *, runner: Runner | None = None
 ) -> str | None:
-    """compose 项目里某个服务的容器 ID；不存在返回 `None`。
-
-    用 `ps -q --all`（带 `--all`）：容器被 `docker stop` 之后仍然存在于
-    `--all` 里，这样「用户上次跑过、这次只是停着」和「从来没建过」能区分开 ——
-    前者重新 `up` 就行，后者才是第一次拉镜像。
-    """
+    """compose 项目里某服务的容器 ID；不存在返回 `None`（`ps -q --all` 能区分「停着」与「没建过」）。"""
     cli = docker_cli()
     if cli is None:
         raise DockerError("未检测到 docker 命令。")
@@ -197,7 +141,7 @@ def container_id(
         runner,
     )
     if not result.ok:
-        # `ps` 失败通常意味着 compose 文件读不了或 serivce 名写错，不是「没有容器」。
+        # `ps` 失败通常意味着 compose 文件读不了或 service 名写错，不是「没有容器」。
         raise DockerError(f"读取 {service} 容器状态失败：{result.output() or '（无输出）'}")
     # 输出可能有多行（理论上 service 只有一个副本，但 `--scale` 时不是）。
     first = result.stdout.strip().splitlines()
@@ -205,13 +149,7 @@ def container_id(
 
 
 def container_status(container: str, *, runner: Runner | None = None) -> ContainerStatus | None:
-    """读容器状态；容器不存在返回 `None`。
-
-    这里刻意**不抛异常**：`inspect` 在容器不存在时退出码是 1、stderr 是
-    `error: no such object: ...`，和「docker 挂了」的失败长得一样。调用方
-    通常只关心「能不能用」，把两种情况都收敛成 `None` 更省事；
-    判断 daemon 是否活着是 `daemon_running()` 的职责，不在这里重复。
-    """
+    """读容器状态，不存在返回 `None`；刻意不抛异常 —— `inspect` 对「不存在」和「docker 挂了」都失败。"""
     cli = docker_cli()
     if cli is None:
         return None
@@ -230,12 +168,7 @@ def container_status(container: str, *, runner: Runner | None = None) -> Contain
 def compose_up(
     compose: Path, service: str = POSTGRES_SERVICE, *, runner: Runner | None = None
 ) -> None:
-    """`docker compose up -d <service>`。**只起一个服务，不动 app。**
-
-    不能写 `docker compose up -d`（不带服务名）：那会把 `app` 也拉起来，
-    而 app 的镜像要么不存在、要么是上一版 —— 用户会看到「端口被占」
-    或者「跑着一个旧版本」，比直接失败更难查。
-    """
+    """`docker compose up -d <service>` 只起一个服务；不带服务名会把 app 也拉起来。"""
     cli = docker_cli()
     if cli is None:
         raise DockerError("未检测到 docker 命令。")
@@ -257,11 +190,7 @@ def compose_up(
 def compose_stop(
     compose: Path, service: str = POSTGRES_SERVICE, *, runner: Runner | None = None
 ) -> None:
-    """`docker compose stop <service>`。
-
-    用 `stop` 而不是 `down`：`down` 会删除容器和网络（保留卷），下次启动
-    要重建；`stop` 只是停下，下次 `up -d` 秒起。数据在命名卷里，两者都不丢。
-    """
+    """`docker compose stop <service>`：用 stop 不用 down —— down 删容器和网络，数据在命名卷里不丢。"""
     cli = docker_cli()
     if cli is None:
         return
@@ -269,11 +198,7 @@ def compose_stop(
 
 
 def compose_ps(compose: Path, *, runner: Runner | None = None) -> list[dict[str, Any]]:
-    """`docker compose ps --format json`，给 `lab doctor` 报容器状态用。
-
-    输出可能是「一行一个 JSON」也可能是「一个 JSON 数组」，取决于 compose
-    版本（v2 早期是前者，2.21+ 后者也可能是数组）。两种都接住。
-    """
+    """`docker compose ps --format json`；输出可能是一行一个 JSON 或一个数组，两种都接。"""
     import json
 
     cli = docker_cli()
@@ -309,9 +234,6 @@ def compose_ps(compose: Path, *, runner: Runner | None = None) -> list[dict[str,
     return rows
 
 
-# ---------------------------------------------------------------- 等待就绪
-
-
 @dataclass
 class WaitReport:
     """等 healthy 的结果，用于给出**分情况**的建议。"""
@@ -335,15 +257,7 @@ def wait_until_healthy(
     clock: Callable[[], float] = time.monotonic,
     on_progress: Callable[[ContainerStatus], None] | None = None,
 ) -> WaitReport:
-    """轮询到容器可接受连接，或超时。
-
-    **为什么不用 `docker compose up -d --wait`**：`--wait` 在不同 compose
-    版本上的行为不一致（有些版本 `--wait` 超时后退出码仍是 0），而这正是
-    「起没起来」这件事唯一要判对的地方。自己轮询 `docker inspect` 的输出
-    是同一个信息来源，但语义由我们定义。
-
-    `sleep` / `clock` 可注入：否则测超时路径得真的睡 90 秒。
-    """
+    """轮询到容器可接受连接或超时；不用 `compose up -d --wait`（各版本超时退出码不一致）。"""
     started_at = clock()
     report = WaitReport(ok=False)
     last_status: ContainerStatus | None = None
@@ -354,8 +268,7 @@ def wait_until_healthy(
 
         cid = container_id(compose, service, runner=runner)
         if cid is None:
-            # 容器在轮询过程中消失了（有人在另一个终端 `compose down`）：
-            # 不是超时，直接失败并说清楚。
+            # 容器在轮询中消失了（有人在另一个终端 compose down）：不是超时，直接失败。
             report.messages.append(f"{service} 容器不存在（可能被其他终端停掉了）")
             return report
 

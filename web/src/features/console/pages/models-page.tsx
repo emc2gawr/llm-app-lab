@@ -1,19 +1,6 @@
 /**
- * 模型页（只读）。
- *
- * 数据只有一个来源：`GET /v1/models` —— 它就是聊天页模型选择器用的那个接口
- * （内置 provider + 全部自定义 provider 的并集），所以这一页显示的正是
- * 「用户实际能选到什么」，而不是另算一份。
- *
- * 版式照 new-api 的「模型」页：KPI 卡 + 一张表格卡片。P1 那版按来源分组画成一
- * 串「标题 + 圆角块」，模型一多就要滚很久；表格一屏能扫完，排序也稳定。
- *
- * ## 为什么这里没有价格
- *
- * 决策 B1：价格表只读，本期**不新增** `/admin/pricing`。价格真源是仓库里的
- * `src/lab/data/pricing.json`，改它等于改代码、要过 review 与发布流程。
- * 界面能说的只有 `priced` 这个布尔：价格表认不认识这个模型。
- * 不认识时成本会落 0，页脚必须说清「$0 不等于免费」。
+ * 模型页（只读）：数据只来自 `GET /v1/models`，即聊天页模型选择器的同一个接口，显示用户实际能选到什么。
+ * 价格表只读（决策 B1，不加 `/admin/pricing`）：界面只说 `priced` 布尔，$0 不等于免费。
  */
 
 import { useEffect, useState } from "react"
@@ -42,12 +29,7 @@ type ModelsState =
 /** 空态共用一个常量：每次渲染新建 `[]` 会让下游的依赖比较永远不相等。 */
 const EMPTY_MODELS: ModelEntry[] = []
 
-/**
- * 只取一次的 hook。
- *
- * 没有单独的 hook 文件：这一页只有一个接口、一份数据，没有别处会复用它
- * （仪表盘用的是另一个接口的 by_model）。为 20 行开一个文件只增加跳转成本。
- */
+/** 只取一次的 hook：这一页只有一个接口，为 20 行单开文件只增加跳转成本。 */
 function useModels() {
   const [state, setState] = useState<ModelsState>({ phase: "loading" })
   const [nonce, setNonce] = useState(0)
@@ -96,8 +78,7 @@ export function ModelsPage() {
   const { state, refresh } = useModels()
 
   const models = state.phase === "ready" ? state.models : EMPTY_MODELS
-  // 直接算，不 memo：`models` 是每次渲染都新建的数组字面量（空态那条），
-  // useMemo 在这上面只会每轮都重算一遍，反而让 lint 抱怨依赖不稳定。
+  // 直接算不 memo：空态用共享的 `EMPTY_MODELS`，useMemo 在这上面只会每轮重算并让 lint 抱怨依赖不稳定。
   const rows = [...models].sort((left, right) => left.id.localeCompare(right.id))
   const sources = new Set(models.map((model) => model.owned_by)).size
   const unpriced = models.filter((model) => !model.priced).length

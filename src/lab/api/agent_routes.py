@@ -1,45 +1,6 @@
-"""W7-M4：`POST /v1/agent/chat` —— 带工具轨迹的对话流。
+"""`POST /v1/agent/chat` —— 带工具轨迹的对话流（SSE）。
 
-为什么单独一个模块而不是扩 `main.py` 的 `chat_completions`：
-
-1. `main.py` 已经 735 行，`/v1/chat/completions` 那段 90 行的流式分支再插一套
-   Agent 分支会让它彻底读不动；
-2. 两者的**流式协议不同**。`/v1/chat/completions` 只发 `choices[].delta.content`；
-   Agent 还要发 `tool_call` / `tool_result` / `agent_finished` 这类自定义帧。
-   混在一个端点里，前端必须靠"这次有没有带 tools 字段"来猜会不会来工具帧 ——
-   猜错就是静默丢帧。分开之后**端点是能力声明**：连 `/v1/agent/chat`
-   就意味着"请准备好收工具帧"。
-
-## 为什么决策轮走非流式
-
-带 tools 的流式响应里，`tool_calls[].function.arguments` 是**按 index 分片增量到达**
-的半截 JSON：要先按 index 聚合、再拼字符串、最后才 `json.loads`。W7 的决策轮
-本来就不需要逐字输出（用户看不到"模型正在想调哪个工具"），所以直接非流式、
-一次拿全 —— 少一整套状态机，也少一类"流断了参数只到一半"的故障。
-最终回答那一轮才流式（见 `lab.agent.loop` 模块 docstring）。
-
-## 三道护栏在哪
-
-`max_steps` / 重复调用拦截 / 工具异常转文本都在 `lab.agent.loop.run_agent` 里，
-这个模块**不重复实现**，只负责把事件翻译成 SSE 帧。护栏放在循环里而不是路由里，
-是因为它们属于 Agent 的语义而不是 HTTP 的语义：换个入口（CLI、队列消费）也该一样。
-
-## 为什么不能复用 `main._sse_stream`
-
-那套结构是「同步生成器 + 线程池 `next()` + `wait_for(shield(task))` 发心跳」。
-Agent 这边上游是**异步生成器**，而且"慢"发生在两次 yield 之间（整整一次模型调用
-或一整批工具执行），不是"取下一块慢"。更关键的是 `wait_for` 超时会**取消**被等的
-协程 —— 对取一块文本无所谓（重试即可），对 Agent 就是"这一轮 token 花了、结果丢了"。
-所以这里用 `create_task` + `asyncio.wait(timeout=...)` 自己实现心跳，理由写在
-`_with_heartbeat` 里。
-
-## 依赖生命周期（实测过，别凭直觉改）
-
-`SessionDep` 是 `yield` 依赖。直觉上它会在"返回 `StreamingResponse` 之后就退出"，
-那样工具在流里再查库就会撞上已关闭的 session。用两个探针实测（
-`_webui_stage/ops/probe-m4-deps.py`）确认：**FastAPI 会把 yield 依赖的
-退出推迟到整个流结束之后**（事件顺序 `dep-open → 生成器 yield 全部帧 → dep-close`）。
-所以 `search_knowledge` / `get_chunk_context` 可以在流里安全查库。
+决策轮非流式（带 tools），最终回答轮流式；`SessionDep` 的退出被 FastAPI 推迟到流结束，流内可安全查库。
 """
 
 from __future__ import annotations
@@ -102,14 +63,13 @@ if TYPE_CHECKING:  # pragma: no cover - 仅类型标注用
     from lab.core.client import LLMClient
     from lab.rag.embedding.base import Embedder
 
-#: 心跳间隔。与 `/v1/chat/completions` 同值：网关一般 60s 掐空闲连接，15s 留余量。
+#: 心跳间隔：与 `/v1/chat/completions` 同值，网关一般 60s 掐空闲连接。
 HEARTBEAT_INTERVAL_S = 15.0
 
 #: `search_knowledge` 的 top_k 上界，和 `/v1/search` 的 `MAX_TOP_K` 对齐。
 MAX_TOOL_TOP_K = 20
 
-#: 拼给模型的单条片段截断长度。5 条 × 400 字已经占掉 prompt 的大头；
-#: 需要细节时模型会自己用 `get_chunk_context` 去扩，不必一次塞满。
+#: 拼给模型的单条片段截断长度；细节由模型自己用 `get_chunk_context` 扩。
 SNIPPET_CHARS = 400
 
 
@@ -120,10 +80,8 @@ def _request_id(request: Request) -> str:
 
 # --------------------------------------------------------------- 审计（D 段）
 
-#: 审计里拿哪个参数当"目标"。**只认这些白名单名字，不做通用 JSON 遍历**：
-#: `write_file` 的 `content`、`run_code` 的 `code`、`edit_file` 的 `new_string`
-#: 都是正文。审计的目的是"谁动了哪个文件"，不是"文件里写了什么" ——
-#: 把正文抄进审计库等于在你没要求的地方多留一份数据副本。
+#: 审计只认这些白名单参数名，不做通用 JSON 遍历：`content` / `code` / `new_string`
+#: 都是正文，抄进审计库等于多留一份数据副本。
 _AUDIT_TARGET_ARGS: Final[tuple[str, ...]] = (
     "path",
     "pattern",
@@ -138,11 +96,7 @@ _AUDIT_TARGET_ARGS: Final[tuple[str, ...]] = (
 
 
 def _audit_target(name: str, arguments: str) -> str:
-    """从工具入参里挑一个**标识性**的目标，挑不到就用工具名。
-
-    解析失败直接回工具名：模型给过畸形 JSON 是正常输入（`registry` 会用
-    `json_repair` 兜底），审计不该因为看不懂参数就少记一条。
-    """
+    """从工具入参里挑一个**标识性**的目标，挑不到（含 JSON 解析失败）就用工具名。"""
     try:
         parsed = json.loads(arguments) if arguments.strip() else {}
     except (json.JSONDecodeError, TypeError):
@@ -159,11 +113,7 @@ def _audit_target(name: str, arguments: str) -> str:
 def _audit_outcome(
     ok: bool, blocked: bool, approval: str | None
 ) -> Literal["ok", "denied", "failed"]:
-    """把三个布尔位收敛成三态。
-
-    `denied`（规则说不）与 `failed`（试了但坏了）必须分开：运维看到这两个词
-    的反应完全不同 —— 前者去查策略/审批，后者去查 bug。
-    """
+    """把三个布尔位收敛成三态：`denied`（规则说不）与 `failed`（试了但坏了）必须分开。"""
     if blocked or (approval is not None and approval != "allowed-once"):
         return "denied"
     return "ok" if ok else "failed"
@@ -182,14 +132,10 @@ async def _search_knowledge(
     hybrid_searcher: Any,
     reranker: Any,
 ) -> ToolResult:
-    """`search_knowledge` 的注入实现：调库函数，不做内部 HTTP 自调用。
+    """`search_knowledge` 的注入实现：直接调库函数，不内部 HTTP 自调用。
 
-    为什么不能 `httpx.get("/v1/search")` 绕一圈：那会占掉本进程一个并发名额
-    （`ConcurrencyLimiter` 默认 8）去等自己。并发一高就变成"8 个请求互相等、
-    谁都不放闸"的死锁，而日志里看不出死锁，只看到一堆超时。
-
-    这里复用 `/v1/search` 同一组依赖，所以行为天然一致：`bm25` 模式不走向量
-    （省一次网络调用），其余模式先 `embed` 再检索，精排失败自动降级。
+    自调用会占掉本进程一个并发名额（`ConcurrencyLimiter` 默认 8）去等自己，高并发下即死锁，
+    日志里只看得到一堆超时。依赖与 `/v1/search` 同一组：`bm25` 不走向量，精排失败自动降级。
     """
     validate_mode(mode)  # 非法模式抛 ValueError，由 ToolRegistry.invoke 转成 ToolError
     resolved_top_k = max(1, min(top_k, MAX_TOOL_TOP_K))
@@ -256,14 +202,8 @@ async def _search_knowledge(
 async def _get_chunk_context(chunk_id: int, window: int, *, session: Any) -> ToolResult:
     """`get_chunk_context` 的注入实现：按 `chunk_index` 取相邻片段。
 
-    `chunks` 表上有 `UniqueConstraint(doc_id, chunk_index)`，所以
-    「同一篇文档里索引落在 [i-window, i+window] 的切片」是一条确定性的 SQL，
-    不需要额外索引 —— 这正是当初把 `chunk_index` 独立成列的原因
-    （`models.py:155` 的注释："既是排序依据，也是上下文扩展的依据"）。
-
-    两次查询而不是一次 JOIN：第一次拿锚点的 `doc_id` / `chunk_index`（走主键，
-    必命中一条），第二次才按区间取 —— 拆开之后"片段不存在"和"附近是空的"
-    是两种不同的错误，能给模型不同的提示，而不是都回一句"查不到"。
+    两次查询而不是一次 JOIN：先取锚点、再按区间取，这样「片段不存在」和「附近是空的」
+    能回不同的错误。
     """
     resolved_window = max(0, min(window, 3))
     anchor = (
@@ -314,18 +254,10 @@ async def _with_heartbeat[T](
     *,
     interval: float = HEARTBEAT_INTERVAL_S,
 ) -> AsyncIterator[T | None]:
-    """给异步生成器套心跳：`interval` 秒没产出就 yield 一次 `None`（哨兵）。
+    """给异步生成器套心跳：`interval` 秒没有产出就 yield 一次 `None`（哨兵）。
 
-    **不能用 `asyncio.wait_for(anext(source), timeout)`**：`wait_for` 超时会
-    **取消**被等的协程。取一段文本被取消无所谓（重试即可），但 Agent 的慢步骤是
-    "正在线程池里等模型/工具返回"，取消它意味着这一轮 token 已经花掉而结果被丢掉。
-    所以用 `create_task` + `asyncio.wait(timeout=...)`：
-
-    - `asyncio.wait` 超时**不取消** task（这点和 `wait_for` 相反，也正是它唯一的用途）；
-    - 超时只代表"这次没等到"，由调用方发个 ping 继续等；
-    - 循环到 task 真正完成，再 `task.result()` 取结果。
-
-    上游事件都是 dataclass，永远不会是 `None`，所以哨兵不会撞。
+    **不能用 `wait_for(anext(source), timeout)`**：它超时会**取消**协程，而 Agent 的慢步骤
+    「正在等模型返回」被取消就是 token 花了、结果丢了。`asyncio.wait` 超时不取消 task。
     """
     task: asyncio.Task[T] = asyncio.create_task(_anext(source))
     try:
@@ -346,9 +278,7 @@ async def _with_heartbeat[T](
             # 等取消落地：否则事件循环退出时会打印 "Task was destroyed but pending"。
             with contextlib.suppress(asyncio.CancelledError, StopAsyncIteration):
                 await task
-        # `AsyncIterator` 协议里没有 `aclose`（只有 `AsyncGenerator` 有），
-        # 所以按角色能力取：拿得到就关，拿不到就算了。和 `main._close_iterator`
-        # 对同步生成器的处理保持一致。
+        # `AsyncIterator` 协议没有 `aclose`（只有 `AsyncGenerator` 有），按能力取。
         close = getattr(source, "aclose", None)
         if callable(close):
             await close()
@@ -358,10 +288,7 @@ async def _with_heartbeat[T](
 
 
 def _step_frame(*, request_id: str, created: int, model: str, step: int) -> dict[str, Any]:
-    """`step_started`：一步开始。前端据此先把占位格子画出来。
-
-    没有这一帧的话，长步骤期间界面上什么都不会变，用户会以为卡住了。
-    """
+    """`step_started`：一步开始，前端据此先画占位。"""
     return {
         "type": "step_started",
         "id": request_id,
@@ -374,11 +301,9 @@ def _step_frame(*, request_id: str, created: int, model: str, step: int) -> dict
 def _thinking_frame(
     *, request_id: str, created: int, model: str, step: int, text: str
 ) -> dict[str, Any]:
-    """`thinking`：一步的思考链。
+    """`thinking`：一步的思考链，整段一次下发（决策轮非流式）。
 
-    帧里**不带步号语义**：`step` 只是「这段思考发生在第几步」，前端据此把它
-    插到那一步的工具行上方；计数器、步数统计都不认这一帧。
-    整段一次下发（决策轮本来就是非流式的），不做增量拼装。
+    `step` 只表示这段思考发生在第几步；计数器与步数统计不认这一帧。
     """
     return {
         "type": "thinking",
@@ -402,17 +327,8 @@ def _tool_call_frame(
 ) -> dict[str, Any]:
     """`tool_call`：模型请求调用某个工具。
 
-    字段语义对齐 AG-UI 的 `ToolCallStart`（`toolCallId` / `toolCallName`），
-    但保持 snake_case —— 本仓所有 JSON 都是 snake_case，为对齐外部规范混进
-    camelCase 只会让前端多一层映射，收益为零。
-
-    为什么只用单帧、不用 AG-UI 的 Start → Args 增量 → End 三帧：决策轮是非流式的，
-    参数在**一次响应里就齐了**，没有增量可发；三帧是为流式拼装设计的，套上只会
-    多两个空转帧。
-
-    `arguments` 原样透传 JSON 字符串：前端要展示"模型到底传了什么"，提前 parse
-    会让坏 JSON 在服务端就炸掉，而这里恰恰要让它显形（M1 已决定 provider 层
-    不解析 arguments，理由同此）。
+    字段对齐 AG-UI 的 `ToolCallStart` 但保持 snake_case。`arguments` 原样透传 JSON 字符串，
+    不提前 parse：前端要看到模型到底传了什么，坏 JSON 应当在客户端显形。
     """
     return {
         "type": "tool_call",
@@ -444,20 +360,8 @@ def _tool_result_frame(
 ) -> dict[str, Any]:
     """`tool_result`：这一次工具执行的结局。
 
-    `blocked=True` 单独标出来：被重复拦截**不是**工具执行失败，而是护栏生效。
-    前端该渲染成"已拦截"的中性提示，而不是红色的失败。
-
-    `approval` 同理，而且更重要：**"用户拒绝了"和"执行失败了"在 UI 上必须
-    是两件不同的事**。前者要显示成用户自己的决定（不该是红色报错），后者才是
-    问题。不带这个字段的话前端只能靠 `error` 文本猜，换个措辞就失效。
-
-    取值 `None` 表示这个工具不需要审批；否则是四种结局之一。
-
-    `data` 是工具自己的结构化附加信息，**不是给模型看的**（模型看的是
-    `content`）。它单独一帧走这里，是因为界面需要的是数据而不是那句话：
-    `todo_write` 的 `content` 是给人读的清单，而面板要拿那份数组去渲染
-    状态点。没有这个字段的话前端只能去正则解析那句中文 —— 改一次措辞
-    就散架。
+    `blocked` / `approval` 必须与失败分开：被拦截是护栏生效、用户拒绝是用户决定，都不该渲染成红色报错。
+    `data` 是工具的结构化附加信息（给界面、不给模型），免得前端靠正则解析 `content` 文案。
     """
     return {
         "type": "tool_result",
@@ -486,22 +390,9 @@ def _compacted_frame(
 ) -> dict[str, Any]:
     """上下文被压缩了一段的提示帧。
 
-    前端拿它插一条分隔说明（「较早的 N 条记录已摘要」）。**不进对话历史、
-    也不进 `meta.steps`**：它描述的是我们的内部动作，不是模型说过的话 ——
-    和审批帧同一个理由（log-only）。模型那边看到的是历史里那条摘要消息本身。
-
-    **但它不是纯 log-only —— `summary` 正文是数据，必须一起发出去。**
-    服务端不留历史，被压掉的那几轮只有摘要这一份替代物。前端把原文过滤掉、
-    却没拿到摘要，下次请求就补不回来，模型会静默失忆。所以这条帧的形状和
-    `/v1/chat/completions` 的 `context_compacted` 帧刻意保持一致（前端共用
-    一套解析）。
-
-    `reason` 一起发出去：`overflow` 说明我们设的阈值偏低（撞了才压），
-    排查「怎么老是压缩」时第一个要看的就是这个字段。
-
-    记账说明：压缩那次模型调用会**单独发一个 `UsageReported` 帧**（在事件流里
-    紧挨着这个事件之前），所以账本只在那边记一条 —— 这里不再记，否则同一次
-    调用会被算两遍，`/admin/usage` 的 requests 会虚高。
+    不进对话历史、也不进 `meta.steps`，但 `summary` 正文必须发出：服务端不留历史，前端收窄
+    发送窗口后，被压掉的那几轮只剩这份替代物。压缩那次模型调用的账由紧随的 `UsageReported`
+    记一条，这里不再记（否则同一次调用算两遍，`/admin/usage` 的 requests 虚高）。
     """
     return {
         "type": "context_compacted",
@@ -512,7 +403,6 @@ def _compacted_frame(
         "dropped": compacted.dropped,
         "kept": compacted.kept,
         "summary_chars": compacted.summary_chars,
-        # 正文不可省：见 docstring 里「它不是纯 log-only」那一段。
         "summary": compacted.summary,
         "reason": compacted.reason,
     }
@@ -521,11 +411,7 @@ def _compacted_frame(
 def _finished_frame(
     *, request_id: str, created: int, model: str, finished: AgentFinished
 ) -> dict[str, Any]:
-    """`agent_finished`：整轮结束，带落库用的轨迹与汇总。
-
-    轨迹放在这一帧里而不是每帧各带一份，是因为前端只需在气泡下方渲染一棵折叠树：
-    拼到一半就渲染会让每次增量都重排一次 DOM。
-    """
+    """`agent_finished`：整轮结束，带落库用的轨迹与汇总（轨迹整轮一次下发）。"""
     return {
         "type": "agent_finished",
         "id": request_id,
@@ -551,13 +437,8 @@ def _approval_frame(
 ) -> dict[str, Any]:
     """`approval_request`：这个写操作要用户点头。
 
-    帧里**只带 `tool_call_id`，不带一份可以用来执行的参数副本**（照 DSH
-    `refs/approval.md:53`）。前端渲染审批卡时从已经收到的那个 `tool_call`
-    帧里取参数 —— 两处各存一份就有漂移风险，而漂移的后果是「用户批准的是 A，
-    执行的是 B」，这种 bug 没有任何症状，直到文件被写坏。
-
-    字段名用 `tool_call_id` 而不是 `call_id`：和已在用的 `tool_call` /
-    `tool_result` 帧保持一致，前端不必记两套名字。
+    帧里只带 `tool_call_id`、不带可执行的参数副本：审批卡从已收到的 `tool_call` 帧取参数，
+    两处各存一份就有「批准的是 A、执行的是 B」的漂移风险。
     """
     return {
         "type": "approval_request",
@@ -586,38 +467,23 @@ async def _agent_sse(
 ) -> AsyncIterator[str]:
     """把 `run_agent` 的事件流翻译成 SSE 帧。
 
-    记账策略：**每次模型调用一条 `UsageRecord`**，`route` 固定 `/v1/agent/chat`。
-    一个 Agent 请求会调 2–4 次模型，逐条记的好处是 `model` / `provider` /
-    `latency_ms` / `cost_usd` 每一项都对得上真实调用（中途降级换了 provider
-    也不会记错）。`/admin/usage` 的 `requests` 因此会大于 HTTP 请求数 —— 这是
-    刻意的：账本记的本来就是**模型调用**次数，不是接口访问次数。
-
-    注意这里没有 `yield ... in finally`：异步生成器在 `finally` 里 yield，
-    会在被 `aclose()` 时抛 `RuntimeError: async generator ignored GeneratorExit`。
-    收尾帧走正常路径发出，异常路径自己发完错误帧再补 `[DONE]`。
+    记账：每次模型调用一条 `UsageRecord`（route 固定 `/v1/agent/chat`），所以 `/admin/usage`
+    的 requests 会大于 HTTP 请求数。异常路径自己发错误帧再补 `[DONE]`；不在 `finally` 里 yield
+    （异步生成器在 finally 里 yield 会抛 `RuntimeError: async generator ignored GeneratorExit`）。
     """
     prompt_total = 0
     completion_total = 0
     usage_model = model
     finished_event: AgentFinished | None = None
-    #: 本请求发出过的审批 id。收尾时要逐个撤回 —— **不能用 `cancel_all()`**，
-    #: 那会把另一个并发请求正在等的审批一起拒掉，用户点「允许」也白点。
+    #: 本请求发出过的审批 id。收尾逐个撤回：`cancel_all()` 会误伤并发请求正在等的审批。
     emitted_approvals: list[str] = []
-    #: `call_id -> 原始 arguments`。`ToolExecuted` 事件里**没有参数**
-    #: （见 `lab.agent.loop.ToolExecuted` 的字段），而审计要知道"动了哪个文件"。
-    #: 所以从更早的 `ToolCallRequested` 里存，执行完再拼回去。
-    #: 只在本请求的生命周期里有效，用 dict 不设上限：一次 agent 循环的工具调用
-    #: 数量本来就受 `token_budget` 约束，不会无限长。
+    #: `call_id -> 原始 arguments`。`ToolExecuted` 里没有参数，审计要靠它定位「动了哪个文件」；
+    #: 只在本次请求内有效，工具调用数受 `token_budget` 约束。
     call_arguments: dict[str, str] = {}
 
     try:
         async for item in _with_heartbeat(events, interval=interval):
-            # 断开检查放在最前面，对心跳和真事件一视同仁。
-            #
-            # 这里曾经写反过：`item is None` 分支 `continue` 掉了下面的检查，
-            # 而心跳恰恰只在「长时间没产出」时出现 —— 最该被放弃的步骤反而
-            # 永远检测不到断开。实测一个 1.2s 的步骤期间心跳发了 11 个，
-            # is_disconnected() 只被调了 1 次（步骤返回之后）。
+            # 断开检查放最前面：心跳分支也不能跳过，而心跳恰恰只在长时间没产出时出现。
             if await request.is_disconnected():
                 return
             if item is None:
@@ -627,18 +493,13 @@ async def _agent_sse(
 
             if isinstance(item, ApprovalRequested):
                 emitted_approvals.append(item.request_id)
-                # 这里记的是"问出口了"，还没答复。答复那一下另记一条
-                # （见 `agent_approval` 端点），两条靠 approval_id 关联：
-                # 只记一条的话，"弹了卡但没人点"和"弹了卡你点了拒绝"
-                # 在审计里长得一样，而这两件事的责任人不同。
+                # 这里记「问出口了」（还没答复），答复那一下另记一条：只记一条的话
+                # 「没人点」和「点了拒绝」在审计里长得一样。
                 await asyncio.to_thread(
                     audit.record,
                     "approval.request",
                     outcome="denied",
-                    # 这里**不能**用 `item.preview`：它就是 arguments 截断，
-                    # 会把 write_file 的 content / edit_file 的 new_string 带进来。
-                    # 审计要能定位"动了什么"，不要能重建"动的具体内容" ——
-                    # 能重建内容的审计库本身就是一个不该存在的副本。
+                    # 不能用 `item.preview`：它是 arguments 截断，会把 write_file 的正文带进来。
                     target=_audit_target(item.name, item.preview),
                     detail=f"第 {item.step} 步要执行 {item.name}，等用户答复",
                     request_id=request_id,
@@ -690,17 +551,14 @@ async def _agent_sse(
                     )
                 )
             elif isinstance(item, ToolExecuted):
-                # 审计与 SSE 帧用**同一个** item：两个来源写迟早会分叉成
-                # 「界面显示成功、审计记成失败」，那种不一致比没有审计更糟。
+                # 审计与 SSE 帧用同一个 item，避免出现「界面成功、审计失败」的分叉。
                 args = call_arguments.get(item.call_id, "")
                 await asyncio.to_thread(
                     audit.record,
                     "tool.call",
                     outcome=_audit_outcome(item.ok, item.blocked, item.approval),
                     target=_audit_target(item.name, args),
-                    # 成功时不记 content：工具返回的 content 是正文（read_file 是整个
-                    # 文件、search_content 是命中行），抄进审计库等于把用户文件备份一份。
-                    # 失败时的 error 要留 —— 它是"为什么失败"的唯一线索，且不含正文。
+                    # 成功不记 content（它是正文，等于备份用户文件）；失败的 error 要留，是唯一线索。
                     detail=(item.error or "")[:600],
                     request_id=request_id,
                     data={
@@ -711,10 +569,7 @@ async def _agent_sse(
                         "duration_ms": round(item.duration_ms, 2),
                     },
                 )
-                # 沙箱执行单独一条：`tool.call` 说的是"模型调了个工具"，
-                # 这一条说的是"这台机器上真的跑了一段代码"。查
-                # "这台机器上到底执行过什么"时，后者是一条干净得多的查询
-                # —— 不用在工具调用里按名字筛，也不会被"工具调了但失败"污染。
+                # 沙箱执行单独一条：查「这台机器上真的跑过什么」时它更干净，也不被失败调用污染。
                 if item.name == "run_code":
                     await asyncio.to_thread(
                         audit.record,
@@ -806,21 +661,13 @@ async def _agent_sse(
         yield "data: [DONE]\n\n"
         return
     finally:
-        # 本请求发出的审批单，到这儿还没答复的一律撤回（结局 `cancelled`）。
-        # 覆盖三种收尾：正常跑完、异常、以及生成器被 `aclose()`（前端断开时
-        # Starlette 会关掉它 —— 而 `run_agent` 里那个 `await future` 会因为
-        # 整个 task 被取消而抛 `CancelledError`，那条路径自己在
-        # `_wait_for_approval` 的 except 里撤过一张，这里是兜底）。
-        #
-        # 这里**不 yield**：异步生成器在 finally 里 yield 会抛
-        # `RuntimeError: async generator ignored GeneratorExit`。上面那段
-        # docstring 早就记了这条，别在这里破例。
+        # 本请求发出、到这儿还没答复的审批单一律撤回（结局 `cancelled`），覆盖正常跑完、异常
+        # 与 aclose 三种收尾。这里**不 yield**：异步生成器在 finally 里 yield 会抛 GeneratorExit 相关错误。
         if approvals is not None:
             for approval_id in emitted_approvals:
                 approvals.cancel(approval_id)
 
-    # 收尾：先发 usage 帧再发 [DONE] —— 顺序反了客户端会提前收尾不读了。
-    # 只在整轮跑完（而不是客户端断开）时发：断开时对端已经不读了。
+    # 先发 usage 帧再发 [DONE]（顺序反了客户端会提前收尾）；客户端断开时对端已不读，不发。
     if finished_event is not None:
         yield sse_data(
             usage_chunk_payload(
@@ -842,12 +689,7 @@ async def _agent_sse(
 
 
 def register_agent_routes(app: FastAPI) -> None:
-    """把 Agent 端点注册到应用上。
-
-    独立成 `register_*_routes(app)` 而不是在 `create_app()` 里写闭包，和
-    `rag_routes` / `chat_routes` / `provider_routes` 一致：`main.py` 已 735 行，
-    再往里塞就没人愿意读了。
-    """
+    """把 Agent 端点注册到应用上。"""
 
     @app.post(
         "/v1/agent/approvals/{approval_id}",
@@ -860,49 +702,20 @@ def register_agent_routes(app: FastAPI) -> None:
         payload: ApprovalDecisionRequest,
         request: Request,
     ) -> dict[str, Any]:
-        """把用户的「允许一次 / 拒绝」送回那个正在等的协程。
+        """把用户的「允许一次 / 拒绝」送回等待中的协程，响应 `applied`。
 
-        ## 为什么答复是独立的一个请求
-
-        SSE 是单向的（服务端 → 客户端）。要是把答复塞进同一条流，要么得开
-        双向流（浏览器 `EventSource` 不支持），要么得轮询。独立 POST 是最
-        简单且可重放的方式，也顺带拿到一个天然的好处：**答复可以来自任何
-        标签页**，用户开两个窗口不会互相锁死。
-
-        ## 为什么重复答复不报错
-
-        用户双击「允许一次」是常见操作。第二次落到这里时那个 future 已经
-        被 pop 掉了，`resolve()` 返回 `False`。这时返回 **200 + `applied:
-        false`** 而不是 404：对用户来说"我点了，它生效了"就是全部事实，
-        报错只会让他以为自己点错了、再点一次。
-
-        ## 但「这单不是我这个进程发的」必须报错
-
-        `request_id` 里带着发单进程的 pid（见 `lab.agent.approval.pid_of`）。
-        不等时说明**应用跑在多 worker 下**：SSE 在 A 进程、这个 POST 落到 B，
-        B 的 `_pending` 里永远不会有那个 id —— 于是 `applied: false`，
-        而 A 里的协程会一路等到 120 秒超时被记成「已取消」。用户看到的是
-        「点了允许、转了两分钟、说操作已取消」，日志里没有任何一行指向
-        worker 数。所以这里显式报 409，并把原因写进 detail。
-
-        ## 为什么只接受两种 decision
-
-        `cancelled` / `unavailable` 是**服务端**产生的结局（超时、断开、
-        内部异常）。让客户端能指定它们，就等于让客户端把"服务端内心异常"
-        伪装成"用户的选择"，审计记录会说谎。非法值直接 422。
+        重复答复返回 200 + `applied=false` 而不是 404，单子属于别的进程（多 worker）时 409；只接受
+        `allowed-once` / `denied`（`cancelled` / `unavailable` 是服务端结局，客户端指定会让审计说谎）。
         """
         broker: ApprovalBroker | None = getattr(request.app.state, "approval_broker", None)
         if broker is None:
-            #: 没有 lifespan 的裸 app（若干老测试这么造）：说明这条路由在
-            #: 当前进程里根本没有登记处，任何答复都不可能对上号。
+            #: 没有 lifespan 的裸 app（老测试这么造）：本进程没有登记处，答复对不上号。
             raise HTTPException(
                 status_code=503,
                 detail="审批登记处没有初始化（应用没有走正常的启动流程）。",
             )
         applied = broker.resolve(approval_id, payload.decision)
-        # 无论 applied 真假都记：审计要回答的是"用户按了什么"，而不是
-        # "那一次按有没有恰好落在还在等的那张单上"。重复点击会得到两条同样的
-        # 记录 —— 那正是事实（他确实点了两次）。
+        # 无论 applied 真假都记：审计回答「用户按了什么」，重复点击就是两条记录。
         await asyncio.to_thread(
             audit.record,
             "approval.decide",
@@ -922,8 +735,7 @@ def register_agent_routes(app: FastAPI) -> None:
         )
         if not applied:
             owner_pid = pid_of(approval_id)
-            #: `None` = id 不是本模块的格式（双击/重放/手打），照旧静默 200。
-            #: 等于自己 = 这一单本来就是我发的，只是已经被答复过，也静默。
+            #: `None` = id 非本模块格式，等于自己 = 已答复过；两种都静默 200。
             if owner_pid is not None and owner_pid != os.getpid():
                 raise HTTPException(
                     status_code=409,
@@ -951,19 +763,10 @@ def register_agent_routes(app: FastAPI) -> None:
         hybrid_searcher: HybridSearcherDep,
         reranker: RerankerDep,
     ) -> StreamingResponse:
-        """跑一轮带工具的对话，流式返回。
+        """跑一轮带工具的对话，SSE 流式返回。
 
-        请求体直接复用 `ChatCompletionRequest`（和 `/v1/chat/completions` 同构）：
-        多一套 schema 只会让前后端在"到底哪几个字段能传"上分叉。角色仍限
-        `system` / `user` / `assistant` —— `tool` 消息是循环**内部**产生的，
-        客户端不该也不能伪造它们。
-
-        响应在没有工具调用时**退化**成一个普通 OpenAI 流（只有正文 chunk），
-        所以只认老协议的客户端也能用，只是看不到工具轨迹。
-
-        `temperature` 沿用请求里的值（默认 0.7）。想让工具选择更稳定就显式传 0：
-        决策轮也用同一个温度，这是单参数的取舍 —— 给决策轮和答案轮分别设温度
-        需要改 `run_agent` 签名，W7 认为不值得。
+        请求体复用 `ChatCompletionRequest`；角色仍限 system / user / assistant，`tool` 消息由循环
+        内部产生，客户端不能伪造。没有工具调用时退化成普通 OpenAI 流，老客户端也能用。
         """
         return await _build_response(
             payload=payload,
@@ -982,40 +785,21 @@ def register_agent_routes(app: FastAPI) -> None:
 
 @dataclass(frozen=True)
 class Budget:
-    """一次 agent 请求最终用到的预算，全部已解析成具体值。
-
-    存在的意义是让「解析覆盖」与「跑循环」分开：`_build_response` 里只需
-    传 `budget.max_steps` 这些字段，不必在装配代码里塞三行 `or` 表达式 ——
-    那种写法很容易漏掉一个（尤其后来新增旋钮时）。
-    """
+    """一次 agent 请求最终用到的预算（已解析成具体值）。"""
 
     max_steps: int | None
     token_budget: int
     max_repeats: int
     #: 非空 = 每步前按上次实测的 `prompt_tokens` 主动压缩。
     compact_trigger_tokens: int | None
-    #: 一轮对话最多压缩几次。它是「防病态循环」的闸，不是正常任务的配额，
-    #: 所以默认值跟预算与触发阈值是绑着取的（见 `compaction.DEFAULT_MAX_COMPACTIONS`）。
+    #: 一轮最多压缩几次：防病态循环的闸，不是配额；取值见 `compaction.DEFAULT_MAX_COMPACTIONS`。
     max_compactions: int
 
 
 def _resolve_budget(payload: ChatCompletionRequest) -> Budget:
-    """那套唯一的预算，再叠上请求体里显式给了的值。
+    """默认预算，再叠上请求体里显式给了的值。
 
-    只有一套配方：不设步数上限 + 100 万 token + 同参重复 4 次 + 每步前主动
-    压缩。这四项是**一套**，因为它们互相依赖：步数放开后历史必然变长，所以
-    必须同时开压缩；历史变长后单步更贵，所以预算要放宽；而「改完文件重跑
-    同一条命令」正是任务里最该允许的动作，所以重复上限要放宽。只调其中一项
-    都会在几步之后撞墙 —— 所以它们不是三个独立开关，是一起取值。
-
-    没有「模式开关」：`/v1/agent/chat` 走到这里就一定是这条链路。一问一答的
-    对话走 `/v1/chat/completions`，不经过 `_resolve_budget`，那边按 256k
-    估算值判断要不要压缩（见 `lab.agent.compaction.DEFAULT_CHAT_CONTEXT_TOKENS`）。
-
-    覆盖仍要处理：评测要「只跑 2 步验证护栏」、排查要「把预算压到 5 千看压缩
-    触不触发」，靠改常量做不到。注意 `max_steps=None` 是**有意义的值**
-    （不限步数），不能被 `or` 吃掉 —— 所以这里用 `is not None` 而不是真值
-    判断。`0` 已经被 pydantic 的 `ge=1` 挡在门外，不用担心。
+    `max_steps=None` 是**有意义的值**（不限步数），不能被 `or` 吃掉，所以用 `is not None`。
     """
     max_steps: int | None = DEFAULT_MAX_STEPS
     token_budget = DEFAULT_TOKEN_BUDGET
@@ -1051,35 +835,21 @@ async def _build_response(
     hybrid_searcher: Any,
     reranker: Any,
 ) -> StreamingResponse:
-    """装配工具 → 跑循环 → 包成 `StreamingResponse`。
-
-    抽成独立函数是为了能被单测直接调（不必造完整的 `Request` 依赖树）。
-    """
+    """装配工具注册表 → 跑循环 → 包成 `StreamingResponse`（便于单测直接调）。"""
     request_id = _request_id(request)
     created = int(time.time())
     display = display_model(payload.model or client.default_model)
 
-    # 工具注册表**每请求一份**：两个 RAG 工具要闭包捕获本次的 session 与检索依赖，
-    # 做成模块级单例就会把上一个请求的 session 漏给下一个请求（连接池踩踏）。
-    # 成本可忽略：7 个闭包 + 一张 dict。
-    #
-    # MCP 工具相反：连接是进程级的长连接（`npx` 冷启动要几秒到几十秒，每次请求重连
-    # 等于每问一句话先卡十秒），所以管理器挂在 `app.state` 上、由 lifespan 起停；
-    # 这里只取**当次请求的快照**。取快照而不是直接引用管理器内部的列表：请求跑的
-    # 过程中管理器可能被 reload（配置变更），那会让"发给模型的 schema"与"执行时的
-    # 注册表"对不上，模型可能调到一个刚被摘掉的工具。
+    # 工具注册表每请求一份：RAG 工具要闭包捕获本次 session，做成单例会把上一个请求的
+    # session 漏给下一个。MCP 相反是进程级长连接（`npx` 冷启动慢），这里只取当次快照，
+    # 免得管理器 reload 后「发给模型的 schema」与「执行时的注册表」对不上。
     manager = getattr(request.app.state, "mcp_manager", None)
     mcp_specs = manager.tool_specs() if manager is not None else None
 
-    # 工作目录同理：从设置文件读**当次请求**的值，而不是缓存一份到 `app.state`。
-    # 用户改完设置期望下一个问题就生效，缓存会让「我明明改了，它还说没权限」
-    # 一直持续到重启进程。读一个几十字节的 JSON 比一次模型调用便宜六个数量级。
-    #
-    # 配过但目录现在不在（改名/拔了移动硬盘）时仍然把 root 传下去：
-    # 工具会注册，每次调用返回「请到设置页重新选择」。让工具凭空消失的话，
-    # 用户看到的症状和「从来没配过」一模一样，无从排查。
-    #: 审批登记处（W8-B3）。`getattr` 兜底是为了让不带 lifespan 的
-    #: `TestClient(create_app())` 旧用法还能跑（没 broker 就不做审批）。
+    # 工作目录每次请求现读：缓存会让用户改完设置后仍被告知没权限，直到重启进程。
+    # 配过但目录已不在时仍传 root（工具会提示去设置页重选）；让工具消失的话，
+    # 症状和「从来没配过」一样，无从排查。
+    #: 审批登记处；`getattr` 兜底给不带 lifespan 的 `TestClient(create_app())`（没 broker 就不审批）。
     approvals = getattr(request.app.state, "approval_broker", None)
     if approvals is None:
         approvals = ApprovalBroker()
@@ -1104,14 +874,8 @@ async def _build_response(
     events = run_agent(
         client=client,
         registry=registry,
-        # `inject_context_summary` 把前端带回来的摘要插在 system 之后。
-        #
-        # 为什么任务模式也需要它：压缩虽然发生在下面这个循环自己持有的历史里，
-        # **但前端也在同步收窄它的发送窗口** —— 收到 `context_compacted` 帧就
-        # 把「已覆盖的条数」往前推，之后只发剩下的。如果这里不认 `context_summary`，
-        # 那些被前端摘掉的轮次就真的没了：模型既看不到原文、也拿不到摘要，
-        # 而且不会报错。症状是「任务跑完一轮之后它忘了前面在做什么」。
-        # 和 `/v1/chat/completions` 走同一个函数，两条路的行为才不会分叉。
+        # 必须认 `context_summary`：前端收到 `context_compacted` 就收窄发送窗口，这里不接的话
+        # 被摘掉的轮次就真没了（模型看不到原文、也拿不到摘要，且不报错）。与 chat 端点同源。
         messages=compaction.inject_context_summary(
             [message.model_dump() for message in payload.messages],
             payload.context_summary,

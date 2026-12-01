@@ -1,17 +1,15 @@
 name: CI
 
-# 触发：push 到 main、以及所有 PR。
 on:
   push:
     branches: [main]
   pull_request:
 
-# 同一分支连续 push 时取消上一次未跑完的，省额度也省等待。
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
-# 最小权限：只读仓库内容。CI 不需要写权限，被注入的脚本也拿不到写权限。
+# 最小权限：被注入的脚本也拿不到写权限。
 permissions:
   contents: read
 
@@ -23,8 +21,7 @@ jobs:
   check:
     name: ruff + mypy + pytest + console build
     runs-on: ubuntu-latest
-    # 10 分钟本来是只跑 Python 的预算；加了前端构建（pnpm install + vite build）
-    # 之后不够用，留 15 分钟避免偶发超时被当成真失败。
+    # 含前端构建，留足余量，避免偶发超时被当成真失败。
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
@@ -38,12 +35,11 @@ jobs:
       - name: 安装 Python
         run: uv python install ${{ env.PYTHON_VERSION }}
 
-      # --frozen：lockfile 与 pyproject.toml 不一致时直接失败，CI 里绝不重新解析依赖。
+      # --frozen：lockfile 不一致直接失败，CI 不重新解析依赖。
       - name: 安装依赖
         run: uv sync --frozen
 
-      # 前端构建（scripts/check.sh 最后一步）要 node + pnpm。
-      # 版本与 wheel job 钉的一致 —— 两边不同步的话，会出现「本地绿、CI 红」。
+      # node/pnpm 版本与 wheel job 保持一致。
       - name: 安装 node
         uses: actions/setup-node@v4
         with:
@@ -58,9 +54,7 @@ jobs:
         working-directory: web
         run: pnpm install --frozen-lockfile
 
-      # 范围与 scripts/check.sh 一致（含 alembic/ 与 scripts/）：
-      # 只查 src tests 时，scripts/ 里的格式问题在 CI 上不可见，
-      # 会出现「本地绿 → pre-commit 又改一遍」的错配。
+      # 范围与 scripts/check.sh 一致，避免 check 绿但 pre-commit 又改一遍。
       - name: ruff check
         run: uv run ruff check src tests alembic scripts
 
@@ -70,12 +64,11 @@ jobs:
       - name: mypy
         run: uv run mypy src tests
 
-      # 覆盖率门槛 60% 写在 pyproject.toml 的 fail_under，这里只是打开开关。
+      # 门槛在 pyproject.toml 的 fail_under，这里只打开开关。
       - name: pytest（含覆盖率门槛）
         run: uv run pytest --cov
 
-      # 与 scripts/check.sh 的最后一步对齐：本地质量门里有控制台构建，
-      # CI 的 check job 也必须跑，否则「check.sh 全绿」在 CI 上不成立。
+      # 与 scripts/check.sh 的最后一步对齐。
       - name: 构建控制台（与 scripts/check.sh 一致）
         working-directory: web
         run: pnpm build:console
@@ -91,18 +84,14 @@ jobs:
       - name: 构建镜像
         run: docker build -t llm-gateway:ci .
 
-      # 把大小打印到日志里：镜像悄悄变大时，review diff 看不出来，但 CI 日志能看出来。
       - name: 镜像大小
         run: |
           bytes=$(docker image inspect -f '{{.Size}}' llm-gateway:ci)
           echo "image size: $bytes bytes ($(python3 -c "print(f'{$bytes/1048576:.1f}')") MiB)"
 
-      # 说明：这里只 build，不跑 compose smoke。最后一步需要真实 LLM_API_KEY，
-      # 放进 GitHub Actions 意味着密钥以 secret 形式存在于仓库设置里；
-      # W3 的选择是「真实冒烟只在本机跑」，代价是 CI 不覆盖线上调用链路。
+      # 只 build 不跑 compose smoke：真实冒烟需要密钥，刻意留在本机。
 
-  # W4-D1：迁移必须能在**干净的库**上跑通，这一条只有真起一个 pgvector 实例才能验证。
-  # 单独开一个 job 而不是塞进 check：主 job 不该为了等数据库变慢。
+  # 干净库上的迁移只有真起 pgvector 才能验证；单独 job 避免拖慢主 job。
   db:
     name: alembic + pgvector roundtrip
     needs: check
@@ -123,9 +112,8 @@ jobs:
           --health-timeout 3s
           --health-retries 10
     env:
-      # 注意这里覆盖掉了默认的 127.0.0.1 端口映射：service container 直接在本机 5432。
+      # service container 直接映射到本机 5432。
       DATABASE_URL: postgresql+psycopg://llm:llm_dev_pw@127.0.0.1:5432/llm
-      # Settings 是必填项，测试进程 import 配置时就会构造它。
       LLM_API_KEY: sk-test-hermetic
     steps:
       - uses: actions/checkout@v4
@@ -135,43 +123,32 @@ jobs:
           enable-cache: true
       - run: uv python install ${{ env.PYTHON_VERSION }}
       - run: uv sync --frozen
-      # DATABASE_URL 已由 job env 提供，脚本会跳过 docker compose，直接跑迁移 + 往返。
+      # DATABASE_URL 已由 job env 提供，脚本会跳过 compose。
       - name: migration + roundtrip
         run: bash scripts/db_smoke.sh
 
-  # W8-A2：wheel 里必须带前端产物，否则 `pip install` 出来的版本后端起得来、
-  # `/healthz` 返回 200、老页面 `/` 也正常，**只有 `/app/` 是 404**。
-  # 这是本项目最典型的一类静默失败：没有任何异常、日志里也没有可疑行，
-  # 用户看到的是「装好了但页面打不开」，第一反应会是「我是不是装错了」。
-  #
-  # 为什么必须单独一个 job：
-  #   1. check job 里跑不到它 —— 那里没有 `web/dist` / `src/lab/web_dist`，
-  #      两条打包契约用例会被 skip。也就是说「CI 全绿」并不覆盖这条链。
-  #   2. 只有真装一次 wheel 才能验到 site-packages 布局：`uv sync` 装的是
-  #      editable/可解析状态，路径锚点指向仓库，永远是"对的"。
+  # wheel 必须带前端产物：缺了时只有 /app/ 404，后端测试全绿——必须单独 job
+  # 真装一次 wheel 才验得到 site-packages 布局。
   wheel:
     name: wheel 打包 + 装完 /app/ 能开
     runs-on: ubuntu-latest
     timeout-minutes: 15
     needs: check
     env:
-      # 起服务用的最小配置。LAB_DATA_DIR 指到临时目录，不碰仓库的 data/
-      # （那里有 21 份真实文档；CI 里虽然 checkout 出来是空的，但保持一致）。
+      # LAB_DATA_DIR 指到临时目录，不碰仓库 data/。
       LLM_API_KEY: sk-test-hermetic
       LAB_DATA_DIR: /tmp/wheel-data
       API_TOKEN: ""
     steps:
       - uses: actions/checkout@v4
 
-      # 版本跟 Dockerfile 的 web stage 对齐（node:24-slim）。
+      # 与 Dockerfile 的 web stage 对齐。
       - name: 安装 node
         uses: actions/setup-node@v4
         with:
           node-version: "24"
 
-      # 版本钉死。`web/package.json` 里没有 packageManager 字段，
-      # corepack 会解析到一个「known good release」——那个默认值随 corepack
-      # 自身版本变化，同一次提交两天后可能跑出不同的产物。
+      # 版本钉死：package.json 无 packageManager，corepack 的默认值会漂移。
       - name: 安装 pnpm
         uses: pnpm/action-setup@v4
         with:
@@ -193,24 +170,15 @@ jobs:
       - name: 安装后端依赖
         run: uv sync --frozen
 
-      # 脚本自己带三道校验（产物 base 必须是 /app/、拷贝前后文件数相等、
-      # wheel 与 sdist 里的前端文件集合与 web/dist 逐个对上），
-      # 所以这一步失败点都落在脚本的报错里，日志足够定位。
+      # 脚本自带三道校验：base、文件数、wheel/sdist 与 web/dist 集合一致。
       - name: 构建带前端的 wheel
         run: bash scripts/build_wheel.sh
 
       - name: 产物清单
         run: ls -lh dist/
 
-      # 这两条用例只在 web_dist 存在时真正执行，否则 skip。
-      # 这里必须断言「一条都没 skip」——否则 web_dist 没生成时本 job 会
-      # 一路绿到底，等于给自己发假绿。
-      # `shell: bash` 是必须的，不只是风格问题。Actions 的 `run:` 默认 shell 是
-      # `bash -e {file}` —— 没有 pipefail。下面这条 `pytest | tee` 里如果 pytest
-      # 红了、tee 绿了，整条 pipeline 的退出码是 0，这一步照样通过。也就是说
-      # 「一条都不许 skip」这道守卫会被它自己要防的假绿绕过。
-      # `shell: bash` 的定义是 `bash --noprofile --norc -eo pipefail {file}`。
-      # 脚本里再写一遍 set -euo pipefail：shell 若被改回默认，这里仍然兜得住。
+      # 必须一条都不 skip；`shell: bash` 是必须的——默认 shell 没有 pipefail，
+      # `pytest | tee` 里 pytest 红了也会被 tee 掩盖成 0。
       - name: 打包契约用例（一条都不许 skip）
         shell: bash
         run: |
@@ -222,8 +190,7 @@ jobs:
             exit 1
           fi
 
-      # 干净 venv + 非 editable 安装。启动、检查、关停都在同一步里做：
-      # 跨 step 的后台进程在 Actions 上不保证存活，分步会让结果依赖运气。
+      # 启动、检查、关停必须同一步：跨 step 的后台进程不保证存活。
       - name: 干净 venv 装 wheel，起服务验证 /app/
         run: |
           set -euo pipefail
@@ -281,9 +248,7 @@ jobs:
           curl -fsS http://127.0.0.1:8123/app/ -o /tmp/index.html
           grep -q '="/app/' /tmp/index.html \
             || { echo "::error::index.html 里的资源路径不是 /app/ 开头 —— 装完会白屏"; exit 1; }
-          # 用 grep -m1 而不是 `grep ... | head -1`：head 读完就退出，grep 往已关闭
-          # 的管道继续写会收到 SIGPIPE（141），加上 pipefail 后整条 pipeline 失败，
-          # set -e 直接中止 —— 那就变成一次假的失败。
+          # 用 grep -m1 而非 `| head -1`：pipefail 下 head 会触发 SIGPIPE 假失败。
           asset=$(grep -oE -m1 '/app/assets/[^"]+\.js' /tmp/index.html || true)
           [ -n "$asset" ] || { echo "::error::index.html 里找不到 /app/assets/*.js"; exit 1; }
           code_asset=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:8123$asset")
@@ -291,30 +256,15 @@ jobs:
           [ "$code_asset" = "200" ] \
             || { echo "::error::index.html 引用的 JS 资源 404 —— 文件确实没打进去"; exit 1; }
 
-      # compose.yaml 和 alembic/ 也在 wheel 里（`lab/deploy/`）。缺了它们的表现
-      # 比缺前端隐蔽：服务照常启动、页面照常打开，只是 `lab serve` 会说
-      # 「跳过数据库」、`lab doctor` 说「读不到迁移脚本」—— 用户会以为是
-      # 自己配错了，而不是包打漏了。
-      #
-      # 这段逻辑放在 scripts/verify_packaged_assets.py 里，不写在这儿：
-      # YAML 的 `run: |` 会给每行加缩进，bash heredoc 的结束标记必须顶格，
-      # 两者叠加时 heredoc 匹配不到结束标记，会静默吃到文件结尾 ——
-      # 看起来跑过了，其实一行没跑。
+      # 部署资产缺失时服务照常启动，只是 lab serve/doctor 报配置错——必须随包校验。
+      # 逻辑放 scripts/ 里：YAML `run: |` 的缩进会破坏 bash heredoc 结束标记。
       - name: 部署资产随包分发（lab serve / doctor 依赖它们）
         run: |
           set -euo pipefail
           cd /tmp
           /tmp/wheel-venv/bin/python ${{ github.workspace }}/scripts/verify_packaged_assets.py             --expect-installed
 
-      # release zip 是**另一个**产物：wheel 对不等于 zip 对。W9 就栽在
-      # 「构建脚本当天是对的，但没有人再验一次」—— 那个装着旧 wheel 的
-      # zip 在 release 上挂了三天，下载下来 run_code 一律 execvp 失败。
-      #
-      # 校验本身在 scripts/verify_release_zip.py 里，和 build_release.sh
-      # 的第 4 步是同一份实现。这里只负责「造出来 + 跑一遍」。
-      #
-      # --skip-web 是对的：本 job 上面已经用 pnpm 真构建过 web/dist 了，
-      # 再构建一次只会多花 30 秒，验的还是同一份产物。
+      # zip 是另一个产物，必须验一次；--skip-web 复用上面构建的 web/dist。
       - name: release zip 打得出来、且装得上
         run: |
           set -euo pipefail

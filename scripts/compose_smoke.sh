@@ -1,18 +1,7 @@
 #!/usr/bin/env bash
-# 验证「docker compose 一键起」这条验收标准。
-#
-#   bash scripts/compose_smoke.sh
-#
-# 六步断言，任何一步不满足就非 0 退出：
-#   1. 三个服务都能起来并且 healthy（app / postgres / redis）
-#   2. 网关 /healthz 返回 status=ok
-#   3. app 容器里没有 .env（密钥只在运行时注入）
-#   4. app 进程不是 root
-#   5. postgres 是 pgvector 镜像，vector 扩展可用（W4 直接能用，不用换镜像）
-#   6. redis 能 PONG
-#
-# 注意：如果本机 docker 的 credential helper 不可用（常见于 WSL + Docker Desktop），
-# 可以临时用空配置绕过：DOCKER_CONFIG=/tmp/empty bash scripts/compose_smoke.sh
+# 验证 docker compose 一键起：三服务 healthy、/healthz、无 .env、非 root、
+# pgvector 可用、redis 可通、真实一次对话。任何一步失败即非 0。
+# 本机 credential helper 不可用时：DOCKER_CONFIG=/tmp/empty bash scripts/compose_smoke.sh
 
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -27,11 +16,8 @@ cleanup() {
 trap cleanup EXIT
 
 echo "[1/6] 启动 app + postgres + redis"
-# stdout 和 stderr 必须一起重定向。只吃 stdout（`>/dev/null`）而 stderr 还连着终端时，
-# Compose 的 tty 进度 UI 会因为"stdout 不是控制台"而在初始化控制台时崩掉：
-#   failed to get console: provided file is not a console
-# 两个流都收进日志后 Compose 自动降级成 plain 进度；失败时把日志打出来，
-# 这样"构建失败"仍然可见，不被静音。
+# stdout/stderr 必须一起重定向，否则 Compose 的 tty 进度条会崩
+# （failed to get console）；失败时仍要把日志打出来。
 UP_LOG="${TMPDIR:-/tmp}/compose_up.log"
 if ! $COMPOSE up -d --build >"$UP_LOG" 2>&1; then
   echo "!! docker compose up 失败，最后 60 行日志："

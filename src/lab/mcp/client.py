@@ -1,42 +1,6 @@
-"""MCP 客户端：一台服务器一条连接，且这条连接可以被任意 task 复用。
-
-## 为什么不能直接 `async with stdio_client(...)`
-
-SDK 的两种传输内部都是 anyio 的 task group，**连接归打开它的那个 task 所有**。
-在 A 任务里 `__aenter__`、在 B 任务里 `__aexit__`，anyio 会抛
-
-    RuntimeError: Attempted to exit cancel scope in a different task
-    than it was entered in
-
-这不是 SDK 的怪癖，是结构化并发的必然结果：子进程的 stdin/stdout 由那个 task
-group 守护，group 销毁时必须由创建者完成。而我们的用法是「Web 请求进来 → 连上
-服务器 → 执行工具 → 关掉」，这几步由事件循环调度，**没有任何保证落在同一个
-task 里**（SSE 流式响应里尤其明显）。所以这里用一个专用 task 独占连接，其他
-task 通过队列提交请求：
-
-    caller task                  owner task
-    -----------                  ----------
-    open() ────────────────────► 起 task → 连 → 握手 → ready
-    list_tools() ──────────────► 队列 → session.list_tools() → 回填 future
-    call_tool() ───────────────► 队列 → session.call_tool()  → 回填 future
-    close() ───────────────────► 放哨兵 → 退出两重 async with
-
-代价是所有调用多一次队列往返（微秒级，相对 MCP 本身几十上百毫秒可忽略），
-换来的是「连接的生死只有一个 owner」，不会因为请求结束得早/晚而漏关子进程。
-
-## 子进程的 stderr 必须接住
-
-`stdio_client` 默认把服务器 stderr 直接透到我们自己的 stderr。服务跑在后台时
-用户看不到 —— 而 `npx` 拉不起包、node 版本不对这类原因**只写在 stderr 里**，
-主进程侧只剩一句 `McpError: Connection closed`。所以这里接住最后几 KB，
-连不上时一并放进错误信息。
-
-## 富内容一律显式降级
-
-MCP 服务器可以返回图片、音频、二进制资源。我们（v1）只把文本喂给模型，但
-**绝不静默丢弃**：图片变成 `[图片内容，本轮不支持] mime=image/png size=12345`。
-模型看到这行会自己说「我看不到图」，而不是以为自己看到了。
-"""
+"""MCP 客户端：一台服务器一条连接，连接归专属 owner task 所有，可被任意 task 复用。
+SDK 传输基于 anyio task group，连接必须在打开它的 task 里关闭，所以用 owner task 独占、其余 task 经队列提交。
+子进程 stderr 接住最后几 KB 放进错误信息；富内容（图片 / 音频 / 资源）显式降级成文本，绝不静默丢弃。"""
 
 from __future__ import annotations
 
@@ -58,8 +22,7 @@ from lab.mcp.config import McpServerConfig
 if TYPE_CHECKING:  # pragma: no cover - 仅类型标注用
     from typing import TextIO
 
-#: 建立连接（起子进程 + 协议握手）的上限。`npx -y @xxx/mcp` 首次要下载解包，
-#: 30 秒经常不够，所以这里比工具调用预算宽松得多。
+#: 建立连接（起子进程 + 协议握手）的上限；`npx` 首次下载解包常超过 30 秒。
 CONNECT_TIMEOUT_S: Final[float] = 60.0
 #: 关闭时等 owner task 自己退出的时间，超时就硬 cancel。
 CLOSE_TIMEOUT_S: Final[float] = 5.0
@@ -74,11 +37,7 @@ _OMITTED: Final[str] = "本轮不支持，已省略内容"
 
 
 class McpError(RuntimeError):
-    """MCP 相关的所有失败。
-
-    `message` 是给用户看的一句话，`detail` 是给排查用的补充（服务器 stderr、
-    原始异常名）。沿用 `lab.core.errors.ConfigError` 的形状，让上层能统一处理。
-    """
+    """MCP 相关的所有失败；`detail` 是排查用的补充（服务器 stderr、原始异常名）。"""
 
     def __init__(self, message: str, *, detail: str = "") -> None:
         super().__init__(message if not detail else f"{message}\n{detail}")
@@ -96,11 +55,7 @@ class McpToolError(McpError):
 
 @dataclass(frozen=True)
 class McpTool:
-    """一个 MCP 工具，已与 SDK 的类型解耦。
-
-    上层（`manager` / `agent`）只需要这三个字段；不让 `mcp.types.Tool` 漏进来，
-    是因为那个类型的字段会随协议版本增减，而我们的工具注册表不该跟着变。
-    """
+    """一个 MCP 工具，已与 SDK 的 `mcp.types.Tool` 解耦（后者字段随协议版本增减）。"""
 
     name: str
     description: str
@@ -109,18 +64,11 @@ class McpTool:
 
 @dataclass(frozen=True)
 class McpCallResult:
-    """一次工具调用的结果。
-
-    `ok=False` 且带 `text` 时，`text` 仍然要给模型看 —— MCP 的错误内容也是内容
-    （比如「未找到匹配的网页」），丢掉它模型就不知道该怎么改参数。
-    """
+    """一次工具调用的结果；`ok=False` 时 `text` 仍要给模型看（错误内容也是内容）。"""
 
     ok: bool
     text: str
     structured: dict[str, Any] | None = None
-
-
-# ---------------------------------------------------------------- 内容块降级
 
 
 def _format_bytes(size: int) -> str:
@@ -181,20 +129,13 @@ def _render_block(block: object) -> str:
 
 
 def render_content(blocks: Sequence[object]) -> str:
-    """把 `CallToolResult.content` 转成给模型看的文本。
-
-    空内容也返回一句可读的话而不是空串：空的 `role="tool"` 消息会让模型
-    反复重试同一个工具（它以为调用没成功）。
-    """
+    """把 `CallToolResult.content` 转成给模型看的文本；空内容也返回一句可读的话。"""
     if not blocks:
         return "（服务器没有返回任何内容）"
     chunks = [chunk for block in blocks if (chunk := _render_block(block).strip())]
     if not chunks:
         return "（服务器返回的内容为空）"
     return "\n".join(chunks)
-
-
-# --------------------------------------------------------------- stderr 缓冲
 
 
 _MAX_GROUP_DEPTH = 4
@@ -207,12 +148,7 @@ anyio 的 task group 会套 `ExceptionGroup(→ ExceptionGroup(→ 真异常))`�
 
 
 def _leaf_exceptions(exc: BaseException, *, depth: int = 0) -> list[BaseException]:
-    """把 `ExceptionGroup` 拆成里面那些真实异常。
-
-    `BaseExceptionGroup` 是 3.11 才有的，而本仓库 `requires-python >= 3.11`，
-    所以这里可以直接用 `except*` 之外的方式判断 —— 用 `isinstance` 而不是
-    `except*`，因为我们要的是"拿到列表"而不是"就地处理"。
-    """
+    """把 `ExceptionGroup` 拆成里面那些真实异常（要的是列表，不是就地处理）。"""
     if depth >= _MAX_GROUP_DEPTH or not isinstance(exc, BaseExceptionGroup):
         return [exc]
     leaves: list[BaseException] = []
@@ -224,8 +160,7 @@ def _leaf_exceptions(exc: BaseException, *, depth: int = 0) -> list[BaseExceptio
 def _describe_exception(exc: BaseException) -> str:
     """把异常写成用户能照着查的一句话。
 
-    单个异常原样写；异常组列出每个内层异常 —— 只报第一层壳的话，
-    用户看到的是 `unhandled errors in a TaskGroup`，等于什么都没说。
+    异常组要列出每个内层异常：只报第一层壳时用户只看到 `unhandled errors in a TaskGroup`。
     """
     leaves = _leaf_exceptions(exc)
     if len(leaves) == 1:
@@ -238,14 +173,8 @@ def _describe_exception(exc: BaseException) -> str:
 class _StderrBuffer:
     """接住服务器 stderr 的最后若干字符，供错误信息引用。
 
-    为什么落到**临时文件**而不是内存里的字符串：`stdio_client` 把 `errlog`
-    直接交给 `subprocess.Popen(stderr=...)`，所以它必须是一个**真正的文件对象**
-    （要能 `fileno()`）。第一版写了个只有 `write`/`flush` 的纯内存对象，结果
-    所有真实连接都失败在 `AttributeError: '_StderrBuffer' object has no attribute
-    'fileno'` —— 而纯 mock 的测试完全发现不了这一点。
-
-    用 `os.pread` 读尾巴：子进程往 fd 里写的时候不经过我们的对象，所以
-    Python 层的 `tell()` 是不可信的，只能问文件系统现在多大。
+    必须是真正的文件对象：`stdio_client` 把 `errlog` 交给 `subprocess.Popen(stderr=...)`，要能 `fileno()`。
+    尾巴用 `os.pread` 读：子进程直接写 fd，Python 层的 `tell()` 不可信。
     """
 
     def __init__(self, limit: int = STDERR_TAIL_CHARS) -> None:
@@ -288,9 +217,6 @@ def _format_seconds(value: float) -> str:
     return f"{value:.0f} 秒"
 
 
-# ------------------------------------------------------------------ 请求封装
-
-
 @dataclass
 class _Request:
     """一次要在 owner task 里执行的调用。"""
@@ -304,20 +230,7 @@ class _Request:
 
 
 class McpConnection:
-    """一台 MCP 服务器的一条连接。
-
-    用法：
-
-        conn = McpConnection(config)
-        await conn.open()
-        try:
-            tools = await conn.list_tools()
-            result = await conn.call_tool(tools[0].name, {})
-        finally:
-            await conn.close()
-
-    也可以 `async with McpConnection(config) as conn:`。
-    """
+    """一台 MCP 服务器的一条连接（可 `async with`）。"""
 
     def __init__(
         self,
@@ -335,8 +248,6 @@ class McpConnection:
         self._ready: asyncio.Future[None] | None = None
         self._closed = False
         self._failure: McpError | None = None
-
-    # ------------------------------------------------------------- 只读属性
 
     @property
     def server_id(self) -> str:
@@ -362,8 +273,6 @@ class McpConnection:
         """服务器最后说过的几句话（连不上时最有用的东西）。"""
         return self._stderr.tail()
 
-    # -------------------------------------------------------------- 生命周期
-
     async def open(self) -> None:
         """起 owner task、建连接、完成 MCP 握手。"""
         if self._task is not None:
@@ -384,10 +293,7 @@ class McpConnection:
             raise
 
     async def close(self) -> None:
-        """让 owner task 退出，并把队列里没跑完的请求都失败掉。
-
-        幂等：调用两次不会炸，也不会等第二次。
-        """
+        """让 owner task 退出，并把队列里没跑完的请求都失败掉。幂等。"""
         if self._closed:
             return
         self._closed = True
@@ -415,8 +321,6 @@ class McpConnection:
     async def __aexit__(self, *exc_info: object) -> None:
         await self.close()
 
-    # ---------------------------------------------------------------- 对外调用
-
     async def list_tools(self) -> list[McpTool]:
         """发现服务器提供的全部工具（会翻完所有分页）。"""
         raw = await self._submit(self._list_all)
@@ -436,12 +340,8 @@ class McpConnection:
         *,
         timeout_s: float | None = None,
     ) -> McpCallResult:
-        """调用一个工具。
-
-        `timeout_s` 交给 SDK 的 `read_timeout_seconds`（服务端视野里的超时），
-        而不是在外面套 `wait_for` —— 外面套会留下一个「调用方已经放弃、但服务端
-        还在跑」的请求，下次同一条连接上就容易读到上一次的残留响应。
-        """
+        """调用一个工具；`timeout_s` 交给 SDK 的 `read_timeout_seconds`，不要在外面套 `wait_for`。"""
+        # 外面套 `wait_for` 会留下「调用方已放弃、服务端还在跑」的请求，下次同一连接易读到残留响应。
         read_timeout = timedelta(seconds=timeout_s) if timeout_s else None
         payload = dict(arguments or {})
 
@@ -455,8 +355,6 @@ class McpConnection:
             text=render_content(list(getattr(raw, "content", None) or [])),
             structured=dict(structured) if isinstance(structured, dict) else None,
         )
-
-    # -------------------------------------------------------------- owner 侧
 
     async def _owner(self) -> None:
         """独占连接的 task：连、握手、然后一直服务队列，直到收到哨兵。"""
@@ -472,8 +370,7 @@ class McpConnection:
             failure = self._as_connection_error(exc)
             self._failure = failure
         finally:
-            # 无论怎么退出，都不能让 ready 或队列里的 future 永远悬着 ——
-            # 悬着的 future 会让调用方一直等到自己的上层超时，错误信息全丢。
+            # 无论怎么退出都不能让 ready / 队列里的 future 悬着：悬着会让调用方等到自己的上层超时。
             error = self._failure or McpConnectionError(f"{self.label} 的连接已结束")
             self._reject_ready(error)
             self._reject_pending(error)
@@ -550,8 +447,6 @@ class McpConnection:
             if request is not None:
                 request.fail(error)
 
-    # ---------------------------------------------------------------- 提交侧
-
     async def _submit(self, run: Callable[[ClientSession], Awaitable[Any]]) -> Any:
         if self._closed:
             raise McpConnectionError(f"{self.label} 的连接已关闭")
@@ -571,19 +466,15 @@ class McpConnection:
     @staticmethod
     def _new_future() -> asyncio.Future[Any]:
         future: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
-        # 请求被拒时可能没人 await 这个 future（调用方已经走了），
-        # 取一次 exception 让 asyncio 不报 "exception was never retrieved"。
+        # 请求被拒时可能没人 await 这个 future，取一次 exception 让 asyncio 不报警告。
         future.add_done_callback(_consume_exception)
         return future
 
-    # ------------------------------------------------------------------ 传输
-
     @contextlib.asynccontextmanager
     async def _streams(self) -> AsyncIterator[tuple[Any, Any]]:
-        """按配置开传输，统一成 `(read, write)` 两元组。
+        """按配置开传输，统一成 `(read, write)`。
 
-        HTTP 传输返回的是三元组（第三个是 `get_session_id`），这里不同形态的差别
-        不该漏给上层。
+        HTTP 传输返回三元组（第三个是 `get_session_id`），差别不漏给上层。
         """
         config = self._config
         if config.transport == "stdio":

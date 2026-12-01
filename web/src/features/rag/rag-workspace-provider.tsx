@@ -1,10 +1,4 @@
-/**
- * 检索 / 问答 两页共享状态的持有者。
- *
- * 挂载位置在 `App.tsx` 的内容区外层，所以切 tab 不会把它卸载 ——
- * 这正是「切走再切回来结果还在」的原因。四样共享状态见
- * `rag-workspace-context.ts` 的注释。
- */
+/** 检索 / 问答两页共享状态的持有者；挂在 `App.tsx` 内容区外层，切 tab 不卸载。 */
 
 import { useCallback, useMemo, useState } from "react"
 
@@ -44,8 +38,6 @@ export function RagWorkspaceProvider({
   const search = useSearch()
   const ask = useAsk()
   const [question, setQuestion] = useState(DEFAULT_ASK_QUESTION)
-  // 模型目录与「当前选中」放一起：目录要跟着设置抽屉开关重新拉
-  // （用户可能刚在里面加了 provider），这个时机只有 hook 里知道。
   const askCatalog = useModelCatalog(ASK_MODEL_STORAGE_KEY)
 
   const searchSimilar = useCallback(
@@ -55,8 +47,7 @@ export function RagWorkspaceProvider({
       setQuery(nextQuery)
       void search.run(nextQuery, next)
       onOpenSearch()
-      // 切 tab 后检索区块还没挂载，只能等这一帧渲染完再滚。
-      // 双层 rAF：第一层等 React 提交，第二层等浏览器完成布局。
+      // 切 tab 后检索区块还没挂载：双层 rAF，第一层等 React 提交，第二层等布局完成。
       requestAnimationFrame(() => {
         requestAnimationFrame(() => {
           document

@@ -1,17 +1,6 @@
-"""解析报告：对一批真实文档跑 `parse_document()`，打一张表。
+"""对一批真实文档跑 `parse_document()`，打一张页数/字符数/空页的表。
 
-用途有三个：
-1. D2/D3 的验收 —— 真实语料（`E:/learn/_corpus/`）跑一遍，看每份文档的页数/字符数/空页；
-2. 回归 —— 换了解析器版本或清洗规则，跑同一批文件看数字有没有异常跳变；
-3. 定位脏数据 —— 空页多的多半是扫描件，字符数骤降的多半是编码或版面问题。
-
-它不是单测：真实语料不进 git，CI 上跑不了。单测负责"契约对不对"，它负责"脏文件扛不扛得住"。
-
-用法：
-    uv run python scripts/parse_report.py /path/to/a.pdf /path/to/b.pdf
-    uv run python scripts/parse_report.py --dir /path/to/corpus --recursive
-    uv run python scripts/parse_report.py --dir /path/to/corpus --strict   # 有失败就退出码 1
-"""
+用于验收、回归与定位脏数据；用法: uv run python scripts/parse_report.py --dir <语料> [--recursive] [--strict]（--strict 失败退出码 1）"""
 
 from __future__ import annotations
 

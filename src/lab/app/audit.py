@@ -1,8 +1,4 @@
-"""`lab audit`：在终端里查审计日志。
-
-为什么不复用 HTTP 端点：审计最常见的查看场景是"服务已经停了"或者"这台机器
-上就那一份库"。走 CLI 不需要服务在跑，也不需要 API token。
-"""
+"""`lab audit`：在终端里查审计日志。"""
 
 from __future__ import annotations
 
@@ -14,11 +10,7 @@ from lab.app import output as out
 
 
 def _format_at(raw: str) -> str:
-    """把 ISO-8601 UTC 转成本地时间显示。
-
-    存的永远是 UTC（跨机器读同一份审计才不会差几小时），但人看的时候
-    "14:26Z" 和 "22:26" 差着一个判断成本 —— 显示本地时间，标注来源。
-    """
+    """把库里的 UTC 时间转成本地时间显示。"""
     try:
         parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
     except ValueError:
@@ -65,8 +57,7 @@ def run_audit_stats(args: argparse.Namespace) -> int:
     out.detail([f"{action:<16} {total}" for action, total in known.items()])
     other = {k: v for k, v in counts.items() if k not in audit.ACTIONS}
     if other:
-        # 出现未知动作说明库里是旧版本写的（动作闭集改过名）。
-        # 静默忽略会让"统计总数对不上明细条数"，所以显式列出来。
+        # 未知动作说明是旧版本写的：显式列出，否则统计总数对不上明细。
         out.warn("库里还有不属于当前动作闭集的记录：")
         out.detail([f"{action:<16} {total}" for action, total in other.items()])
     return 0

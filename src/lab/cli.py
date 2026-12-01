@@ -1,9 +1,6 @@
-"""W1-D5：llm-cli 命令行入口。
+"""`llm-cli` 命令行入口。
 
-用法：
-    uv run llm-cli chat "用一句话解释什么是幂等"
-    uv run llm-cli chat "写个快排" --model acme/gpt-4o-mini --temperature 0.3 --max-tokens 200
-"""
+用法: uv run llm-cli chat "..." [--model provider/model] [--temperature 0.3] [--max-tokens 200]"""
 
 from __future__ import annotations
 

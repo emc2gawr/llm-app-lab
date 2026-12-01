@@ -10,16 +10,7 @@ import {
 } from "lucide-react"
 
 /**
- * 控制台的八个页面与侧栏元数据。
- *
- * 为什么放在 feature 里而不是 `src/console/`：`ConsoleRoute` 的类型和导航项是
- * 控制台**自己的**领域数据（P1 之后每页都要接数据），而 `src/console/router.tsx`
- * 只是把 hash 映射成这些 id 的一层薄壳。反过来依赖（feature 反向 import 路由）会让
- * 「新增一页」变成两处改动。
- *
- * 顺序即侧栏顺序：仪表盘（看整体）→ 渠道 / 模型（配置上游）→ 调试场（自己试一下）
- * → 日志 / 账单 / 审计（看发生了什么）→ 系统（运维参数）。H1「Playground 不排期」
- * 已被 W12 的 P4 拍板覆盖（2026-12-02），所以这里多了一页。
+ * 控制台八个页面与侧栏元数据；数组顺序即侧栏顺序。
  */
 export const NAV_ITEMS = [
   { id: "dashboard", title: "仪表盘", icon: LayoutDashboardIcon },

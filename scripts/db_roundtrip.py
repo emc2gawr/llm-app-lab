@@ -1,13 +1,6 @@
-"""W4-D1：真实数据库往返验证（Postgres 必须在跑，且已 `alembic upgrade head`）。
+"""真实数据库往返验证（Postgres 在跑且已 `alembic upgrade head`；只写临时数据、用完删除）。
 
-和 `tests/unit/test_db_models.py` 的分工：
-    - 单测只编译 DDL，不碰数据库 → CI 的 ruff/mypy/pytest 那个 job 不需要 service container；
-    - 这个脚本**真连库**，验证"迁移建出来的表 == 模型声明的表"，而且验证的是行为不是文本：
-      插进去 → 读出来 → 余弦距离排序对了 → 删文档切片跟着没了。
-
-用法：
-    uv run python scripts/db_roundtrip.py
-"""
+用法: uv run python scripts/db_roundtrip.py"""
 
 from __future__ import annotations
 
@@ -39,11 +32,7 @@ EXPECTED_TABLES = {
 
 
 def _one_hot(position: int) -> list[float]:
-    """构造一个 one-hot 向量：两个不同 position 的 one-hot 向量正交，余弦距离正好是 1。
-
-    用这种向量而不是随机数，是为了让断言写得出确定的数字（0 和 1），
-    而不是"看起来差不多"。
-    """
+    """构造 one-hot 向量：不同 position 的向量正交，余弦距离正好是 1（断言能写确定数字）。"""
     vector = [0.0] * EMBEDDING_DIM
     vector[position] = 1.0
     return vector
@@ -89,8 +78,7 @@ async def check_structure(session: AsyncSession) -> str:
         if token not in indexdef:
             _fail(f"HNSW 索引定义里缺 {token!r}：{indexdef}")
 
-    # indisvalid/indisready：索引真的建成了（opclass 不匹配时 CREATE INDEX 会失败，
-    # 但"建成了但无效"（比如并发建索引中断）只有这两列能看出来）。
+    # indisvalid/indisready：「建成了但无效」（如并发建索引中断）只有这两列能看出来。
     valid, ready = (
         await session.execute(
             text(
@@ -177,8 +165,7 @@ async def check_roundtrip(session: AsyncSession) -> dict[str, object]:
     if farthest_page != 2 or abs(farthest_distance - 1.0) > 1e-6:
         _fail(f"最远邻不对：page={farthest_page} distance={farthest_distance}")
 
-    # kind 的取值由 CHECK 约束守住：写错值必须是 DB 拒绝，而不是等到 D6
-    # 的调试页里出现一堆 kind='image' 的怪切片才发现。
+    # kind 由 CHECK 约束守住：写错值必须是 DB 拒绝，不能等到调试页里发现怪切片。
     reject_document = Document(
         filename="db_roundtrip_reject.pdf",
         doc_type="pdf",
@@ -187,9 +174,8 @@ async def check_roundtrip(session: AsyncSession) -> dict[str, object]:
     )
     session.add(reject_document)
     await session.flush()
-    # 用 SAVEPOINT 包住这次"故意失败"：直接 session.rollback() 会把前面写入的
-    # document + 2 个切片一起回滚掉（第一次跑就是这么挂的：级联删除断言变成了
-    # 在空表上跑，连接还被标成 invalid，下一次 checkout 直接 MissingGreenlet）。
+    # 用 SAVEPOINT 包住这次「故意失败」：直接 rollback() 会把前面的写入一起回滚掉
+    # （级联删除断言就变成在空表上跑，连接还会被标成 invalid）。
     try:
         async with session.begin_nested():
             session.add(
@@ -209,8 +195,7 @@ async def check_roundtrip(session: AsyncSession) -> dict[str, object]:
     else:
         _fail("kind='image' 没有被 CHECK 约束拒绝")
 
-    # 级联删除：删文档，切片必须一起走（否则会留下找不到出处的"孤儿向量"）。
-    # 顺手把那份「故意写坏」的文档一起删掉，别给下一次冒烟留一行垃圾数据。
+    # 级联删除：删文档切片必须一起走，否则留下找不到出处的孤儿向量；顺手清掉写坏的文档。
     await session.execute(
         delete(Document).where(Document.id.in_([document.id, reject_document.id]))
     )

@@ -109,7 +109,7 @@ hybrid_rerank  R@1=0.000 H@1=0.000 R@5=0.000 ... MRR=0.000 归因={'chunk': 95}
 ```python
 # 伪代码：脚本见 _w6_stage/ops/remap_gold_ids.py（依赖旧索引的 gold_snapshot.json）
 new_id = lookup[(old_chunk.filename, old_chunk.chunk_index)]
-assert new_id.content_hash == old_chunk.content_hash   # 对不上就报错退出
+assert new_id.content_hash == old_chunk.content_hash  # 对不上就报错退出
 ```
 
 两个关键点：

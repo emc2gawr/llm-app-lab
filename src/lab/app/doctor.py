@@ -1,20 +1,6 @@
-"""W8-A3：`lab doctor` —— 把「为什么跑不起来」从「用户猜」变成「程序说」。
+"""`lab doctor`：逐项检查并给出可执行的修复建议（全过 0，有问题 1）。
 
-这是本阶段最能提升「应用感」的一个命令，也是和「一堆脚本」的核心区别：
-脚本失败时给的是堆栈，它给的是「哪一项不满足 + 该怎么修」。
-
-**设计上三条规矩**：
-
-1. **永远跑完，不在第一条失败处停**。用户想知道的是「一共有几个问题」，
-   而不是修一个、再跑一次、发现还有第二个。
-2. **每条失败都带一个可执行的下一步**。只说「数据库连不上」等于没说 ——
-   得说清是「Docker 没开」还是「DATABASE_URL 写错了」。
-3. **检查本身不许崩**。这里调用的每个探测都可能抛异常（网络、子进程、
-   文件权限），任何一个抛出来都会让整份报告断在中间 —— 而报告的价值恰恰
-   在于「完整」。所以每条检查外面都有兜底。
-
-退出码：全部通过 0，有问题 1。这样脚本里能 `lab doctor && lab serve`。
-"""
+永远跑完、不在第一条失败处停，每条失败都带下一步；检查本身抛异常也算该项失败。"""
 
 from __future__ import annotations
 
@@ -35,11 +21,7 @@ from lab.providers.store import providers_path
 
 @dataclass
 class CheckResult:
-    """一条检查的结果。
-
-    `fix` 是**给人看的下一步**（多行字符串），不是异常 —— doctor 的产出是
-    建议，不是错误。
-    """
+    """一条检查的结果；`fix` 是给人看的下一步，不是异常。"""
 
     name: str
     passed: bool
@@ -63,20 +45,12 @@ class Report:
 
     @property
     def ok(self) -> bool:
-        """只要没有**阻断性**失败就算可用。
-
-        非阻断项（比如「数据库没起」在 `--no-db` 模式下）不改变退出码：
-        否则用户每次纯聊天模式都要看到 doctor 报失败。
-        """
+        """没有阻断性失败就算可用（非阻断项不改变退出码）。"""
         return not self.blocking_failures
 
 
 def _safe(name: str, probe: Callable[[], CheckResult]) -> CheckResult:
-    """跑一条检查；探针自己抛异常也要变成一条失败结果。
-
-    没有这层，一个 `PermissionError` 就会让 doctor 停在半路，而用户看到的
-    是「程序崩了」而不是「这一项没通过」—— 前者会让他去查 bug，后者他会去修环境。
-    """
+    """跑一条检查；探针抛异常也转成一条失败结果。"""
     try:
         return probe()
     except Exception as exc:  # noqa: BLE001 - doctor 的职责就是兜住一切
@@ -86,9 +60,6 @@ def _safe(name: str, probe: Callable[[], CheckResult]) -> CheckResult:
             detail=f"检查时出错：{type(exc).__name__}: {exc}",
             fix="这是程序自身的问题，请把上面这行连同 lab --version 一起反馈",
         )
-
-
-# ---------------------------------------------------------------- 各条检查
 
 
 def _check_data_dir() -> CheckResult:
@@ -104,13 +75,7 @@ def _check_data_dir() -> CheckResult:
 
 
 def _check_env_file() -> CheckResult:
-    """`.env` 是可选的（W12）：模型不再从这里读，缺文件也能起来。
-
-    这条检查保留下来的唯一目的是**发现老版本残留的 `LLM_*`**。那些字段已经从
-    `Settings` 里删掉了，pydantic 的 `extra="ignore"` 会静默忽略它们 ——
-    用户很容易以为「我在 .env 里填的 key 还在生效」，然后困惑为什么模型不可用。
-    与其沉默，不如在体检时主动说一句「已不再生效」。
-    """
+    """`.env` 可选；这条只为发现老版本残留的 `LLM_*`（已从 Settings 删除、被静默忽略）。"""
     env_path = paths.env_file()
     if not env_path.is_file():
         return CheckResult("配置文件", True, detail=f"未创建（使用默认配置）：{env_path}")
@@ -126,11 +91,7 @@ def _check_env_file() -> CheckResult:
 
 
 def _read_env_value(env_path: Path, name: str) -> str | None:
-    """从 `.env` 里读某个键的值；键不存在返回 None。
-
-    自己解析而不是用 `dotenv_values`：要区分「键不存在」和「键存在但值为空」，
-    而 `dotenv_values` 两者都给空字符串。
-    """
+    """从 `.env` 读某个键（不存在返回 None）；自己解析才能区分「不存在」与「存在但为空」。"""
     try:
         text = env_path.read_text(encoding="utf-8")
     except OSError:
@@ -178,8 +139,7 @@ def _check_docker_cli() -> CheckResult:
 
 def _check_docker_daemon() -> CheckResult:
     if docker_mod.docker_cli() is None:
-        # CLI 都没有，daemon 检查没有意义 —— 标成通过但说明跳过，
-        # 否则同一条根因会报两次失败，用户会以为有两个问题。
+        # CLI 都没有，daemon 检查标成通过并跳过：否则同一条根因报两次失败。
         return CheckResult("Docker 守护进程", True, detail="跳过（没有 docker 命令）")
     if docker_mod.daemon_running():
         return CheckResult("Docker 守护进程", True, detail="响应正常")
@@ -196,6 +156,7 @@ def _check_docker_daemon() -> CheckResult:
 
 
 def _check_postgres_container() -> CheckResult:
+    # compose.yaml 有但没装 docker CLI 时跳过而不是报错：用户可能只想看配置，不会跑库。
     if docker_mod.docker_cli() is None or not docker_mod.daemon_running():
         return CheckResult("数据库容器", True, detail="跳过（Docker 不可用）")
     compose = paths.compose_file()
@@ -240,10 +201,8 @@ def _check_database_connection() -> CheckResult:
     compose = paths.compose_file()
     if not compose.is_file():
         return CheckResult("数据库连接", True, detail="跳过（没有 compose.yaml）")
-    # 和 `_check_postgres_container` 用同一道门：Docker 不可用时连
-    # `docker compose ps` 都会失败，`container_id()` 会抛 DockerError，
-    # 于是这一条会报成「检查时出错…这是程序自身的问题」—— 明明是上一行
-    # 已经说清楚的根因，却被算成第二个阻断项，用户会以为有两个毛病要修。
+    # 和 `_check_postgres_container` 同一道门：Docker 不可用时 container_id() 会抛 DockerError，
+    # 这条会报成「程序自身的问题」，把上一个根因重复算成第二个阻断项。
     if docker_mod.docker_cli() is None or not docker_mod.daemon_running():
         return CheckResult("数据库连接", True, detail="跳过（Docker 不可用）")
     cid = docker_mod.container_id(compose)
@@ -297,14 +256,7 @@ def _check_migrations() -> CheckResult:
 
 
 def _check_models() -> CheckResult:
-    """模型来源：设置页写的 `data/providers.json`。
-
-    为什么不再探上游：现在**一个 provider 都没配**是正常的初始状态，不该被报成
-    错误；而且每家的地址、密钥都不同，逐个探测会把 doctor 变成一个慢命令
-    （每家一次公网请求）。连通性交给设置页每张卡片上的「测试」按钮
-    （`POST /admin/providers/{id}/models:discover`）—— 它知道该用哪家的地址和
-    密钥，失败时也能说清是 401 还是连不上。
-    """
+    """模型来源是设置页写的 `data/providers.json`；不探上游 —— 一个都没配是正常初始状态。"""
     providers = load_providers()
     total = sum(len(config.models) for config in providers)
     if total == 0:
@@ -329,14 +281,7 @@ def _check_models() -> CheckResult:
 def _check_mcp_servers() -> CheckResult:
     """逐台连一遍用户配的 MCP 服务器。
 
-    为什么要真连：配置文件合法不代表服务器能起来。npx 包名打错、node 版本
-    不对、http 服务器没部署 —— 这些只有连一次才暴露。而 MCP 服务器是唯一
-    一类由用户在 JSON 里自己配、我们只在启动那一刻才去连的依赖，配错了
-    `lab serve` 只留一行 warning，用户不翻日志根本不知道工具为什么用不了。
-
-    阻断语义：全部连不上才阻断。一台搜索服务器挂了不该让整个应用起不来 ——
-    这和 manager 里「单台失败只跳过该台」是同一套判断。
-    """
+    配置文件合法不代表能起来（npx 包名、node 版本、http 未部署）；全部连不上才阻断，单台失败只跳过。"""
     import asyncio
     import concurrent.futures
 
@@ -397,9 +342,7 @@ def _check_mcp_servers() -> CheckResult:
             + "\n改好 mcp-servers.json 后重跑 lab doctor；暂时用不到就先设 enabled=false。",
         )
 
-    # 部分失败**不能**标成 passed=True：那一支不打印 fix 明细，用户看到
-    # 「2 台连不上」之后就没了 —— 哪台、为什么，全看不到。blocking=False
-    # 才是「不影响整体但要看一眼」，和端口占用走的是同一支。
+    # 部分失败不能标 passed=True：那一支不打印 fix 明细；用 blocking=False 才看得到明细。
     return CheckResult(
         "MCP 服务器",
         False,
@@ -410,34 +353,7 @@ def _check_mcp_servers() -> CheckResult:
 
 
 def _check_concurrency() -> CheckResult:
-    """uvicorn 会不会被环境变量改成多 worker。
-
-    ## 为什么这是一项「检查」而不是一句文档
-
-    写操作审批的登记处（`lab.agent.approval.ApprovalBroker`）是一张
-    **进程内**的 `dict[str, asyncio.Future]`：SSE 那条协程在这里 `await`，
-    用户点「允许一次」时，答复从**另一条 HTTP 连接**进来 `set_result()`。
-    这条设计成立的前提是两者在同一个事件循环里 —— 也就是**必须单 worker**。
-
-    多 worker 时 SSE 落在 A 进程、POST 落在 B 进程，B 的 `_pending` 里
-    根本没有那个 id：`resolve()` 返回 `False`，端点安静地回一个
-    `applied: false`，A 里的协程则一路等到 120 秒超时，按 `cancelled` 结束。
-    用户看到的现象是「点了允许，转了两分钟圈，然后说操作被取消」——
-    没有任何一行日志指向 worker 数，这类 bug 极难自查。
-
-    ## 为什么检查环境变量而不是查进程数
-
-    环境变量是**意图**，而且是唯一能在「还没启动」时就知道的线索。
-    数进程要等 `lab serve` 起来之后才有意义，那时已经是另一个检查
-    （端口）的领域了。这里报的是「你这么配会让审批坏掉」。
-
-    ## 非阻断
-
-    `lab serve` 现在显式钉住 `workers=1`（见 `serve.py` 的
-    `_build_uvicorn_config`），环境变量在它下面完全不生效 —— 所以设了
-    `WEB_CONCURRENCY=4` 也不会真的坏事，只是**意图和现实不一致**。
-    标 `blocking=False`：不该拦着用户启动，但值得说一句。
-    """
+    """uvicorn 是否会被环境变量改成多 worker（审批表是进程内 dict，多 worker 时审批会等到 120 秒超时）。"""
     from lab.app.serve import requested_worker_count
 
     wanted = requested_worker_count()
@@ -446,8 +362,7 @@ def _check_concurrency() -> CheckResult:
 
     from lab.app.serve import WORKER_ENV_VARS
 
-    # 报出**实际设了的**那些变量名，而不是硬写第一个：用户可能设的是
-    # UVICORN_WORKERS，看到提示里说 WEB_CONCURRENCY 会以为自己设错了地方。
+    # 报实际设了的变量名：可能设的是 UVICORN_WORKERS，硬写第一个会让人以为设错地方。
     set_vars = [name for name in WORKER_ENV_VARS if os.environ.get(name, "").strip()]
     joined = " / ".join(set_vars) if set_vars else WORKER_ENV_VARS[0]
     return CheckResult(
@@ -482,20 +397,10 @@ def _check_port(port: int) -> CheckResult:
     )
 
 
-# ---------------------------------------------------------------- 入口
-
-
 def _collect(port: int) -> Report:
-    """按依赖顺序跑完所有检查。
-
-    顺序是刻意的：先是「本地文件和配置」，再是「Docker」，再是「库」，
-    最后是「外网」。用户从上往下读，第一个 ✗ 就是最该修的那一项 ——
-    后面的失败往往是它的连锁反应（Docker 没开 -> 容器没有 -> 库连不上）。
-    """
+    """按依赖顺序跑完所有检查：本地文件/配置 → Docker → 库 → 外网（第一个 ✗ 最该先修，后面的失败常是连锁）。"""
     report = Report()
-    # 名字要在这里显式给出，不能靠 `check.__name__` 兜底：探针抛异常时
-    # 用户看到的是 `✗ _check_database_connection：…` —— 把内部函数名
-    # 甩到界面上，既看不懂也搜不到。
+    # 名字必须显式给：探针抛异常时不能把 `_check_*` 内部函数名甩到界面上。
     checks: list[tuple[str, Callable[[], CheckResult]]] = [
         ("数据目录", _check_data_dir),
         ("配置文件", _check_env_file),

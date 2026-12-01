@@ -1,26 +1,7 @@
 /**
- * 渠道连通性测试（P2 · T7 · 决策 E1）。
- *
- * **直接打 `POST /v1/chat/completions`，不新增后端端点**。为什么这样更好：
- * 这条路径经过了聊天页完全相同的一段（渠道解析 → 协议适配 → 上游调用 →
- * 计量记账），所以它测出来的就是「聊天到底能不能用」。单独加一个
- * `/admin/providers/{id}/test` 只会测到「地址通不通」，还得维护第二套
- * 请求构造与错误映射，OpenAPI 也会从 32/43 扩面 —— 决策 e 明确否掉了。
- *
- * 代价是**这次调用计入用量**（真的走账本），所以界面里明写这一点，且只测
- * 第一个模型、`max_tokens` 取很小、不提供批量测试。
- *
- * 模型 id 用 `{provider.id}/{模型}`：与 `/v1/models` 给的 id 同构
- * （`owned_by/model`），聊天页选的也是这份。
- *
- * **必须核对应答方**：`/v1/chat/completions` 走的是 `FallbackChain`（
- * `src/lab/core/router.py`），点名的渠道挂了会**自动换到别家**并把响应里的
- * `model`/`provider` 改写成实际应答的那一对。如果只看 HTTP 200 就报「连通」，
- * 这一页会替一台已经死掉的渠道背书 —— 所以下面拿 `response.provider` 与
- * `provider.id` 对比，不一致就明确说「被兜底了」。
- *
- * 整个文件是懒加载的独立 chunk：测试面板里的 Sheet 外壳与状态机不该进
- * 控制台入口 bundle。
+ * 渠道连通性测试：直接打 `POST /v1/chat/completions`，不新增后端端点，测的就是「聊天到底能不能用」。
+ * 代价是这次调用计入用量；且必须核对 `response.provider` —— FallbackChain 会自动换渠道，只看 200 会替死渠道背书。
+ * 整个文件是懒加载的独立 chunk：Sheet 外壳与状态机不该进控制台入口 bundle。
  */
 
 import { type ReactNode, useEffect, useState } from "react"
@@ -64,8 +45,7 @@ export function ProviderTestSheet({
   const model = provider.models[0] ?? ""
   const apiModel = model === "" ? "" : `${provider.id}/${model}`
 
-  // 初始就是 running：打开即测。避免「effect 里同步 setState 置 loading」
-  // （oxlint 的 react-hooks/set-state-in-effect 会报）。
+  // 初始就是 running：打开即测，避免在 effect 里同步 setState 置 loading（set-state-in-effect 会报）。
   const [state, setState] = useState<ProbeState>({ phase: "running" })
   // 重新测试用：每次点按钮 +1，effect 看到变化就再跑一次。
   const [attempt, setAttempt] = useState(0)
@@ -81,8 +61,7 @@ export function ProviderTestSheet({
       model: apiModel,
       max_tokens: TEST_MAX_TOKENS,
       temperature: 0,
-      // 连通性测试只关心「叫得应」：推理模型开着思考时，16 个 token
-      // 的预算会被思考吃光、正文一个字都没有，看起来像渠道坏了。
+      // 连通性测试只关心「叫得应」：推理模型的思考会吃光 16 token，正文空白看起来像渠道坏了。
       thinking: false,
     })
       .then((response) => {
@@ -219,12 +198,7 @@ function replyPreview(response: ChatCompletionResponse): string {
   return text.length > REPLY_PREVIEW ? `${text.slice(0, REPLY_PREVIEW)}…` : text
 }
 
-/**
- * 结果提示块。
- *
- * 不用 `SettingsNote`：那个组件是给设置页的说明文字用的，在抽屉里撑不出
- * 「标题 + 正文」的层次 —— 失败时一行红字贴在描述下面，容易被当成描述的一部分。
- */
+/** 结果提示块：`SettingsNote` 撑不出「标题 + 正文」，失败时一行红字会像描述的一部分。 */
 function Notice({
   tone,
   title,

@@ -1,21 +1,7 @@
 /**
- * 账单页（只读）。
- *
- * ## 数据从哪来
- *
- * `/admin/usage` 的 `by_model`（进程内累计）+ `/admin/balance` 的最新样本。
- * 长期历史不在这里：日志页读落盘明细（D1），这一页只回答「这一程花了多少、
- * 花在哪几个模型上」。页头写明边界，否则有人会拿它对上游账单。
- *
- * ## 为什么成本要分「价格表 / 未收录」
- *
- * `cost_usd` 为 0 有两种完全不同的含义：这个模型不要钱，或者价格表里没这个模型
- * 所以算不出来。后端用 `cost_source` 明确区分（`price_table` / `none`），
- * 界面必须把它显示出来 —— 一个 `$0.00` 在这两种情况下都出现，等于撒谎。
- *
- * ## 余额
- *
- * 余额读不到时**不显示 0**：空样本写「还没有余额样本」，绝不落成 `$0.00`。
+ * 账单页（只读）：`/admin/usage` 的 `by_model`（进程内累计）+ `/admin/balance` 最新样本；长期历史在日志页。
+ * `cost_source` 区分「价格表 / 未收录」：两者都可能显示 $0，不区分等于撒谎。
+ * 余额读不到时不显示 0：空样本写「还没有余额样本」。
  */
 
 import { useEffect, useState } from "react"
@@ -52,10 +38,7 @@ type BillingState =
   | { phase: "ready"; data: BillingData; fetchedAt: number }
   | { phase: "error"; error: ApiError }
 
-/**
- * 两个端点并发：用量是主数据（必选），余额是旁路（失败就不显示那块）。
- * 串行会让首屏等到两者之和 —— 而余额那条要等上游账单接口，可能慢很多。
- */
+/** 用量与余额并发：用量必选，余额旁路（失败就不显示那块）。 */
 function useBilling() {
   const [state, setState] = useState<BillingState>({ phase: "loading" })
   const [nonce, setNonce] = useState(0)

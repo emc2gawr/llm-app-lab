@@ -21,15 +21,8 @@ import { formLabel, PROTOCOL_ANTHROPIC, protocolLabel } from "./labels"
 import type { ProviderFormApi } from "./use-provider-form"
 
 /**
- * 身份字段：Provider ID / 显示名称 / API 地址 / API 协议 / API 密钥。
- *
- * 五条有信息量的规则都留在这里，控制台不要另写一份：
- * - ID 只在新增时可填（`disabled={!creating}`），创建后不能改；
- * - ID 的非法与重名分成两条提示，非法先报；
- * - 地址的 placeholder 与提示随协议变（Anthropic 填到 `/v1`，OpenAI 兼容填到 `/v1`）；
- * - 密钥框 `type="text"` + `-webkit-text-security`，不用 `type="password"`：
- *   密码框会招来浏览器密码管理器把 API 密钥当登录密码存；
- * - 编辑态密钥框初始为空，placeholder 说明「已保存 xxx，留空则不改」。
+ * 身份字段：ID 只在新增时可填，非法与重名分两条提示；地址提示随协议变。
+ * 密钥框用 `type="text"` + `-webkit-text-security`，不用 `type="password"`（密码管理器会把 API 密钥当登录密码存）。
  */
 export function ProviderIdentityFields({ form }: { form: ProviderFormApi }) {
   return (
@@ -151,8 +144,7 @@ export function ProviderIdentityFields({ form }: { form: ProviderFormApi }) {
             onChange={(event) => {
               form.setApiKey(event.target.value)
             }}
-            // type 保持 text，用 -webkit-text-security 遮住：
-            // 密码框会招来浏览器密码管理器的自动填充，把 API 密钥当登录密码存。
+            // 密码框会招来密码管理器把 API 密钥当登录密码存，所以用 -webkit-text-security 遮。
             type="text"
             autoComplete="off"
             spellCheck={false}
