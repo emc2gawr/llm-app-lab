@@ -96,6 +96,16 @@ export type TurnMeta = {
   /** 这条回复没说完（用户中途停止，或请求失败时只到一半）。见 `ChatTurn.incomplete`。 */
   incomplete?: boolean
   /**
+   * 这一轮的思考过程（推理模型才有）。流式期间由 `use-chat.ts` 追加，落库时
+   * 由 `chat-session.ts` 的 `buildMeta` 塞进 `meta` —— `chat_messages.meta` 是
+   * JSONB、后端不解释，所以加这个字段不需要迁移。刷新页面后 `fromDetail` 会把它
+   * 读回 `turn.reasoning`，折叠区里的思考就不再「一刷新就消失」。
+   *
+   * 纯聊天这一轮没有 `steps`，思考没有别的地方可存；有工具的那些步各自在
+   * `steps[].reasoning` 里，这里存的是整轮的累计（和流式期间看到的一致）。
+   */
+  reasoning?: string
+  /**
    * Agent 这一轮的工具轨迹。**只在 `mode === "agent"` 且真的调过工具时才有**。
    *
    * 为什么不单独存一张表：轨迹是这条消息的一部分（换一条消息就没有意义），

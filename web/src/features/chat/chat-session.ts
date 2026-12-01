@@ -119,6 +119,15 @@ function readStep(raw: unknown): ToolStep | undefined {
   }
 }
 
+/**
+ * 落库的思考过程上限（字符）。流式期间 `use-chat.ts` 也按 20,000 截尾
+ * （`slice(-20000)`），两边同一个数：否则「当场看到的」和「刷新后看到的」
+ * 会是两个长度，用户会以为丢了内容。
+ *
+ * 截**尾**而不是截头：思考通常先列计划、结论在最后；把结论留下更有用。
+ */
+const THINKING_LIMIT = 20_000
+
 const APPROVAL_OUTCOMES: readonly AgentApprovalOutcome[] = [
   "allowed-once",
   "rejected",
@@ -187,6 +196,11 @@ function readMeta(raw: Record<string, unknown> | null): TurnMeta | undefined {
   if (chars !== undefined) {
     meta.chars = chars
   }
+  // 思考过程：老会话没有这个字段，缺省不设（面板不显示即可）。
+  const reasoning = asString(raw.reasoning)
+  if (reasoning) {
+    meta.reasoning = reasoning
+  }
   if (raw.incomplete === true) {
     meta.incomplete = true
   }
@@ -249,9 +263,33 @@ export function fromDetail(detail: ConversationDetail): ChatTurn[] {
     const meta = readMeta(message.meta)
     if (meta) {
       turn.meta = meta
+      // 思考块渲染读的是 `turn.reasoning`（流式路径也写这里），不是 meta。
+      // 读回时复制一份，渲染层就不必区分「刚说完的」和「从库里读出来的」。
+      if (meta.reasoning) {
+        turn.reasoning = meta.reasoning
+      }
     }
     return turn
   })
+}
+
+/**
+ * 一条消息要落库的 `meta`：原样保留 `turn.meta`，再补上这一轮的思考过程。
+ *
+ * 为什么思考不直接放进 `TurnMeta.steps[].reasoning`：纯聊天没有工具步，
+ * 一轮里没有任何 `steps`，思考就永远存不下来。后端把 `meta` 当不透明 JSONB
+ * 保管，所以这里是唯一需要改的地方。
+ */
+function buildMeta(turn: ChatTurn): Record<string, unknown> | null {
+  const reasoning = turn.role === "assistant" ? (turn.reasoning ?? "").trim() : ""
+  if (!turn.meta && reasoning.length === 0) {
+    return null
+  }
+  const meta = turn.meta ? { ...(turn.meta as unknown as Record<string, unknown>) } : {}
+  if (reasoning.length > 0) {
+    meta.reasoning = reasoning.slice(-THINKING_LIMIT)
+  }
+  return meta
 }
 
 /**
@@ -279,7 +317,7 @@ export function toSavePayload(
     messages: turns.map((turn) => ({
       role: turn.role,
       content: turn.content,
-      meta: turn.meta ? (turn.meta as unknown as Record<string, unknown>) : null,
+      meta: buildMeta(turn),
     })),
   }
 }
