@@ -325,6 +325,8 @@ cd web && pnpm exec oxlint          # 当前 10 条 warning，9 条在第三方�
 cd web && VITE_BASE=/app/ pnpm build
 ```
 
+死代码复核：`python3 scripts/deadcode_audit.py`。它从两个真实入口（`web/src/main.tsx`、`web/src/console/main.tsx`）做可达性遍历，列出所有没人走得到的文件（当前 64 个 / 8,049 行），并附「只被 1 处引用」与「computed 动态 import」两栏供人工确认。它是一份报告、不是门禁：`--json` 给机器读，退出码永远是 0。
+
 ### CI
 
 四个 job：`check`（ruff + format + mypy + pytest --cov）、`docker`（干净机器上构建并打印镜像大小）、`alembic + pgvector roundtrip`（起 pg16 service，跑迁移和 `scripts/db_smoke.sh`）、`wheel`（构建前端 → 打包 → 干净 venv 装 → 起服务 → 断言 `/app/` 和静态资源都 200）。
