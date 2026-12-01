@@ -145,8 +145,8 @@ def test_correct_token_is_accepted(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_open_endpoints_stay_open(monkeypatch: pytest.MonkeyPatch) -> None:
     """`/`、`/healthz`、`/metrics` 即使配置了 token 也必须匿名可访问。
 
-    这三条被 401 掉的症状分别是：容器反复重启（HEALTHCHECK 打不通）、监控整块瞎掉
-    （Prometheus 抓不到）、用户打开页面先看到 401 —— 都像"服务挂了"，而根因是鉴权写宽了。
+    `/` 是 302 到 `/app/`（前端产物可能没构建，所以不能再跟随跳转断言 200）；
+    其余两条必须是 200。
     """
     monkeypatch.setenv("API_TOKEN", _TOKEN)
     get_settings.cache_clear()
@@ -154,5 +154,10 @@ def test_open_endpoints_stay_open(monkeypatch: pytest.MonkeyPatch) -> None:
     client = _client()
 
     for path in _OPEN:
-        response = client.get(path)
-        assert response.status_code == 200, f"{path} 被鉴权误伤"
+        response = client.get(path, follow_redirects=False)
+        assert response.status_code != 401, f"{path} 被鉴权误伤"
+        if path == "/":
+            assert response.status_code == 302
+            assert response.headers["location"] == "/app/"
+        else:
+            assert response.status_code == 200
