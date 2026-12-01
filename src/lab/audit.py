@@ -44,10 +44,11 @@ import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Final, Literal
 
+from lab.core.config import get_settings
 from lab.core.logging import get_logger
 from lab.paths import app_data_dir
 
@@ -204,6 +205,14 @@ def _connect() -> Iterator[sqlite3.Connection]:
         conn.close()
 
 
+#: 每写多少条顺手清一次过期行。与用量 / 余额保持同一个 200 的节奏：审计写入比
+#: 用量稀（一次工具调用或审批一条），200 条在这里约等于「每几百次操作」。
+_CLEANUP_EVERY: Final[int] = 200
+
+#: 进程内累计成功写入条数，只用于决定什么时候顺手清理。
+_writes_since_cleanup = 0
+
+
 def record(
     action: AuditAction,
     *,
@@ -223,6 +232,8 @@ def record(
     这条也是"审计不能依赖 Postgres"的理由之一在代码里的落点：SQLite 这边
     失败面小，但依然要吞。
     """
+    global _writes_since_cleanup
+
     try:
         payload = json.dumps(data or {}, ensure_ascii=False, separators=(",", ":"))
     except (TypeError, ValueError) as exc:
@@ -249,6 +260,37 @@ def record(
             )
     except Exception as exc:  # noqa: BLE001 - 审计失败绝不能影响业务
         logger.warning("审计写入失败（%s: %s），本条已丢弃", action, exc)
+        return
+
+    # 写成功才计数：失败的条数不该把「顺手清理」推快。
+    _writes_since_cleanup += 1
+    if _writes_since_cleanup % _CLEANUP_EVERY == 0:
+        cleanup()
+
+
+def cleanup(*, days: int | None = None) -> int:
+    """删掉 `days` 天前的审计行，返回删除条数。`days <= 0` 表示不清理。
+
+    不传时读配置 `AUDIT_RETENTION_DAYS`，**默认 0（不清理）**：审计此前没有任何
+    清理逻辑，加这个能力不该顺手改变默认行为 —— 想清就显式给天数（例如 365）。
+    和 `record` 一样，失败只记 warning、返回 0，绝不抛。
+    """
+    if days is None:
+        days = get_settings().audit_retention_days
+    if days <= 0:
+        return 0
+    cutoff = (
+        (datetime.now(UTC) - timedelta(days=days))
+        .isoformat(timespec="seconds")
+        .replace("+00:00", "Z")
+    )
+    try:
+        with _connect() as conn, conn:
+            cursor = conn.execute("DELETE FROM audit_events WHERE at < ?", (cutoff,))
+            return int(cursor.rowcount or 0)
+    except Exception as exc:  # noqa: BLE001 - 清理失败不能让业务失败
+        logger.warning("审计清理失败：%s", exc)
+        return 0
 
 
 def query(
@@ -361,6 +403,7 @@ def record_safely(
 
 
 __all__ = [
+    "cleanup",
     "ACTIONS",
     "DEFAULT_LIMIT",
     "MAX_DETAIL_CHARS",

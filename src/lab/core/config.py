@@ -47,6 +47,16 @@ class Settings(BaseSettings):
     log_level: str = Field("INFO", alias="LOG_LEVEL")  # .env 没有，走默认
 
     # ------------------------------------------------------------------
+    # W12-B3：三个本地 sqlite 的历史保留天数
+    # ------------------------------------------------------------------
+    # 0 = 不清理。三个默认值都保持「改动前的行为」：用量/余额原来写死 30 天，
+    # 审计此前根本没有清理逻辑，所以审计的 0 不是「懒得定」，而是「不顺手改变现状」。
+    # 想要别的保留期就显式给天数，下次写入时按新值清。
+    usage_retention_days: int = Field(30, ge=0, alias="USAGE_RETENTION_DAYS")
+    balance_retention_days: int = Field(30, ge=0, alias="BALANCE_RETENTION_DAYS")
+    audit_retention_days: int = Field(0, ge=0, alias="AUDIT_RETENTION_DAYS")
+
+    # ------------------------------------------------------------------
     # W4-D1：数据库
     # ------------------------------------------------------------------
     # 两个默认值不是随便写的：

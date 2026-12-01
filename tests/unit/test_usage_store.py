@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from lab import usage_store
+from lab.core.config import get_settings
 
 
 def _entry(
@@ -126,3 +127,26 @@ def test_record_never_raises(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
 
     assert usage_store.query() == []
     assert usage_store.total() == 0
+
+
+def test_cleanup_can_be_turned_off() -> None:
+    """`days=0` 是「别清理」，不是「清掉 0 天前的东西」。"""
+    usage_store.record(_entry(request_id="old", created_at=time.time() - 40 * 86400))
+
+    assert usage_store.cleanup(days=0) == 0
+    assert [event.request_id for event in usage_store.query()] == ["old"]
+
+
+def test_cleanup_reads_configured_days(monkeypatch: pytest.MonkeyPatch) -> None:
+    """不传 days 时读 `USAGE_RETENTION_DAYS`：默认 30 天不删，配成 7 天就删。"""
+    usage_store.record(_entry(request_id="ten-days-old", created_at=time.time() - 10 * 86400))
+
+    assert usage_store.cleanup() == 0  # 默认 30 天，还留着
+
+    monkeypatch.setenv("USAGE_RETENTION_DAYS", "7")
+    get_settings.cache_clear()
+    try:
+        assert usage_store.cleanup() == 1
+    finally:
+        get_settings.cache_clear()
+    assert usage_store.query() == []

@@ -40,6 +40,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Final, Protocol
 
+from lab.core.config import get_settings
 from lab.core.logging import get_logger
 from lab.paths import app_data_dir
 
@@ -341,8 +342,17 @@ def total(
         return 0
 
 
-def cleanup(*, days: int = RETENTION_DAYS) -> int:
-    """删掉超过保留期的行，返回删除条数。失败按 0 处理，不抛。"""
+def cleanup(*, days: int | None = None) -> int:
+    """删掉超过保留期的行，返回删除条数。`days <= 0` 表示不清理。失败按 0 处理，不抛。
+
+    不传 `days` 时读配置 `USAGE_RETENTION_DAYS`（默认 30 天 —— 和写死常量时一致，
+    所以升级本身不改变行为）。改配置不需要重启进程的话术在这里不成立：这个值在
+    **每次写入顺手清理时**才被读，Settings 是 lru_cache 的，改 `.env` 仍需重启。
+    """
+    if days is None:
+        days = get_settings().usage_retention_days
+    if days <= 0:
+        return 0
     cutoff = (datetime.now(UTC) - timedelta(days=days)).timestamp()
     try:
         with _connect() as conn, conn:

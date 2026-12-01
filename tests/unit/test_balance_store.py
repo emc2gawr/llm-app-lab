@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 
 from lab import balance as bal
+from lab.core.config import get_settings
 
 
 @pytest.fixture
@@ -199,3 +200,48 @@ def test_reset_restarts_the_prune_counter(db: Path, monkeypatch: pytest.MonkeyPa
     bal.reset()
     bal.record_safely("acme", unit="usd", kind="before", amount=10.0)
     assert calls == []
+
+
+def test_prune_zero_days_keeps_everything(db: Path) -> None:
+    """0 = 不清理：直接返回 0，不碰库。"""
+    bal.record_safely("acme", unit="usd", kind="before", amount=10.0, at=time.time() - 400 * 86400)
+
+    assert bal.prune(older_than_days=0) == 0
+    assert len(bal.recent()) == 1
+
+
+def test_prune_reads_configured_days(db: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """不传参数时读 `BALANCE_RETENTION_DAYS`：默认 30 天，配成 7 天就清掉 10 天前的。"""
+    bal.record_safely("acme", unit="usd", kind="before", amount=10.0, at=time.time() - 10 * 86400)
+    bal.record_safely("acme", unit="usd", kind="before", amount=11.0)
+
+    assert bal.prune() == 0  # 默认 30 天，还留着
+
+    monkeypatch.setenv("BALANCE_RETENTION_DAYS", "7")
+    get_settings.cache_clear()
+    try:
+        assert bal.prune() == 1
+    finally:
+        get_settings.cache_clear()
+    assert len(bal.recent()) == 1
+
+
+def test_maybe_prune_passes_configured_days(db: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """顺手清理那条路径也要吃配置，不能还是写死的 30。"""
+    calls: list[float | None] = []
+
+    def spy_prune(*, older_than_days: float | None = None) -> int:
+        calls.append(older_than_days)
+        return 0
+
+    monkeypatch.setattr(bal, "prune", spy_prune)
+    monkeypatch.setenv("BALANCE_RETENTION_DAYS", "7")
+    get_settings.cache_clear()
+    try:
+        bal.reset()
+        for _ in range(bal._PRUNE_EVERY):
+            assert bal.record_safely("acme", unit="usd", kind="before", amount=10.0) is True
+    finally:
+        get_settings.cache_clear()
+
+    assert calls == [7.0]

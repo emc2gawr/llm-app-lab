@@ -303,3 +303,52 @@ def test_schema_is_reentrant(isolated: Path) -> None:
     audit.record("tool.call", outcome="ok")
 
     assert len(audit.query()) == 2
+
+
+# --------------------------------------------------------------- 保留期清理
+
+
+def _age_row(db: Path, target: str, at: str) -> None:
+    """把某条审计的 `at` 改成指定时间（模拟「很久以前」）。"""
+    with sqlite3.connect(db) as conn:
+        conn.execute("UPDATE audit_events SET at = ? WHERE target = ?", (at, target))
+
+
+def test_cleanup_removes_rows_older_than_retention(isolated: Path) -> None:
+    audit.record("tool.call", outcome="ok", target="old")
+    audit.record("tool.call", outcome="ok", target="fresh")
+    _age_row(isolated, "old", "2000-01-01T00:00:00Z")
+
+    assert audit.cleanup(days=30) == 1
+    assert [event.target for event in audit.query()] == ["fresh"]
+
+
+def test_cleanup_is_off_by_default(isolated: Path) -> None:
+    """默认 0 = 不清理 —— 审计此前没有清理逻辑，这里不顺手改变默认行为。"""
+    audit.record("tool.call", outcome="ok", target="old")
+    _age_row(isolated, "old", "2000-01-01T00:00:00Z")
+
+    assert audit.cleanup() == 0
+    assert audit.cleanup(days=0) == 0
+    assert len(audit.query()) == 1
+
+
+def test_record_triggers_cleanup_every_n_writes(
+    isolated: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[dict[str, object]] = []
+
+    def spy_cleanup(**kwargs: object) -> int:
+        calls.append(kwargs)
+        return 0
+
+    monkeypatch.setattr(audit, "_CLEANUP_EVERY", 2)
+    monkeypatch.setattr(audit, "_writes_since_cleanup", 0)
+    monkeypatch.setattr(audit, "cleanup", spy_cleanup)
+
+    audit.record("tool.call", outcome="ok", target="a")
+    assert calls == []
+    audit.record("tool.call", outcome="ok", target="b")
+    assert calls == [{}]
+    audit.record("tool.call", outcome="ok", target="c")
+    assert calls == [{}]

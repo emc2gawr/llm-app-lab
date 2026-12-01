@@ -30,6 +30,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, Final
 
+from lab.core.config import get_settings
 from lab.paths import app_data_dir
 
 logger = logging.getLogger(__name__)
@@ -143,7 +144,7 @@ def _maybe_prune() -> None:
         return
     _writes_since_prune = 0
     try:
-        prune(older_than_days=RETENTION_DAYS)
+        prune(older_than_days=float(get_settings().balance_retention_days))
     except (sqlite3.Error, OSError) as exc:
         logger.debug("清理余额快照失败: %s", exc)
 
@@ -243,8 +244,16 @@ def paired(*, limit: int = 20) -> list[dict[str, Any]]:
     ]
 
 
-def prune(*, older_than_days: float = RETENTION_DAYS) -> int:
-    """删掉太老的快照，返回删除条数。被 `record_safely` 每 200 次调用一次。"""
+def prune(*, older_than_days: float | None = None) -> int:
+    """删掉太老的快照，返回删除条数。被 `record_safely` 每 200 次调用一次。
+
+    `older_than_days` 不给时读配置 `BALANCE_RETENTION_DAYS`（默认 30 天）；
+    `<= 0` 表示不清理，直接返回 0。
+    """
+    if older_than_days is None:
+        older_than_days = float(get_settings().balance_retention_days)
+    if older_than_days <= 0:
+        return 0
     cutoff = time.time() - older_than_days * 86400
     with _write_lock, _connect() as conn:
         cursor = conn.execute("DELETE FROM balance_snapshots WHERE at < ?", (cutoff,))
