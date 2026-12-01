@@ -1,8 +1,8 @@
 # Web UI
 
-`llm-app-lab` 的浏览器控制台：React 19 + Vite 8 + Tailwind 4 + shadcn。
+对话界面 **MustBknown**（`/app/`）与网关管理台（`/console/`）：React 19 + Vite 8 + Tailwind 4 + shadcn，两个独立入口共用一个 `web/` 工程。
 
-五个页面覆盖后端全部能力 —— **对话**（流式 / 非流式对照、Agent 工具调用、审批、待办清单面板、可拖列宽、多轮上下文、服务端会话持久化）、**知识库**（上传入库 / 列表 / 删除）、**检索**（三模式检索 + 索引模型信息条）、**问答**（强制引用 + 三种拒答语义 + 可选回答模型）、**运行状态**（用量账本 / 熔断 / 并发 / Prometheus 指标）。设置抽屉负责访问令牌、模型提供商与 MCP 服务器。
+对话界面五个页面覆盖后端全部能力 —— **对话**（流式 / 非流式对照、Agent 工具调用、审批、待办清单面板、可拖列宽、多轮上下文、服务端会话持久化）、**知识库**（上传入库 / 列表 / 删除）、**检索**（三模式检索 + 索引模型信息条）、**问答**（强制引用 + 三种拒答语义 + 可选回答模型）、**运行状态**（用量账本 / 熔断 / 并发 / Prometheus 指标）。设置抽屉负责访问令牌、模型提供商与 MCP 服务器。
 
 后端把构建产物挂到 `/app/`，`GET /` 只做一次 302 跳转到 `/app/`（旧的单文件调试页已删除）。
 
@@ -79,6 +79,23 @@ VITE_BASE=/app/ pnpm build      # 产物在 dist/，由 Dockerfile 的 web stage
 **检索与问答共享一套参数**（`RagWorkspaceProvider`），因为后端两个端点接受同一组 `top_k / mode / rerank`。问答页点「同页上下文」会跳到检索页并带上命中的 section。
 
 页面保活：对话 / 检索 / 问答离开时不卸载（切回来消息、草稿、结果都还在）；知识库与运行状态故意不保活 —— 前者每次打开都该是库里最新的样子，后者本来就是个"看当下"的页面。另外自绘图表在 `display:none` 容器里量到 0 尺寸，保活反而需要在重新可见时补一次尺寸同步，不值当。
+
+## 网关管理台（`/console/`）
+
+第二个入口，源码在 `src/console/` 与 `src/features/console/`，构建配置是
+`web/console.html` + [`vite.console.config.ts`](vite.console.config.ts)：
+
+```bash
+pnpm dev:console      # 5174，页面是 /console.html
+pnpm build:console    # 产物在 dist-console/，index.html 由插件从 console.html 改名而来
+```
+
+- **为什么另起一个入口而不是同一份 SPA 里加路由**：两个界面的心智完全不同 —— 对话是「一屏一件事」的单列纸面，管理台是「表格 + 筛选 + 写操作」的密集页面；共用入口会让任何一方的全局样式改动都波及另一方。
+- **hash 路由**（`src/console/router.tsx`，`useSyncExternalStore` + `hashchange`，无路由库）：静态挂载没有 SPA fallback，刷新 `/console/providers` 会 404；`#/providers` 永远落在同一份 index.html 上。
+- **七个页面**：仪表盘（用量 / 韧性 / HTTP 层 / 审计概览 / 余额）、渠道（只读清单 → 后来补上写操作、余额、连通性测试、模型发现）、模型（按来源分组 + 价格收录状态）、日志（读 `GET /admin/usage` 的落盘历史，游标分页 + 筛选）、账单（按模型成本 + 余额）、审计（动作 / 结局筛选 + `before_id` 翻页）、系统（健康检查、工作目录、熔断器逐行状态、并发与超时）。
+- **令牌门**：启动先读 `/healthz` 的 `auth_required`，需要令牌时挡一张卡；任何 `/admin/*` 返回 401 都会把门放回来（`TOKEN_CHALLENGE_EVENT`），令牌与对话界面共用 `localStorage["lab.apiToken"]`。
+- **写操作的二次确认与审计**：删除渠道、覆盖已保存的密钥都要多一步确认；后端在 `provider_routes.py` / `mcp_routes.py` 的创建、修改、删除之后各落一条 `config.change`（只记字段名与「密钥有无」，不记值）。
+- **版式**：平铺页面 + 块自带边框（借 new-api 的分工），与对话界面的「一层纸」不同，原因与边界写在 [`DESIGN.md`](DESIGN.md) 第 11 节。
 
 ## 技术选型与代价
 

@@ -27,7 +27,7 @@ docker compose up -d postgres
 uv run uvicorn lab.api.main:app --host 127.0.0.1 --port 8000 --reload
 ```
 
-打开 <http://127.0.0.1:8000/app/> 是 React 控制台，<http://127.0.0.1:8000/> 是一个不用构建的原生单页调试台，`/docs` 是 Swagger。
+打开 <http://127.0.0.1:8000/app/> 是对话界面（MustBknown），<http://127.0.0.1:8000/console/> 是网关管理台；根路径 `/` 直接 302 到 `/app/`，`/docs` 是 Swagger。
 
 ### 用 Docker 起全套
 
@@ -108,7 +108,9 @@ SSE 里逐帧推工具轨迹，前端渲染成可折叠的步骤。
 
 单次差值是**近似**的：余额 100 时 A、B 同时开始（两个 before 都读到 100），结束后 A 记 10、B 记 20，加起来 30，实际只花了 20。所以逐请求值标 `≈`，而「近 N 小时」用窗口首尾差，把并发合计进去才是准的；窗口内充过值时首尾差为负，界面显示「窗口内充值过」而不是负花费。
 
-**Web 控制台**：React 19 + Vite + Tailwind 4 + shadcn，构建产物挂在 `/app/`。四个页面：对话、知识库、检索、问答；模型提供商、向量与精排、MCP 服务器、使用量与账单全在设置弹窗里。可选 Token 鉴权，`API_TOKEN` 留空就完全不校验。
+**对话界面（MustBknown）**：React 19 + Vite + Tailwind 4 + shadcn，构建产物挂在 `/app/`。五个页面：对话、知识库、检索、问答、运行状态；模型提供商、向量与精排、MCP 服务器、使用量与账单、网关管理台入口全在设置弹窗里。对话页可以把推理模型的「思考」显示成可折叠块，也能彻底关掉（请求里带 `thinking: {"type":"disabled"}`，只对认这个字段的上游生效）；任务页把每一步的思考夹在工具调用之间，不计步数。可选 Token 鉴权，`API_TOKEN` 留空就完全不校验。
+
+**网关管理台**：第二个独立前端入口，构建产物挂在 `/console/`（`web/console.html` + `vite.console.config.ts` → `web/dist-console`，与对话界面同一套 Vite，只是入口、base 与端口不同）。七个页面：仪表盘、渠道、模型、日志、账单、审计、系统。渠道页能新建 / 编辑 / 删除（删除与密钥覆盖都要二次确认）、查余额、测连通性、拉模型列表，所有写操作都落一条 `config.change` 审计；调用日志读的是落盘历史（`data/usage.sqlite3`，保留 30 天），不是进程内那圈环形缓冲。版式借 new-api 的「平铺页面 + 块自带边框」，视觉真源仍是 `web/DESIGN.md`。
 
 ## 架构
 
