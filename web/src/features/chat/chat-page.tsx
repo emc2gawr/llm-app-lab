@@ -499,7 +499,7 @@ export function ChatPage() {
         <div className="grid min-h-0 flex-1 place-items-center overflow-y-auto px-6 pb-16">
           <div className="max-w-full" style={{ width: columnWidth }}>
             <h2 className="text-center text-[28px] leading-tight font-medium tracking-tight">
-              你好，我是 LLM App Lab
+              你好，我是 MustBknown
             </h2>
             {mode === "task" ? (
               <p className="text-muted-foreground mt-2.5 text-center text-[13px] leading-relaxed">

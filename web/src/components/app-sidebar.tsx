@@ -38,12 +38,13 @@
  */
 
 import {
-  BoxIcon,
   DatabaseIcon,
   MessageSquarePlusIcon,
   MessageSquareQuoteIcon,
   SearchIcon,
 } from "lucide-react"
+
+import { Mustbknown } from "@/components/mustbknown"
 
 import { NavUser } from "@/components/nav-user"
 import {
@@ -111,35 +112,20 @@ export function AppSidebar({
   return (
     <Sidebar collapsible="icon" {...props}>
       <SidebarHeader className="gap-0 px-2 pt-2 pb-1">
-        {/* 品牌行：`size-6` 的 ink 方块 + 名字 + 右侧「新对话」图标按钮。
-            新对话从一整行降级成右上角一个图标 —— 它在话题列表上方另有
-            一整行（见下），这里只是给"随手就开一个新对话"留一个更快的入口。
-            参考图就是这么排的：品牌行只有 h-12，多一行文字会让它显得松。 */}
+        {/* 品牌行：MK 标 + 名字。只有这一件事 —— 新对话在话题列表上方
+            自成一整行，品牌行再放一颗图标按钮是同一动作的第二个入口。 */}
         <div className="flex h-9 items-center gap-2 px-1">
           {/* 指向根路径：生产环境静态产物挂在 /app 下，后端会把 / 重定向过去。 */}
           <a
             href="/"
+            aria-label="MustBknown"
             className="flex min-w-0 items-center gap-2 rounded-lg py-1 pr-1 transition-colors duration-200 hover:opacity-80 motion-reduce:transition-none"
           >
-            <div className="grid size-6 shrink-0 place-items-center rounded-lg bg-foreground text-background">
-              <BoxIcon className="size-3.5" />
-            </div>
+            <Mustbknown className="size-[22px] shrink-0" />
             <span className="truncate font-medium text-[13px] tracking-tight">
-              LLM App Lab
+              MustBknown
             </span>
           </a>
-          <button
-            type="button"
-            title="新对话"
-            aria-label="新对话"
-            onClick={() => {
-              setOpenMobile(false)
-              startNew()
-            }}
-            className="ml-auto grid size-7 shrink-0 place-items-center rounded-full text-muted-foreground transition-colors duration-200 hover:bg-foreground/[0.06] hover:text-foreground motion-reduce:transition-none"
-          >
-            <MessageSquarePlusIcon className="size-4" />
-          </button>
         </div>
       </SidebarHeader>
 
