@@ -28,7 +28,8 @@
  * ## 外观（重构后）
  *
  * 卡面照 demo `chat-thread` 里那张工具步骤卡：
- * `max-w-[34rem]` + `rounded-2xl border border-border/60 bg-background dark:bg-popover`。
+ * `rounded-2xl border border-border/60 bg-background dark:bg-popover`，
+ * 宽度跟随对话列（列可拖，见 `use-chat-column-width.ts`）。
  * - 收起态是**一整条可点的纸面**，左边 chevron、中间摘要、右边等宽计数器
  *   （`3/4` / `3 done` / `1 failed`）再跟一个状态图标（转圈 / 对勾 / 叉）。
  *   原来是裸的一行文字，在浅色背景上几乎看不出它可点；
@@ -44,6 +45,8 @@
  * `react-refresh/only-export-components`，一个文件同时导出组件与非组件会
  * 新增 warning（基线 6 条全在第三方文件里，多一条就是回归）。
  */
+
+import { useState } from "react"
 
 import {
   CheckIcon,
@@ -445,7 +448,15 @@ function TodoCall({ todos }: { todos: AgentTodoItem[] }) {
 }
 
 /** 单个工具调用的展开内容：入参（文件工具走卡片）+ 返回值预览。 */
-function StepDetail({ step }: { step: ToolStep }) {
+function StepRow({
+  step,
+  open,
+  onOpenChange,
+}: {
+  step: ToolStep
+  open: boolean
+  onOpenChange: (open: boolean) => void
+}) {
   // 结果可能很长（检索返回的文档片段、工单列表）。折叠区本身就是"按需查看"，
   // 但仍要限高 —— 一条 4000 字的工具结果会把后面的所有消息推出屏幕。
   const preview = step.content.length > 1200 ? `${step.content.slice(0, 1200)}…` : step.content
@@ -457,10 +468,15 @@ function StepDetail({ step }: { step: ToolStep }) {
   const target = stepTarget(args)
 
   return (
-    <div className="flex flex-col">
-      {/* 头部行照 demo：状态图标 + 等宽工具名 + 目标（截断）+ 右侧耗时。
-          一行就能读完「调了什么、调在哪、花了多久」，展开看的是细节。 */}
-      <div className="flex items-center gap-2 px-3.5 py-2">
+    <Collapsible
+      open={open}
+      onOpenChange={onOpenChange}
+      className="group/step flex flex-col"
+    >
+      {/* 一行摘要：chevron + 状态图标 + 等宽工具名 + 目标（截断）+ 右侧耗时。
+          点整行展开细节 —— 和对话里其它折叠块（思考过程、轨迹组）一致。 */}
+      <CollapsibleTrigger className="hover:bg-foreground/[0.03] flex w-full items-center gap-2 px-3.5 py-2 text-start transition-colors motion-reduce:transition-none">
+        <ChevronRightIcon className="text-muted-foreground/60 size-3 shrink-0 transition-transform duration-200 group-data-[state=open]/step:rotate-90 motion-reduce:transition-none" />
         <StepMark step={step} />
         <span className="font-mono text-[11px] tracking-tight">{step.toolName}</span>
         {target ? (
@@ -487,48 +503,52 @@ function StepDetail({ step }: { step: ToolStep }) {
         <span className="text-muted-foreground/70 shrink-0 font-mono text-[11px] tabular-nums">
           第 {step.step} 步 · {formatToolMs(step.durationMs)}
         </span>
-      </div>
-      {/* 细节区：左缩进到工具名右侧（`pl-[3.25rem]` = 图标 14px + gap 8px +
-          行内距 14px + 一点余量），让"细节属于上面那一行"这件事在视觉上成立。 */}
-      <div className="flex flex-col gap-2 pr-3.5 pb-2.5 pl-[3.25rem]">
-        {isFileTool && args ? (
-          <FileCall step={step} args={args} />
-        ) : hasTodoCard ? (
-          <TodoCall todos={step.todos} />
-        ) : (
-          <pre
-            className={cn(
-              field,
-              mono,
-              "overflow-x-auto rounded-xl px-3.5 py-2.5 text-muted-foreground"
-            )}
-          >
-            {step.arguments || "{}"}
-          </pre>
-        )}
-        {step.error ? (
-          <p className="whitespace-pre-wrap break-words text-red-600 text-xs dark:text-red-400">
-            {step.error}
-          </p>
-        ) : hasTodoCard ? null : preview ? (
-          <pre
-            className={cn(
-              field,
-              mono,
-              "max-h-48 overflow-y-auto rounded-xl px-3.5 py-2.5 whitespace-pre-wrap break-words leading-relaxed text-muted-foreground"
-            )}
-          >
-            {preview}
-          </pre>
-        ) : (
-          <p className="text-muted-foreground flex items-center gap-1.5 text-xs">
-            <ShimmerLabel active className="relative inline-block leading-none">
-              等待结果…
-            </ShimmerLabel>
-          </p>
-        )}
-      </div>
-    </div>
+      </CollapsibleTrigger>
+      <CollapsibleContent
+        className={cn(collapsePanel, "border-t border-border/60 outline-none")}
+      >
+        {/* 细节区：左缩进到工具名右侧（`pl-[3.25rem]` = chevron 12px + 图标
+            14px + 两个 gap + 行内距），让"细节属于上面那一行"在视觉上成立。 */}
+        <div className="flex flex-col gap-2 pr-3.5 pb-2.5 pl-[3.25rem]">
+          {isFileTool && args ? (
+            <FileCall step={step} args={args} />
+          ) : hasTodoCard ? (
+            <TodoCall todos={step.todos} />
+          ) : (
+            <pre
+              className={cn(
+                field,
+                mono,
+                "overflow-x-auto rounded-xl px-3.5 py-2.5 text-muted-foreground"
+              )}
+            >
+              {step.arguments || "{}"}
+            </pre>
+          )}
+          {step.error ? (
+            <p className="whitespace-pre-wrap break-words text-red-600 text-xs dark:text-red-400">
+              {step.error}
+            </p>
+          ) : hasTodoCard ? null : preview ? (
+            <pre
+              className={cn(
+                field,
+                mono,
+                "max-h-48 overflow-y-auto rounded-xl px-3.5 py-2.5 whitespace-pre-wrap break-words leading-relaxed text-muted-foreground"
+              )}
+            >
+              {preview}
+            </pre>
+          ) : (
+            <p className="text-muted-foreground flex items-center gap-1.5 text-xs">
+              <ShimmerLabel active className="relative inline-block leading-none">
+                等待结果…
+              </ShimmerLabel>
+            </p>
+          )}
+        </div>
+      </CollapsibleContent>
+    </Collapsible>
   )
 }
 
@@ -549,6 +569,10 @@ export function ToolSteps({
   steps: ToolStep[]
   stopReason?: AgentStopReason
 }) {
+  // 每一步的展开状态：用户点过就以用户为准；没点过时「还在跑的那一步」
+  // 自动展开，跑完自动收起 —— 否则一次十来步的任务会默认摊开十几屏。
+  const [toggled, setToggled] = useState<Record<string, boolean>>({})
+
   if (steps.length === 0) {
     return null
   }
@@ -564,22 +588,18 @@ export function ToolSteps({
     }
     return step.blocked || !step.ok
   }).length
-  // 右侧那个等宽计数器，照 vendor `ToolGroup` 的三态：
-  // 有在跑的说「已完成/总数」，全跑完了说做到什么结果。
-  const counter =
-    runningCount > 0
-      ? `${steps.length - runningCount}/${steps.length}`
-      : badCount > 0
-        ? `${badCount} failed`
-        : `${steps.length} done`
+  // 运行中显示「已完成/总数」；跑完就只剩右边的图标（红叉或绿勾）——
+  // 摘要行里已经写了「· 1 个失败」，别再挂一个英文 `1 failed` 说两遍。
+  const counter = `${steps.length - runningCount}/${steps.length}`
 
   return (
-    // 卡面照 demo 的工具步骤卡：`max-w-[34rem]` + `rounded-2xl border
-    // border-border/60 bg-background dark:bg-popover`。
-    // `max-w-[34rem]`（544px）比正文列的**默认宽度**（576px）窄一档：它是
-    // **过程**，不该和"答案正文"一样宽 —— 同宽会让人把它读成正文的一部分。
-    // 正文列可以被拖到 1440px，这张卡不跟着拉宽：过程信息越宽越难扫。
-    <Collapsible className="group/steps flex w-full max-w-[34rem] flex-col overflow-hidden rounded-2xl border border-border/60 bg-background dark:bg-popover">
+    // 卡面照 demo 的工具步骤卡：`rounded-2xl border border-border/60
+    // bg-background dark:bg-popover`。
+    // 宽度**跟随对话列**（`w-full`）。原来写死 `max-w-[34rem]`（544px），
+    // 理由是「过程比正文窄一档」—— 但对话列本身可拖（480–1440px），写死上限
+    // 之后就变成：把列拖宽，正文变宽而卡片一动不动，看起来像渲染坏了。
+    // 区分「过程」和「答案」现在靠边框、底色和等宽字体，不靠宽度。
+    <Collapsible className="group/steps flex w-full flex-col overflow-hidden rounded-2xl border border-border/60 bg-background dark:bg-popover">
       <CollapsibleTrigger className="hover:bg-foreground/[0.03] flex items-center gap-2 px-3.5 py-2.5 text-start transition-colors motion-reduce:transition-none">
         <ChevronRightIcon className="text-muted-foreground size-3.5 shrink-0 transition-transform duration-200 group-data-[state=open]/steps:rotate-90 motion-reduce:transition-none" />
         <ShimmerLabel
@@ -591,15 +611,11 @@ export function ToolSteps({
         >
           {summarize(steps, stopReason)}
         </ShimmerLabel>
-        <span
-          className={cn(
-            mono,
-            "shrink-0 tabular-nums",
-            badCount > 0 && !running ? "text-red-600 dark:text-red-400" : "text-muted-foreground"
-          )}
-        >
-          {counter}
-        </span>
+        {running ? (
+          <span className={cn(mono, "text-muted-foreground shrink-0 tabular-nums")}>
+            {counter}
+          </span>
+        ) : null}
         {running ? (
           <Loader2Icon className={cn("size-3.5 shrink-0 animate-spin motion-reduce:animate-none", live)} />
         ) : badCount > 0 ? (
@@ -617,7 +633,14 @@ export function ToolSteps({
         {steps.map((step) => (
           // `toolCallId` 是后端给的唯一 id（`call_00_...`），比索引稳：
           // 轨迹会随着流式一帧帧追加，用索引当 key 会让 React 复用错节点。
-          <StepDetail key={step.toolCallId} step={step} />
+          <StepRow
+            key={step.toolCallId}
+            step={step}
+            open={toggled[step.toolCallId] ?? !step.settled}
+            onOpenChange={(next) => {
+              setToggled((prev) => ({ ...prev, [step.toolCallId]: next }))
+            }}
+          />
         ))}
       </CollapsibleContent>
     </Collapsible>

@@ -32,7 +32,7 @@
  * `mt-3 rounded-xl bg-foreground/[0.04] px-3 py-2 font-mono text-[11px]`、
  * 右下角一排 `h-7` 药丸按钮（拒绝在前、允许一次在后）。
  *
- * 宽度 `max-w-[26rem]`（416px）刻意比正文列（默认 576px、可拖到 1440px）
+ * 宽度跟随对话列（原来写死 `max-w-[26rem]`：可拖宽列之后卡片不跟着动，像坏了）
  * 窄得多：它是**插入**在对话里的一张"确认单"，不是一条消息 —— 同宽会让人
  * 以为它是回答的一部分。
  *
@@ -132,7 +132,7 @@ export function ApprovalCard({
       aria-label={`需要你确认：${verb}`}
       // 卡面照 demo 的审批卡：窄卡（26rem）+ 淡描边 + `p-3.5`。
       // `mb-2`：它和输入框之间要留一指缝，紧贴会让两个描边糊成一条。
-      className="mb-2 flex w-full max-w-[26rem] flex-col gap-3 rounded-2xl border border-border/60 bg-background p-3.5 dark:bg-popover"
+      className="mb-2 flex w-full flex-col gap-3 rounded-2xl border border-border/60 bg-background p-3.5 dark:bg-popover"
     >
       <div className="flex items-start gap-2.5">
         <div

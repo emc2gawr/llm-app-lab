@@ -113,7 +113,7 @@ export function TodoPanel({ todos }: { todos: AgentTodoItem[] }) {
       // 宽度和审批卡一致（26rem）：两者都是"插在对话里的东西"，不是消息正文。
       className={cn(
         paper,
-        "mb-2 flex w-full max-w-[26rem] flex-col overflow-hidden rounded-2xl"
+        "mb-2 flex w-full flex-col overflow-hidden rounded-2xl"
       )}
     >
       <button

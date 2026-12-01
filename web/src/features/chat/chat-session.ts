@@ -101,7 +101,10 @@ function readStep(raw: unknown): ToolStep | undefined {
     toolCallId,
     toolName,
     arguments: asString(record.arguments) ?? "",
-    settled: record.settled === true,
+    // 落库发生在这一轮结束之后（见文件头的 `toSavePayload`），所以从库里
+    // 读出来的轨迹一定是跑完的 —— 老版本没有这个字段，缺省按 true 读，
+    // 否则 `tool-steps.tsx` 会把十几步全默认展开（一次任务摊开十几屏）。
+    settled: record.settled !== false,
     ok: record.ok === true,
     blocked: record.blocked === true,
     content: asString(record.content) ?? "",
