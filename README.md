@@ -158,7 +158,6 @@ src/lab/
 └── api/                 # main / auth / middleware / errors / sse / deps
                          # chat_routes / rag_routes / ask_routes / agent_routes
                          # provider_routes / mcp_routes / settings_routes
-                         # page.py（原生单页调试台）
 
 web/                     # React 控制台，构建产物挂到 /app/
 ├── DESIGN.md            # 视觉约定：容器与宽度、字号、颜色 token、组件映射

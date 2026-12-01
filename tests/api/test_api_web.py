@@ -5,8 +5,8 @@
 1. **没有 `web/dist` 时不能炸**：CI 的 check job 里没有前端产物，`StaticFiles` 在目录
    不存在时构造即抛 `RuntimeError`。所以 `create_app()` 必须先判断再挂载。
 2. **有产物时 `/app/` 真的能拿到 index.html**，而且子资源（`assets/*.js`）也能取到。
-3. **`GET /` 永远是老的单页演示页**，一个字节都不变。前三周的作业、`test_api_page.py`
-   和 `test_page_rag.py` 都按这个假设写的；前端只是"多一个入口"，不是"换掉入口"。
+3. **`GET /` 只是 302 跳转到 `/app/`**：后端内置的单页调试台已删除，根路径
+   不承载任何页面内容（跳转目标即使没构建，也只是 404，不影响挂载本身）。
 
 用 `tmp_path` 造一个假 dist 而不是依赖仓库里真实的 `web/dist`：
 测试不该因为"前端构建了没有"而红绿翻转。真实产物由 e2e 冒烟脚本验。
@@ -22,7 +22,6 @@ from fastapi.testclient import TestClient
 
 from lab.api import main as main_module
 from lab.api.main import create_app
-from lab.api.page import INDEX_HTML
 
 _INDEX = "<!doctype html><html><body><div id='root'>spa</div></body></html>"
 
@@ -76,19 +75,19 @@ def test_dist_is_mounted_at_app(tmp_path: Path) -> None:
     assert "console.log" in asset.text
 
 
-def test_index_route_is_untouched(tmp_path: Path) -> None:
-    """挂了前端之后，`GET /` 仍然是 `page.py` 的 INDEX_HTML，逐字节一致。
+def test_index_route_redirects_to_app(tmp_path: Path) -> None:
+    """`GET /` 只做跳转：不再返回任何页面内容。
 
-    这是"后端不依赖前端也能用"的物理保证：删掉 `web/` 目录、删掉挂载那一行，
-    服务退化成一个纯后端演示页，而不是变成 404。
+    单页调试台删掉之后，根路径的唯一职责是"把人送到前端"；用 302 而不是 301，
+    是因为反代会换 host，永久跳转会被浏览器缓存住。
     """
     dist = _make_dist(tmp_path)
     client = TestClient(create_app(web_dist=dist))
 
-    response = client.get("/")
+    response = client.get("/", follow_redirects=False)
 
-    assert response.status_code == 200
-    assert response.text == INDEX_HTML
+    assert response.status_code == 302
+    assert response.headers["location"] == "/app/"
 
 
 def test_path_traversal_is_blocked(tmp_path: Path) -> None:

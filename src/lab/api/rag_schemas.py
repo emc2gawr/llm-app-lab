@@ -2,7 +2,7 @@
 
 响应模型单独一个文件，而不是塞进 `api/schemas.py`：
 - `schemas.py` 是 W2 的聊天/抽取契约，改动它要连带看 `test_api.py` 和流式测试；
-- RAG 的响应还会被 D6 下半的调试页（`page.py` 里的 JS）直接消费，
+- RAG 的响应还会被前端页面直接消费，
   字段就是前端契约，放在一起方便一眼看全。
 
 `distance` 与 `score` 同时返回不是冗余：`distance` 是 pgvector 的原始输出，

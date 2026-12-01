@@ -36,7 +36,7 @@ from typing import Annotated, Any, Protocol
 
 from fastapi import Depends, FastAPI, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse, Response, StreamingResponse
+from fastapi.responses import RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from json_repair import loads as repair_json_loads
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, create_model
@@ -58,7 +58,6 @@ from lab.api.deps import ClientDep, UsageLedgerDep
 from lab.api.errors import ExtractionError, error_body, register_exception_handlers
 from lab.api.mcp_routes import register_mcp_routes
 from lab.api.middleware import AccessLogMiddleware, MetricsMiddleware, RequestIdMiddleware
-from lab.api.page import INDEX_HTML
 from lab.api.provider_routes import register_provider_routes
 from lab.api.rag_routes import register_rag_routes
 from lab.api.rag_settings_routes import register_rag_settings_routes
@@ -697,15 +696,21 @@ def create_app(
     # D：审计日志的只读查询（数据由各业务端点写入，这里不给写接口）。
     register_audit_routes(app)
 
-    @app.get("/", response_class=HTMLResponse, include_in_schema=False)
-    def index() -> str:
-        """返回单页演示页面；这是 D5 的浏览器验收入口。"""
-        return INDEX_HTML
+    @app.get("/", include_in_schema=False)
+    def index() -> RedirectResponse:
+        """根路径直接进对话界面。
+
+        W2/W3 时期这里是 `page.py` 里的单页调试台（一个 1024 行的 HTML 字符串，
+        自带五个 tab）。前端、控制台都由 `/app/`、`/console/` 提供之后它就没有
+        存在理由了，于是整页删掉，根路径只做一次跳转。
+
+        用 302 而不是 301：装在前面的反代会改 host，永久跳转会被浏览器缓存住，
+        将来想换个落点就得让用户清缓存。
+        """
+        return RedirectResponse(url="/app/", status_code=302)
 
     # ---------------------------------------------------------------- W6.5: Web UI
-    # 挂在 `/app` 而不是替换 `/`：老的打字机页面（`page.py` 的 INDEX_HTML）是
-    # "后端不依赖前端也能用"的物理保证，`tests/api/test_page_rag.py` 还按字节断言它。
-    # 所以两条路由共存，前端只是多了一个入口。
+    # 挂在 `/app`；根路径只做 302 跳转（老的打字机页面已随 `page.py` 一起删掉）。
     #
     # 用 `StaticFiles` 而不是手写 `@app.get("/app/{path:path}")`：后者要自己做
     # 路径穿越防护（`../../.env`），`StaticFiles` 已经处理完了。

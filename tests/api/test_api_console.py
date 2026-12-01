@@ -6,8 +6,8 @@
 
 1. **产物不在也不炸**：CI 里没有 `dist-console`，`create_app()` 照样起得来，
    `/console/` 退化成普通 404（而不是启动时抛异常）。
-2. **挂在 `/console` 而不是根**：`GET /` 仍然逐字节是 `page.py` 的 `INDEX_HTML`，
-   两个前端不能互相顶掉（`test_api_web.py` 的 `test_index_route_is_untouched` 钉住）。
+2. **挂在 `/console` 而不是根**：`GET /` 只做 302 跳转到 `/app/`，两个前端
+   不能互相顶掉（`test_api_web.py` 的 `test_index_route_redirects_to_app` 钉住）。
 3. **不进 OpenAPI**：`app.mount` 是 ASGI 挂载，不该变成文档里的路径 ——
    paths / ops 数量必须还是 32 / 43，否则前端通道会被算进后端契约。
 
