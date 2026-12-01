@@ -213,7 +213,8 @@ jobs:
           code_app=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8123/app/)
           code_console=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8123/console/)
           code_root=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8123/)
-          echo "/healthz=$code_health  /app/=$code_app  /console/=$code_console  /=$code_root"
+          code_root_final=$(curl -sL -o /dev/null -w '%{http_code}' http://127.0.0.1:8123/)
+          echo "/healthz=$code_health  /app/=$code_app  /console/=$code_console  /=$code_root -> $code_root_final"
 
           [ "$code_health" = "200" ] || { echo "::error::/healthz 不是 200"; exit 1; }
           if [ "$code_app" != "200" ]; then
@@ -222,7 +223,10 @@ jobs:
             cat /tmp/uvicorn.log || true
             exit 1
           fi
-          [ "$code_root" = "200" ] || { echo "::error::老页面 / 回归了"; exit 1; }
+          [ "$code_root" = "302" ] \
+            || { echo "::error::根路径应为 302 跳 /app/，实际 $code_root"; exit 1; }
+          [ "$code_root_final" = "200" ] \
+            || { echo "::error::根路径跳转后不是 200 —— wheel 里的前端产物有问题"; exit 1; }
           if [ "$code_console" != "200" ]; then
             echo "::error::/console/ 不是 200 —— wheel 里的控制台产物不见了"
             echo "---- uvicorn 日志 ----"
