@@ -42,4 +42,28 @@ if ! grep -q '="./' web/dist-console/index.html; then
   exit 1
 fi
 
+# 聊天端是第一个入口，挂在后端 /app/ 下：base 必须由 VITE_BASE 给。普通
+# `pnpm build`（base 默认 `/`）生成的 index.html 引用 /assets/...，部署到 /app/
+# 就是白屏，而所有后端测试仍然全绿 —— W12 踩过一次，只能靠这一步拦。
+echo "==> app build (VITE_BASE=/app/)"
+( cd web && VITE_BASE=/app/ pnpm build )
+if ! grep -q 'src="/app/assets/' web/dist/index.html; then
+  echo "ERROR: web/dist/index.html 引用的不是 /app/assets/（检查 VITE_BASE=/app/）。" >&2
+  exit 1
+fi
+
+# 随包产物必须与构建产物成对（tests/unit/test_paths.py 断言两边文件集合完全相等）。
+# 这里顺手同步，免得「刚构建完就撞上那条测试」——它拦的是漏同步，不是漏构建。
+python3 - <<'PY'
+import shutil
+from pathlib import Path
+
+for src, dst in (("web/dist", "src/lab/web_dist"), ("web/dist-console", "src/lab/web_dist_console")):
+    source, target = Path(src), Path(dst)
+    if target.exists():
+        shutil.rmtree(target)
+    shutil.copytree(source, target)
+    print(f"    synced {src} -> {dst}")
+PY
+
 echo "==> ALL CHECKS PASSED"

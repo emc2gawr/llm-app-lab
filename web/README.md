@@ -10,19 +10,19 @@
 
 ## 状态
 
-实测口径（`find -name '*.ts' -o -name '*.tsx'` + `wc -l`，2026-11-15）：
+实测口径（`find -name '*.ts' -o -name '*.tsx'` + `wc -l`，2026-12-02，W12 删掉 64 个不可达文件之后）：
 
 | 分层 | 文件 | 行数 |
 |---|---|---|
-| 自写（`features/` + `components/` 顶层 + `lib/` + `hooks/` + `App.tsx` + `main.tsx`） | 58 | 14,192 |
-| shadcn 基件（`components/ui/`） | 33 | 4,053 |
-| vendor（`components/assistant-ui/`，含 52 个 elements） | 57 | 7,237 |
-| **`web/src` 合计** | **148** | **25,482** |
+| 自写（`features/` + `components/` 顶层 + `lib/` + `hooks/` + `App.tsx` + `main.tsx`） | 98 | 22,752 |
+| shadcn 基件（`components/ui/`） | 23 | 2,992 |
+| vendor（`components/assistant-ui/`，含 2 个 elements） | 4 | 302 |
+| **`web/src` 合计** | **125** | **26,046** |
 
-构建产物 **JS 630.86 kB（gzip 188.86 kB）/ CSS 180.74 kB（gzip 26.71 kB）**，另有 5 个 Geist 字体分片（合计 76.41 kB）与 `index.html` 1.85 kB。
+构建产物（`VITE_BASE=/app/`，2026-12-02）：首屏 JS **549.04 kB（gzip 164.12 kB）**、CSS 142.19 kB（gzip 26.9 kB）；按需加载 `markdown-text` 169.49 kB、`settings-dialog` 87.04 kB、预取 `dist-C` 37.71 kB，另有 5 个 Geist 字体分片（合计 76.42 kB）与 `index.html` 1.85 kB。
 
 - `tsc -b` 严格模式全绿（`strict` + `noUnusedLocals` + `noUnusedParameters` + `verbatimModuleSyntax` + `erasableSyntaxOnly`）
-- `oxlint` 116 条规则：**10 warnings / 0 errors**，扫描 149 个文件。10 条里 9 条来自第三方（`assistant-ui/elements` 5 条：`composer` 3、`day-separator` 1、`terminal-block` 1；`ui/` 4 条：`badge` / `button` / `sidebar` / `tabs`），剩下 1 条是自写的 `hooks/use-mobile.ts`（`react(set-state-in-effect)`，`matchMedia` 只能这样读）。这是基线，多一条即回归
+- `oxlint` 116 条规则：**4 warnings / 0 errors**，扫描 125 个文件。4 条里 3 条来自第三方（`ui/` 的 `badge` / `button` / `sidebar`），剩下 1 条是自写的 `hooks/use-mobile.ts`（`react(set-state-in-effect)`，`matchMedia` 只能这样读）。这是基线，多一条即回归
 - **没有单元测试或组件测试**，全部靠构建期检查 + 手工浏览器验证（见「质量与局限」）
 
 ## 快速开始
@@ -101,13 +101,13 @@ pnpm build:console    # 产物在 dist-console/，index.html 由插件从 consol
 
 | 选择 | 理由 | 代价 |
 |---|---|---|
-| **React 19 + Vite 8** | 后端已有静态挂载能力，Vite 构建一条命令 | 产物 630 kB 仍未按页 `lazy()` 拆包，构建每次警告 >500 kB |
+| **React 19 + Vite 8** | 后端已有静态挂载能力，Vite 构建一条命令 | 入口 549 kB 仍超过 500 kB 告警线（markdown / 设置抽屉已按需加载，但要再小得继续拆） |
 | **不用 react-router** | 5 个平级页面且共享 session 状态；用 `useState<TabId>` 省掉 SPA fallback、state 序列化和侧栏高亮同步 | 刷新只能停在 `/app/`，`/app/ask` 这类深链接 404 |
-| **shadcn（源码级复制）而非组件库依赖** | 组件进仓库，可读可改，不跟版本升级打架 —— 这次重构就是靠它直接改掉 22 个基件的表面、字号与圆角（其中 11 个在文件头留了 `UPSTREAM NOTE`，逻辑一行未动） | 33 个组件 4,053 行不计入自写行数；其中 10 个当前没有被引用；22 个已偏离上游，`shadcn add` 重新生成会覆盖掉这些改动 |
-| **vendor assistant-ui 元素，只借词汇不借依赖** | `paper` / `field` / `inkButton` / `ShimmerLabel` 这套配方有现成真源，抄常量比自创一套便宜 | 57 个文件 7,237 行躺在仓库里，只有 2 个文件被真正 import；其余 55 个是纯参考，容易被误以为是死代码 |
+| **shadcn（源码级复制）而非组件库依赖** | 组件进仓库，可读可改，不跟版本升级打架 —— 这次重构就是靠它直接改了基件的表面、字号与圆角（现存 9 个在文件头留了 `UPSTREAM NOTE`，逻辑一行未动） | 23 个组件 2,992 行不计入自写行数；W12 删掉 10 个从未被引用的；9 个已偏离上游，`shadcn add` 重新生成会覆盖掉这些改动 |
+| **vendor assistant-ui 元素，只借词汇不借依赖** | `paper` / `field` / `inkButton` / `ShimmerLabel` 这套配方有现成真源，抄常量比自创一套便宜 | W12 收敛成 4 个文件 302 行（2 个元素 + 2 个 hook），全部真的被 import；原先 55 个纯参考文件已删 |
 | **不做统一容器组件** | 曾经的 `Panel` / ReUI `Frame` / `KpiTile` 三层封装全部删除，改由各页 `cn(paper, "…")` 拼装 —— 容器多一层，圆角和内边距就多一处能对不齐的地方 | 没有单一入口可以做"全站统一改密度"，要改得逐页改 |
 | **Tailwind 4 + 语义 token** | 深浅色靠 token 自动反色，不写 `green-500` 这类硬编码 | 主题是纯中性灰阶，**没有 success / warning 语义色**，状态只能靠图标 + 文案 + 三个手写色区分 |
-| **oxlint 而非 ESLint** | 快（149 文件 23 ms），且 116 条规则够用 | 没有 type-aware 规则（要另装 `oxlint-tsgolint`） |
+| **oxlint 而非 ESLint** | 快（125 文件 23 ms），且 116 条规则够用 | 没有 type-aware 规则（要另装 `oxlint-tsgolint`） |
 | **自己写 `ThemeProvider`，不用 `next-themes` 的** | `next-themes` 靠往 DOM 插 `<script>` 做首屏防闪，但 React 客户端渲染插的 script 浏览器不执行（React 19 还会警告）。守卫只能写在 `index.html` 里 | 多维护 84 行；`next-themes` 仍是依赖（`ui/sonner.tsx` 用它的 `useTheme`），概念上有两个主题来源 |
 | **图表手写，不用 recharts** | 这里只要两张折线（累积成本、单次延迟），而 recharts 会带进 d3 的一整棵依赖树；改用 `ui/analytics-chart.tsx`（481 行，手写 SVG path + CSS 变量渐变）后，颜色直接跟着主题 token 走，不再有第二套调色板 | 没有坐标轴、没有 tooltip 定位库、没有响应式重排 —— 每加一种图形都要自己算路径，绝对值只能退到标题行右侧用文字补 |
 
@@ -138,9 +138,9 @@ web/src/
 │   ├── theme-provider.tsx      # 自己写的主题层（不用 next-themes 的 Provider）
 │   ├── theme-toggle.tsx        # 深浅色切换
 │   ├── themed-toaster.tsx      # sonner 的薄封装
-│   ├── ui/                     # 33 个 shadcn 基件（22 个改过样式，见技术选型）
+│   ├── ui/                     # 23 个 shadcn 基件（9 个留了 UPSTREAM NOTE，见技术选型）
 │   └── assistant-ui/           # vendor：57 文件 / 7,237 行，只当参考词汇
-│       ├── elements/           # 52 个元素（实际只 import surfaces + empty-state）
+│       ├── elements/           # 2 个元素（surfaces + empty-state，都被 import）
 │       └── utils/              # useIsomorphicLayoutEffect 等
 └── features/
     ├── chat/                   # 15 文件 5,477 行：对话页 / 会话列表 / 工具轨迹 / 审批卡 / 待办面板 / 工作区 / 列宽 / 模型选择
@@ -198,7 +198,7 @@ Usage 帧（`choices: []`）在 `[DONE]` 之前到达，是流式调用能进账
 
 ```bash
 pnpm exec tsc -b          # 类型 / 未使用变量 / verbatimModuleSyntax
-pnpm exec oxlint          # 必须恰好 10 warnings（第三方基线），0 errors
+pnpm exec oxlint          # 必须恰好 4 warnings（第三方基线），0 errors
 VITE_BASE=/app/ pnpm build
 ```
 
@@ -208,9 +208,9 @@ VITE_BASE=/app/ pnpm build
 
 其它已知局限：
 
-- 打包 630 kB 未按页 `lazy()` 拆包，构建仍警告 >500 kB；
-- 33 个 shadcn 基件里 **10 个装了没引用**（`avatar`、`breadcrumb`、`bubble`、`card`、`checkbox`、`empty`、`item`、`message`、`resizable`、`scroll-area`）。保留是为了后续改版时不必重新生成，代价是每个人 grep 一次都要多翻十行；
-- vendor 的 57 个文件里只有 `surfaces.tsx` 与 `empty-state.tsx` 被 import，其余 55 个是词汇参考。它们参与 `tsc` 与 lint（10 条基线里 5 条来自它们），升级 assistant-ui 时需要手工同步；
+- 入口 549 kB 仍超过 500 kB 告警线；
+- `ui/` 的 10 个未引用基件已在 W12 删除（`avatar`、`breadcrumb`、`bubble`、`card`、`empty`、`item`、`message`、`resizable`、`scroll-area`、`tabs`）；`checkbox` 仍被 provider 表单使用，所以留着。现在 23 个基件全部有引用；
+- vendor 收敛成 4 个文件 302 行（`surfaces.tsx`、`empty-state.tsx` + `use-copy-to-clipboard`、`useIsomorphicLayoutEffect`），全部被 import。原来那 55 个「词汇参考」已删，lint 基线随之从 10 降到 4（剩下 3 条在 `ui/badge`、`ui/button`、`ui/sidebar`）；升级 assistant-ui 时按需再 vendor；
 - 「一层纸」原来是组件级约定（`Panel`），现在只是文件级约定 —— 没有任何机制阻止下一处再套一层 `Card`，只能靠 review；
 - `lib/api.ts` 里 `extract()`（`/v1/extract`）**没有任何页面调用**：结构化抽取目前只有端点与测试（原先唯一的界面入口是后端那个单页调试台，已随 `page.py` 删除），React 端只是把端点留了口子。它和另外 46 个导出函数同在 1,773 行文件里，读代码时容易误以为是死代码；
 - 精排在本机环境永远 `applied=false`（本地 reranker 不返回 `logprobs`），所以「精排开关」只能对比「关 = `null` / 开 = `false` + 原因」；

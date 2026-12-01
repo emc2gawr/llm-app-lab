@@ -192,7 +192,7 @@ web/                     # React 控制台，构建产物挂到 /app/
 ├── DESIGN.md            # 视觉约定：容器与宽度、字号、颜色 token、组件映射
 └── src/
     ├── lib/             # api.ts（端点 + SSE 解析 + 错误归一）/ app-state.ts / tabs.ts
-    ├── components/      # 侧栏 / 顶栏 / 窄屏底部 tab / 用户菜单 / 三态 / ui（33 个基件）
+    ├── components/      # 侧栏 / 顶栏 / 窄屏底部 tab / 用户菜单 / 三态 / ui（23 个基件）
     └── features/        # chat / knowledge / ops / rag / settings
 ```
 
@@ -321,11 +321,11 @@ bash scripts/check.sh               # ruff check + ruff format --check + mypy + 
 
 ```bash
 cd web && pnpm exec tsc -b          # 严格模式类型检查
-cd web && pnpm exec oxlint          # 当前 10 条 warning，9 条在第三方组件、1 条在 use-mobile 的初始 setState
+cd web && pnpm exec oxlint          # 当前 4 条 warning：3 条在第三方组件（badge/button/sidebar）、1 条在 use-mobile
 cd web && VITE_BASE=/app/ pnpm build
 ```
 
-死代码复核：`python3 scripts/deadcode_audit.py`。它从两个真实入口（`web/src/main.tsx`、`web/src/console/main.tsx`）做可达性遍历，列出所有没人走得到的文件（当前 64 个 / 8,049 行），并附「只被 1 处引用」与「computed 动态 import」两栏供人工确认。它是一份报告、不是门禁：`--json` 给机器读，退出码永远是 0。
+死代码复核：`python3 scripts/deadcode_audit.py`。它从两个真实入口（`web/src/main.tsx`、`web/src/console/main.tsx`）做可达性遍历，列出所有没人走得到的文件 —— W12 删掉 64 个 / 8,049 行之后，现在跑出来是 125 个源文件、0 个死文件。另附「只被 1 处引用」与「computed 动态 import」两栏供人工确认；它是一份报告、不是门禁（`--json` 给机器读，退出码永远是 0）。
 
 ### CI
 

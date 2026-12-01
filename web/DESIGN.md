@@ -235,7 +235,7 @@ form
 ## 7. 开工前必读
 
 - 容器配方真源：`web/src/components/assistant-ui/elements/surfaces.tsx`（122 行，全是常量）
-- vendor 元素目录 `web/src/components/assistant-ui/elements/`（52 个 ts/tsx）
+- vendor 元素目录 `web/src/components/assistant-ui/elements/`（2 个 ts/tsx：surfaces / empty-state）
   **只当参考词汇用**，实际被 import 的只有 `surfaces.tsx`（15 处）与
   `empty-state.tsx`（1 处）。其余 50 个文件不要直接 import ——
   `tool-call`/`tool-group`/`tool-timeline`/`approval-card` 需要的数据结构
@@ -254,12 +254,12 @@ form
 # 单独类型检查（并发安全，不写共享 tsbuildinfo）
 bash /mnt/e/learn/_webui_stage/ops/aui-tc.sh
 
-# lint 必须仍是 10 warnings 0 errors，且这 10 条全部落在没改过的文件里
+# lint 必须仍是 4 warnings 0 errors，且这 4 条全部落在没改过的文件里
 bash /mnt/e/learn/_webui_stage/ops/aui-lint-rules.sh
 ```
 
-- **新增的 0 条 lint warning**（10 条基线全是既有的、不许增加；其中 9 条在 `ui/` 与
-  `assistant-ui/` 下的第三方文件里，剩 1 条在自写的 `src/hooks/use-mobile.ts`——
+- **新增的 0 条 lint warning**（4 条基线全是既有的、不许增加；其中 3 条在 `ui/`
+  （`badge` / `button` / `sidebar`），剩 1 条在自写的 `src/hooks/use-mobile.ts`——
   它改不动，`matchMedia` 的订阅只能在 effect 里同步 setState）
 - ~~新增的 0 个依赖~~
   **2026-11-18 由用户明确豁免一次**：对话正文要渲染 Markdown，自己写解析器
@@ -267,7 +267,7 @@ bash /mnt/e/learn/_webui_stage/ops/aui-lint-rules.sh
   成熟解析器。新增了 `react-markdown` / `remark-gfm` / `remark-breaks` 三个
   （`dependencies` 13 → 16，产物 654.86 kB → 824.68 kB，gzip 195.73 → 247.73）。
   这条门槛本身仍然有效，别把它当成「以后随便加」。
-- **`web/src/components/ui/*.tsx` 仍是 33 个文件**（不许加也不许删）
+- **`web/src/components/ui/*.tsx` 现在是 23 个文件**（W12 删掉 10 个从未被引用的；不许加也不许删）
 - ~~不碰 `src/lab/**`（后端）、不碰 `web/src/lib/api.ts`（协议层）~~
   **这条只在纯外观改动时成立**。2026-11-16 的设置在需求上必须改后端
   （运行期换 embedding / reranker 模型），突破的范围与理由见 §9.4
@@ -282,7 +282,7 @@ bash /mnt/e/learn/_webui_stage/ops/aui-lint-rules.sh
 **居中大弹窗 + 左侧分类导航 + 右侧分节内容**，并顺带重做了模型提供商页、
 新增了「向量与精排」「使用量与账单」两个分区、删掉了原来的「运行状态」整页。
 
-### 9.1 `ui/` 仍是 33 个文件 —— 居中弹窗复用了 `sheet.tsx`
+### 9.1 `ui/` 仍是 23 个文件 —— 居中弹窗复用了 `sheet.tsx`
 
 没有新建 `ui/dialog.tsx`（那会是第 34 个）。`sheet.tsx` 本身就是 `radix-ui`
 的 `Dialog` 封装，居中只是另一组定位类，所以给 `SheetContent` 的 `side` 加了
@@ -339,8 +339,8 @@ bash /mnt/e/learn/_webui_stage/ops/aui-lint-rules.sh
   `saveRagSettings` / `clearRagSettings` / `discoverRagModels`）与草稿态发现
   （`discoverDraftProviderModels`）；`RecentUsage` 加 `created_at`
 
-**没有破的三条**：`ui/*.tsx` 仍 33 个、0 个新依赖、lint 仍 10 warnings /
-0 errors（154 files，基线 149）。
+**没有破的三条**：`ui/*.tsx` 23 个（W12 删 10 个未引用件）、0 个新依赖（还顺手删掉了
+`react-resizable-panels`）、lint 仍 4 warnings / 0 errors（125 files，基线随之更新）。
 
 ### 9.5 「运行状态」整页删除
 
