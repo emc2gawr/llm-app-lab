@@ -30,6 +30,8 @@ coverage.xml
 # context 传输拖成分钟级；dist 由 web stage 自己构建，带进去只会增大镜像。
 web/node_modules/
 web/dist/
+# 运行期数据（providers.json 里有明文 API Key、三个 sqlite）只该由卷提供
+data/
 tests/
 docs/
 scripts/

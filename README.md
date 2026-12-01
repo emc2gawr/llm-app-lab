@@ -36,7 +36,34 @@ cp .env.example .env                     # 模型起来后在设置页添加
 docker compose up -d --build             # app + postgres(pgvector) + redis
 ```
 
-`/healthz` 能查状态。数据落在 compose 的两个 named volume 里。
+打开 <http://127.0.0.1:8000/app/> 与 <http://127.0.0.1:8000/console/>，`/healthz` 能查状态。
+数据分三处落卷：应用数据（`providers.json`、`settings.json`、三个 SQLite、`uploads/`、`workspaces/`）
+在 `llmdata` 卷里挂到容器的 `/app/data`，pgvector 与 redis 分别落 `pgdata` / `redisdata`。
+
+只想跑网关本体（不配 postgres）：
+
+```bash
+docker build -t llm-app-lab:local .
+docker run -d --name lab -p 8000:8000 -v llm-data:/app/data -e API_TOKEN=换成你的口令 llm-app-lab:local
+```
+
+`LAB_DATA_DIR=/app/data` 已经写进镜像，卷挂上去就能直接写配置；**不挂卷**的话容器能起、能聊，
+但一改配置就 500（容器一删数据也没了）。
+
+不带 `DATABASE_URL` 时，对话本身可用，但**凡是落库的功能（话题列表、会话历史、知识库、检索）
+都会 500** —— 没有数据库时这些表根本不存在。需要它们就把库接上：
+
+```bash
+docker run -d --name lab -p 8000:8000 -v llm-data:/app/data \
+  -e API_TOKEN=换口令 -e DATABASE_URL=postgresql+psycopg://llm:llm_dev_pw@<pg 主机>:5432/llm \
+  llm-app-lab:local
+```
+
+容器启动时会自己把库迁移到 head（和 `lab serve` 用的是同一个函数，幂等，最多重试 10 次等 pg 就绪）；
+不想让它自动迁移就 `-e SKIP_MIGRATIONS=1`，自己跑编排。
+
+`scripts/docker_smoke.sh` 把上面这些一键复核：起容器 → 双入口 → 前端产物 → 鉴权 → 写配置 → 重启后还在；
+加 `WITH_DB=1` 会另起一个 pgvector，再验「入口脚本自动迁移 + 会话接口 200」这条路径。
 
 ### 装 wheel
 

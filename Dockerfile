@@ -94,6 +94,19 @@ ENV WEB_DIST=/app/web/dist
 # 同一个理由：安装版布局下 paths.console_assets_dir() 算不到末级目录，只能由环境变量指。
 ENV CONSOLE_DIST=/app/web/dist-console
 
+# 数据目录（providers.json / settings.json / 三个 sqlite / uploads / workspaces）。
+# 不设 LAB_DATA_DIR 时 paths.app_data_dir() 走「平台目录」，而 HOME 被 useradd 指到了
+# /app，于是落到 /app/.local/share/llm-app-lab —— 祖先目录 /app 是 root:root 0755，
+# 非 root 的 app 用户一写就 PermissionError。实测：PUT /admin/settings/working-directory 返回 500。
+# 所以显式落到 /app/data 并预建、预授权（必须在 USER app 之前，chown 要 root 才行）。
+# 持久化用命名卷挂上来即可，卷会继承这里的属主：
+#   docker run -v llm-data:/app/data ...
+ENV LAB_DATA_DIR=/app/data
+RUN mkdir -p /app/data && chown app:app /app/data
+
+# 入口脚本负责「先迁移、再起服务」。COPY 必须带 --chown：脚本要能被 app 用户执行。
+COPY --chown=app:app docker-entrypoint.sh /usr/local/bin/docker-entrypoint
+
 USER app
 EXPOSE 8000
 
@@ -102,4 +115,5 @@ HEALTHCHECK --interval=15s --timeout=3s --start-period=5s --retries=3 \
     CMD python -c "import sys, urllib.request; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=2).status == 200 else 1)"
 
 # --factory：应用是 create_app() 工厂函数，不给这个参数 uvicorn 会把函数本身当 app 对象
+ENTRYPOINT ["/usr/local/bin/docker-entrypoint"]
 CMD ["uvicorn", "lab.api.main:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000"]

@@ -33,6 +33,11 @@ services:
       redis:
         condition: service_healthy
     restart: unless-stopped
+    # 应用自己的数据（providers.json / settings.json / 三个 sqlite / uploads / workspaces）。
+    # 镜像里 LAB_DATA_DIR=/app/data 且属主已交给 app 用户；卷继承这个属主，所以直接挂就行。
+    # 不挂的话 `docker compose down` 会把用户配好的模型和用量一起带走。
+    volumes:
+      - llmdata:/app/data
     # 健康检查继承 Dockerfile 里的 HEALTHCHECK（打 /healthz，用 python 而不是 curl）
 
   postgres:
@@ -68,5 +73,6 @@ services:
     restart: unless-stopped
 
 volumes:
+  llmdata:
   pgdata:
   redisdata:
