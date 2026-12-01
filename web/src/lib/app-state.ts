@@ -67,6 +67,14 @@ export type AppStateValue = {
   /** 设置抽屉是否打开。里面有三页：工作目录、模型提供商、访问令牌。 */
   settingsOpen: boolean
   setSettingsOpen: (open: boolean) => void
+  /**
+   * 设置抽屉**是否已经挂载过**（打开过一次就永远为 true）。
+   *
+   * 抽屉是懒加载的（七个分区的代码不小），挂载就会拉 chunk。用「打开过」而不是
+   * 「当前打开」来决定挂载，是为了保住关闭动画：跟着 `settingsOpen` 卸载会在
+   * 关闭动画播到一半时把节点摘掉。
+   */
+  settingsMounted: boolean
   /** 打开设置并直接落在某一页。左下角的设置入口和 401 提示都用这个。 */
   openSettings: (tab: SettingsTab) => void
   /** 当前选中哪一页。 */

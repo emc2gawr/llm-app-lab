@@ -62,7 +62,7 @@
  * 3. 中途停止要 `AbortController`，并保留已经收到的文本。
  */
 
-import { useEffect, useRef, useState } from "react"
+import { lazy, Suspense, useEffect, useRef, useState } from "react"
 import {
   ArrowUpIcon,
   BrainIcon,
@@ -99,7 +99,13 @@ import { Spinner } from "@/components/ui/spinner"
 import { Textarea } from "@/components/ui/textarea"
 import { ApprovalCard } from "@/features/chat/approval-card"
 import { useChatWorkspace } from "@/features/chat/chat-workspace-context"
-import { MarkdownText } from "@/features/chat/markdown-text"
+// 正文渲染器是首包最重的一块：react-markdown + remark-gfm + remark-breaks
+// （还有它们背后的 micromark 全家桶）只为了「消息里有字要显示」才需要。
+// 空对话、第一屏、以及所有非对话页都不该等它 —— 所以拆成独立的懒加载 chunk。
+// 类型不受影响：`lazy` 只是换了个加载时机，props 还是原来那份。
+const MarkdownText = lazy(() =>
+  import("@/features/chat/markdown-text").then((m) => ({ default: m.MarkdownText })),
+)
 import { ModelPicker } from "@/features/chat/model-picker"
 import { ThinkingBlock } from "@/features/chat/thinking-block"
 import { toggleThinking, useThinking } from "@/features/chat/use-thinking"
@@ -682,7 +688,9 @@ function TurnRow({
     return (
       <div className="flex justify-end">
         <div className="max-w-[85%] min-w-0 rounded-2xl bg-foreground/[0.06] px-3.5 py-2 dark:bg-foreground/[0.08]">
-          <MarkdownText content={turn.content} variant="user" />
+          <Suspense fallback={<p className="whitespace-pre-wrap">{turn.content}</p>}>
+            <MarkdownText content={turn.content} variant="user" />
+          </Suspense>
         </div>
       </div>
     )
@@ -724,7 +732,9 @@ function TurnRow({
         // 助手正文**不套气泡**：直排、可选中、可换行。行高 1.8 是中文的
         // 舒适值（1.5 会显得挤，2.0 又太散）—— 这些排版参数搬进了
         // `MarkdownText`，因为它要同时管住段间距和代码块的内边距。
-        <MarkdownText content={turn.content} />
+        <Suspense fallback={<p className="whitespace-pre-wrap">{turn.content}</p>}>
+          <MarkdownText content={turn.content} />
+        </Suspense>
       )}
 
       {/* 操作行：和参考产品一样，图标一行、元信息下一行。

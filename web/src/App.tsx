@@ -38,16 +38,22 @@
  *   新建」这个状态只能提到它们共同的祖先。见 `chat-workspace-context.ts`。
  */
 
-import { useCallback, useState } from "react"
+import { Suspense, lazy, useCallback, useState } from "react"
 
 import { AppSidebar } from "@/components/app-sidebar"
 import { AppStateProvider } from "@/components/app-state-provider"
 import { MobileTabBar } from "@/components/mobile-tab-bar"
-import { SettingsDialog } from "@/features/settings/settings-dialog"
+// 设置抽屉是「点开才需要」的重子树：七个分区里有模型表单、MCP 编辑、RAG 开关、
+// 用量图表。静态 import 意味着从没打开过设置的人也要为它下载并解析 —— 拆出去，
+// 首包只留一个空占位（fallback 用 null：抽屉出现前没有任何东西要占位）。
+const SettingsDialog = lazy(() =>
+  import("@/features/settings/settings-dialog").then((m) => ({ default: m.SettingsDialog })),
+)
 import { TopBar } from "@/components/top-bar"
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { ChatWorkspaceProvider } from "@/features/chat/chat-workspace-provider"
+import { useAppState } from "@/lib/app-state"
 import { ChatPage } from "@/features/chat/chat-page"
 import { AskPage } from "@/features/rag/ask-page"
 import { RagWorkspaceProvider } from "@/features/rag/rag-workspace-provider"
@@ -80,6 +86,26 @@ const PAGES: Record<TabId, () => React.ReactElement> = {
  * 端点里给运维用。删掉之后 `TabId` 只剩四个值，这条注释的适用范围也只剩知识库。
  */
 const KEEP_ALIVE: ReadonlySet<TabId> = new Set<TabId>(["chat", "search", "ask"])
+
+/**
+ * 设置抽屉的宿主。单独一个组件是因为 `App()` 本身在 `<AppStateProvider>` **外面**
+ * （provider 是它渲染出来的），在那里调 `useAppState()` 会抛「必须在 provider 内部使用」。
+ *
+ * 为什么要有这一层而不是直接写 `<SettingsDialog />`：抽屉被 React.lazy 拆成了独立
+ * chunk，挂载即下载。从没点开过设置的人不该为七个分区的代码付这份流量，所以要在
+ * provider 内部读 `settingsMounted` 再决定渲染。
+ */
+function SettingsHost() {
+  const { settingsMounted } = useAppState()
+  if (!settingsMounted) {
+    return null
+  }
+  return (
+    <Suspense fallback={null}>
+      <SettingsDialog />
+    </Suspense>
+  )
+}
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<TabId>(DEFAULT_TAB)
@@ -172,7 +198,7 @@ export default function App() {
                   自己占 56px，内容区自动缩到它上面。宽屏由 `md:hidden` 隐藏。 */}
               <MobileTabBar activeTab={activeTab} onSelectTab={selectTab} />
             </SidebarInset>
-            <SettingsDialog />
+            <SettingsHost />
           </SidebarProvider>
         </ChatWorkspaceProvider>
       </TooltipProvider>

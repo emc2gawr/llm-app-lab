@@ -27,5 +27,8 @@ export default defineConfig({
   build: {
     outDir: "dist",
     sourcemap: false,
+    // base 不写死：开发（pnpm dev）要 `/`，装到后端 `/app/` 下要 `/app/`，
+    // 由调用方用 VITE_BASE 指定（Dockerfile 与 scripts/docker_smoke.sh 都带了这个变量）。
+    // 写死任一个都会让另一条路径白屏 —— 引用 `/assets/...` 而文件在 `/app/assets/...`。
   },
 })

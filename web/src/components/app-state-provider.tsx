@@ -30,6 +30,10 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
   const [health, setHealth] = useState<HealthState>({ phase: "loading" })
   const [token, setToken] = useState<string>(() => getApiToken())
   const [settingsOpen, setSettingsOpen] = useState(false)
+  // 和 `settingsOpen` 的区别：这个只在第一次打开时翻成 true，之后不再回落。
+  // 设置抽屉用 React.lazy 拆成了独立 chunk，挂载即下载 —— 从没点开过设置的人
+  // 不该为模型表单和 RAG 开关付这份流量。
+  const [settingsMounted, setSettingsMounted] = useState(false)
   // 初值 "providers" 而不是 "token"：令牌页只在后端启用鉴权时存在，默认指向
   // 一个可能不存在的页会让打开瞬间闪一下再纠正。提供商页永远在。
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("providers")
@@ -168,6 +172,16 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
   const openSettings = useCallback((tab: SettingsTab) => {
     setSettingsTab(tab)
     setSettingsOpen(true)
+    setSettingsMounted(true)
+  }, [])
+
+  // 对外仍然叫 `setSettingsOpen`：调用点多，改名没有收益；语义上它多了一件事 ——
+  // 打开时顺带把懒加载的抽屉挂上。
+  const setSettingsOpenAndMount = useCallback((open: boolean) => {
+    setSettingsOpen(open)
+    if (open) {
+      setSettingsMounted(true)
+    }
   }, [])
 
   const value = useMemo<AppStateValue>(
@@ -179,7 +193,8 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
       token,
       saveToken,
       settingsOpen,
-      setSettingsOpen,
+      setSettingsOpen: setSettingsOpenAndMount,
+      settingsMounted,
       openSettings,
       settingsTab,
       setSettingsTab,
@@ -195,6 +210,8 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
       token,
       saveToken,
       settingsOpen,
+      setSettingsOpenAndMount,
+      settingsMounted,
       openSettings,
       settingsTab,
       workspace,
