@@ -275,6 +275,12 @@ class ProviderPatch(BaseModel):
     balance: BalanceIn | None = None
 
 
+class ProviderOrderIn(BaseModel):
+    """`PUT /admin/providers/order` 的请求体：全部 provider 的新顺序。"""
+
+    ids: list[str] = Field(description="全部 provider 的 id，顺序即展示顺序")
+
+
 class ModelEntry(BaseModel):
     """`/v1/models` 的一行。字段对齐 OpenAI 的 Model 对象（子集）。"""
 
@@ -374,6 +380,34 @@ def register_provider_routes(app: FastAPI) -> None:
             "protocols": sorted(store.SUPPORTED_PROTOCOLS),
             "max_models": store.MAX_MODELS,
         }
+
+    @app.put(
+        "/admin/providers/order",
+        tags=["admin"],
+        summary="调整渠道展示顺序（数组顺序即顺序）",
+        dependencies=[Depends(require_token)],
+    )
+    def reorder_providers(payload: ProviderOrderIn) -> dict[str, Any]:
+        """整份重排：请求里的 `ids` 必须恰好是当前全部 provider 一次。
+
+        为什么不用「把 A 挪到 B 前面」：两个人同时操作时相对指令会互相踩，
+        而整份顺序是幂等的；写盘也是整份原子替换，不存在中间态。
+        """
+        try:
+            ordered = store.reorder([item.strip() for item in payload.ids])
+        except ConfigError as exc:
+            # 和 ProviderIn 的字段校验同一条出口：用户输入问题回 422（invalid_provider），
+            # 不是 500；三条校验（未知 / 缺 / 重复）都由 store.reorder 抛 ConfigError。
+            raise ProviderInputError(exc.message, detail=exc.detail) from exc
+        get_client.cache_clear()
+        audit.record(
+            "config.change",
+            outcome="ok",
+            target="providers-order",
+            detail="调整渠道顺序：" + " → ".join(config.id for config in ordered),
+            data={"order": [config.id for config in ordered]},
+        )
+        return {"providers": [config.to_public() for config in ordered]}
 
     @app.post(
         "/admin/providers",

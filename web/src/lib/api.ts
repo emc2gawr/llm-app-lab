@@ -983,6 +983,23 @@ export function fetchProviders(
   return request<ProviderListResponse>("/admin/providers", { signal })
 }
 
+/**
+ * 调整渠道展示顺序（`providers.json` 的数组顺序就是显示顺序）。
+ *
+ * 传整份 id 列表而不是「把 A 挪到 B 前面」：相对指令在并发写时会互相踩，
+ * 整份顺序幂等，后端按它重排后一次写回。
+ */
+export function reorderProviders(
+  ids: string[],
+  signal?: AbortSignal
+): Promise<ProviderListResponse> {
+  return request<ProviderListResponse>("/admin/providers/order", {
+    method: "PUT",
+    body: { ids },
+    signal,
+  })
+}
+
 export function createProvider(
   input: ProviderInput,
   signal?: AbortSignal

@@ -371,6 +371,40 @@ def delete(provider_id: str) -> bool:
     return True
 
 
+def reorder(ids: list[str]) -> list[ProviderConfig]:
+    """按传入顺序重排整份文件，返回新顺序。
+
+    `providers.json` 的数组顺序就是展示顺序（控制台渠道页、`/v1/models`、
+    对话页模型选择器都按 `load_all()` 的顺序渲染），所以这里不新增字段，
+    只重排数组。
+
+    三个失败都要在写盘**之前**拦住，而不是写出半份清单：
+    - 未知 id：可能刚被别的页面删掉，猜它该排哪只会制造矛盾；
+    - 漏了 id：调用方拿的是旧清单，直接按它写回会悄悄丢掉新加的 provider；
+    - 重复 id：一个 provider 只能出现一次，重复会让「排在前面」失去意义。
+    """
+    current = load_all()
+    by_id = {config.id: config for config in current}
+    if len(ids) != len(set(ids)):
+        raise ConfigError("顺序里有重复的 provider")
+    unknown = [provider_id for provider_id in ids if provider_id not in by_id]
+    if unknown:
+        raise ConfigError(
+            f"顺序里有不存在的 provider: {', '.join(unknown)}",
+            detail="刷新页面后重试",
+        )
+    wanted = set(ids)
+    missing = [config.id for config in current if config.id not in wanted]
+    if missing:
+        raise ConfigError(
+            f"顺序里缺少 provider: {', '.join(missing)}",
+            detail="刷新页面后重试",
+        )
+    ordered = [by_id[provider_id] for provider_id in ids]
+    save_all(ordered)
+    return ordered
+
+
 def all_model_ids() -> list[str]:
     """全部自定义模型的 `provider/model` 全名，按 provider 顺序展开。"""
     result: list[str] = []
@@ -395,6 +429,7 @@ __all__ = [
     "key_hint",
     "load_all",
     "providers_path",
+    "reorder",
     "save_all",
     "upsert",
 ]

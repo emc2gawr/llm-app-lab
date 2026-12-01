@@ -245,6 +245,7 @@ web/                     # React 控制台，构建产物挂到 /app/
 | GET | `/admin/usage` | 累计 token / 成本 / by_model / 最近 1000 次 |
 | GET | `/admin/resilience` | 熔断器状态 / 并发占用 / 两档超时 |
 | GET/POST/PATCH/DELETE | `/admin/providers[/{id}]` | 自定义提供商，密钥只写不读 |
+| PUT | `/admin/providers/order` | 调整渠道展示顺序（数组顺序即顺序） |
 | POST | `/admin/providers/{id}/models:discover` | 让服务端去问上游要模型目录 |
 | GET/PUT/DELETE | `/admin/settings[/working-directory]` | 工作目录 |
 | POST | `/admin/settings/working-directory/pick` | 弹系统原生选择框 |

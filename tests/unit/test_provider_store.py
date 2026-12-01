@@ -389,3 +389,46 @@ def test_save_all_survives_chmod_failure(
     assert loaded[0].api_key == "sk-acme-1234567890"
     # 临时文件不能留下（否则下次保存会和残留文件打架）
     assert list(store.providers_path().parent.glob("*.tmp")) == []
+
+
+# ---------- 渠道展示顺序（W12-C2）----------
+
+
+def _two_providers() -> list[store.ProviderConfig]:
+    return [
+        store.ProviderConfig(
+            id="acme", label="Acme", base_url="https://acme.test/v1", models=["m1"]
+        ),
+        store.ProviderConfig(
+            id="beta", label="Beta", base_url="https://beta.test/v1", models=["m2"]
+        ),
+    ]
+
+
+def test_reorder_follows_given_order(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """数组顺序就是展示顺序：重排后 `load_all` 读回来的顺序必须一致。"""
+    monkeypatch.setattr(store, "providers_path", lambda: tmp_path / "providers.json")
+    store.save_all(_two_providers())
+
+    ordered = store.reorder(["beta", "acme"])
+
+    assert [c.id for c in ordered] == ["beta", "acme"]
+    assert [c.id for c in store.load_all()] == ["beta", "acme"]
+
+
+@pytest.mark.parametrize(
+    "ids",
+    [["beta"], ["acme", "gamma"], ["acme", "acme"]],
+    ids=["missing", "unknown", "duplicate"],
+)
+def test_reorder_rejects_invalid_sets(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ids: list[str]
+) -> None:
+    """缺、多、重三种写坏都不能落盘，原顺序必须保持。"""
+    monkeypatch.setattr(store, "providers_path", lambda: tmp_path / "providers.json")
+    store.save_all(_two_providers())
+
+    with pytest.raises(ConfigError):
+        store.reorder(ids)
+
+    assert [c.id for c in store.load_all()] == ["acme", "beta"]

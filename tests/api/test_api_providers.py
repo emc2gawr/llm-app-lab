@@ -495,3 +495,55 @@ def test_rejected_writes_do_not_record_audit(client: TestClient) -> None:
     assert invalid.status_code == 422
 
     assert len(_config_changes(client, "acme")) == before
+
+
+# ---------- 渠道展示顺序（W12-C2）----------
+
+
+def _create_provider(client: TestClient, provider_id: str, model: str) -> None:
+    response = client.post(
+        "/admin/providers",
+        json={**_BASE_PAYLOAD, "id": provider_id, "label": provider_id, "models": [model]},
+    )
+    assert response.status_code == 201
+
+
+def test_reorder_changes_list_and_models_order(client: TestClient) -> None:
+    """顺序只在 `providers.json` 存一份：渠道清单与 `/v1/models` 一起变。"""
+    _create_provider(client, "acme", "gpt-4o-mini")
+    _create_provider(client, "beta", "claude-3-5-haiku")
+
+    response = client.put("/admin/providers/order", json={"ids": ["beta", "acme"]})
+
+    assert response.status_code == 200
+    assert [p["id"] for p in response.json()["providers"]] == ["beta", "acme"]
+    listed = client.get("/admin/providers").json()["providers"]
+    assert [p["id"] for p in listed] == ["beta", "acme"]
+    models = client.get("/v1/models").json()["data"]
+    assert [row["id"] for row in models] == ["beta/claude-3-5-haiku", "acme/gpt-4o-mini"]
+
+
+def test_reorder_rejects_bad_sets_without_touching_order(client: TestClient) -> None:
+    """缺、多、重都必须 422（invalid_provider），而且不能把现有顺序改坏。"""
+    _create_provider(client, "acme", "gpt-4o-mini")
+    _create_provider(client, "beta", "claude-3-5-haiku")
+
+    for ids in (["acme"], ["acme", "gamma"], ["acme", "acme"]):
+        response = client.put("/admin/providers/order", json={"ids": ids})
+        assert response.status_code == 422
+        assert response.json()["error"]["code"] == "invalid_provider"
+
+    listed = client.get("/admin/providers").json()["providers"]
+    assert [p["id"] for p in listed] == ["acme", "beta"]
+
+
+def test_reorder_records_audit(client: TestClient) -> None:
+    """J1 的延续：顺序变化也是一次配置变更，要能在审计里查回来。"""
+    _create_provider(client, "acme", "gpt-4o-mini")
+    _create_provider(client, "beta", "claude-3-5-haiku")
+
+    client.put("/admin/providers/order", json={"ids": ["beta", "acme"]})
+
+    changes = _config_changes(client, "providers-order")
+    assert changes
+    assert changes[0]["data"]["order"] == ["beta", "acme"]

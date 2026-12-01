@@ -50,6 +50,7 @@ import {
   ApiError,
   deleteProvider,
   fetchProviderBalance,
+  reorderProviders,
   type ProviderBalanceOverview,
   type ProviderPublic,
 } from "@/lib/api"
@@ -94,6 +95,8 @@ export function ProvidersPage() {
   const [deletingId, setDeletingId] = useState<string | null>(null)
   const [testing, setTesting] = useState<ProviderPublic | null>(null)
   const [probes, setProbes] = useState<Record<string, ProbeState>>({})
+  /** 正在重排的那家；非空时禁用全部行内操作，避免叠着两次写。 */
+  const [reordering, setReordering] = useState<string | null>(null)
 
   const busy = state.phase === "loading"
   const fetchedAt = state.phase === "ready" ? state.fetchedAt : null
@@ -113,6 +116,32 @@ export function ProvidersPage() {
     return (
       state.data.balance.providers.find((row) => row.provider_id === providerId) ?? null
     )
+  }
+
+  /**
+   * 上移 / 下移一位。
+   *
+   * 整份顺序提交：后端把数组顺序原样写回 `providers.json`，`/v1/models` 与
+   * 对话页的模型选择器下一次取数就跟着变 —— 顺序只在仓库里存一份。
+   */
+  async function moveProvider(provider: ProviderPublic, delta: number) {
+    const ids = providers.map((item) => item.id)
+    const from = ids.indexOf(provider.id)
+    const to = from + delta
+    if (from < 0 || to < 0 || to >= ids.length) {
+      return
+    }
+    const next = [...ids]
+    next.splice(to, 0, next.splice(from, 1)[0])
+    setReordering(provider.id)
+    try {
+      await reorderProviders(next)
+      refresh()
+    } catch (error) {
+      toast.error(messageOf(error))
+    } finally {
+      setReordering(null)
+    }
   }
 
   async function probeBalance(provider: ProviderPublic) {
@@ -246,7 +275,7 @@ export function ProvidersPage() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-border/60">
-                    {providers.map((provider) => {
+                    {providers.map((provider, index) => {
                       const probe = probes[provider.id] ?? { phase: "idle" }
                       const overview = overviewOf(provider.id)
                       const latest =
@@ -345,12 +374,31 @@ export function ProvidersPage() {
                                     className="text-muted-foreground"
                                     aria-label={`${provider.label} 的操作`}
                                     title="更多操作"
-                                    disabled={deletingId !== null}
+                                    disabled={deletingId !== null || reordering !== null}
                                   >
                                     <EllipsisIcon />
                                   </Button>
                                 </DropdownMenuTrigger>
                                 <DropdownMenuContent align="end" className="w-40">
+                                  <DropdownMenuItem
+                                    disabled={index === 0 || reordering !== null}
+                                    onSelect={() => {
+                                      void moveProvider(provider, -1)
+                                    }}
+                                  >
+                                    上移
+                                  </DropdownMenuItem>
+                                  <DropdownMenuItem
+                                    disabled={
+                                      index === providers.length - 1 || reordering !== null
+                                    }
+                                    onSelect={() => {
+                                      void moveProvider(provider, 1)
+                                    }}
+                                  >
+                                    下移
+                                  </DropdownMenuItem>
+                                  <DropdownMenuSeparator />
                                   <DropdownMenuItem
                                     onSelect={() => {
                                       setWriting({ mode: "edit", provider })
