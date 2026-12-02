@@ -192,12 +192,81 @@ def test_to_public_marks_missing_key() -> None:
     assert public["key_hint"] == ""
 
 
-def test_to_file_contains_the_api_key() -> None:
-    """落盘必须带密钥，否则重启后就用不了了 —— 这一份永远不出服务端。"""
+def test_to_file_encrypts_the_api_key() -> None:
+    """落盘带的是密文；明文只存在于进程内存里。"""
     config = _config()
-    config.validate()
 
-    assert config.to_file()["api_key"] == "sk-acme-1234567890"
+    stored = config.to_file()["api_key"]
+
+    assert stored.startswith("v1:")
+    assert "sk-acme-1234567890" not in stored
+
+
+def test_plaintext_file_is_migrated_on_load(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """旧版本写下的明文文件读一次就加密回写，不需要用户重填密钥。"""
+    path = tmp_path / "providers.json"
+    path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "providers": [
+                    {
+                        "id": "acme",
+                        "label": "Acme",
+                        "base_url": "https://api.acme.test/v1",
+                        "protocol": "openai-chat",
+                        "api_key": "sk-acme-1234567890",
+                        "models": ["acme/gpt-4o-mini"],
+                        "created_at": 1,
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(store, "providers_path", lambda: path)
+
+    loaded = load_all()
+
+    assert loaded[0].api_key == "sk-acme-1234567890"
+    assert "sk-acme-1234567890" not in path.read_text(encoding="utf-8")
+
+
+def test_undecryptable_key_is_kept_and_reported(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """解不开时不能抹掉密文：主密钥找回来以后还能再试。"""
+    path = tmp_path / "providers.json"
+    path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "providers": [
+                    {
+                        "id": "acme",
+                        "label": "Acme",
+                        "base_url": "https://api.acme.test/v1",
+                        "protocol": "openai-chat",
+                        "api_key": "v1:bm90LWEtcmVhbC1jaXBoZXJ0ZXh0",
+                        "models": [],
+                        "created_at": 1,
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(store, "providers_path", lambda: path)
+
+    loaded = load_all()
+
+    assert loaded[0].api_key == ""
+    assert loaded[0].key_error is not None
+    assert loaded[0].to_public()["has_key"] is False
+    save_all(loaded)
+    assert "v1:bm90LWEtcmVhbC1jaXBoZXJ0ZXh0" in path.read_text(encoding="utf-8")
 
 
 # --------------------------------------------------------------------------

@@ -100,8 +100,10 @@ def test_create_persists_to_the_json_file(client: TestClient) -> None:
 
     assert raw["version"] == 1
     assert raw["providers"][0]["id"] == "acme"
-    # 落盘那一份**必须**有密钥，否则重启后就用不了了
-    assert raw["providers"][0]["api_key"] == "sk-acme-1234567890"
+    # 落盘那一份**必须**有密钥（密文），否则重启后就用不了了
+    stored = raw["providers"][0]["api_key"]
+    assert stored.startswith("v1:")
+    assert "sk-acme-1234567890" not in stored
 
 
 def test_create_duplicate_is_409(client: TestClient) -> None:

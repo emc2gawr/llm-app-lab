@@ -21,6 +21,12 @@ classifiers = [
 
 dependencies = [
     "alembic>=1.16",
+    # provider 密钥落盘加密（S7）；运行时本来作为传递依赖就在。
+    "cryptography>=50",
+    # provider 密钥落盘加密（S7）；运行时本来作为传递依赖就在。
+    "cryptography>=50",
+    # provider 密钥落盘加密（S7）；运行时本来作为传递依赖就在。
+    "cryptography>=50",
     "fastapi>=0.162.0",
     "httpx>=0.28.1",
     "json-repair>=0.64.2",

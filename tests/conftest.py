@@ -26,6 +26,7 @@ gitignore 的。开发机上它存在，`LLM_API_KEY` 有值，测试全绿；CI
 from __future__ import annotations
 
 import atexit
+import base64
 import os
 import shutil
 import tempfile
@@ -41,6 +42,9 @@ os.environ.setdefault("LLM_API_KEY", "sk-test-hermetic")
 os.environ.setdefault("EMBEDDING_API_KEY", "")
 os.environ.setdefault("OCR_API_KEY", "")
 os.environ.setdefault("RERANK_API_KEY", "")
+
+# provider 密钥落盘加密（S7）的主密钥：给固定测试值，避免用例在 data/ 下生成一把真密钥。
+os.environ.setdefault("LAB_PROVIDER_KEY", base64.urlsafe_b64encode(b"0" * 32).decode())
 
 
 # ---------------------------------------------------------------- 审计库隔离

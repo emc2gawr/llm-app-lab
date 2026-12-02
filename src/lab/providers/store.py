@@ -14,6 +14,12 @@ from typing import Any
 
 from lab.core.errors import ConfigError
 from lab.paths import app_data_dir
+from lab.providers.secrets import (
+    CIPHER_PREFIX,
+    KeyDecryptError,
+    decrypt_api_key,
+    encrypt_api_key,
+)
 
 #: provider id 格式：小写字母开头，之后小写字母 / 数字 / 连字符，最长 32。
 #: 它同时是模型前缀，所以不能有 `/`、空格和大写（大写会变成「未知 provider」）。
@@ -144,6 +150,10 @@ class ProviderConfig:
     base_url: str
     protocol: str = PROTOCOL_OPENAI_CHAT
     api_key: str = ""
+    #: 解不开的旧密文原样保留，避免一次解密失败就把它抹掉。
+    api_key_encrypted: str = ""
+    #: 非空表示 `api_key` 读不出来（主密钥换了/文件被改），给设置页提示用。
+    key_error: str | None = None
     models: list[str] = field(default_factory=list)
     created_at: int = 0
     #: 可选的余额查询配置（W13）。`None` = 不查询，nothing else changes。
@@ -204,19 +214,21 @@ class ProviderConfig:
             "protocol": self.protocol,
             "has_key": bool(self.api_key),
             "key_hint": key_hint(self.api_key),
+            "key_error": self.key_error,
             "models": list(self.models),
             "created_at": self.created_at,
             "balance": self.balance.to_public() if self.balance is not None else None,
         }
 
     def to_file(self) -> dict[str, Any]:
-        """落盘的形态：含 api_key（明文）。"""
+        """落盘的形态：`api_key` 是 AES-GCM 密文；明文只在进程内存里。"""
+        sealed = encrypt_api_key(self.id, self.api_key) if self.api_key else self.api_key_encrypted
         return {
             "id": self.id,
             "label": self.label,
             "base_url": self.base_url,
             "protocol": self.protocol,
-            "api_key": self.api_key,
+            "api_key": sealed,
             "models": list(self.models),
             "created_at": self.created_at,
             "balance": self.balance.to_file() if self.balance is not None else None,
@@ -234,12 +246,23 @@ def _coerce(raw: object) -> ProviderConfig | None:
     if not isinstance(provider_id, str):
         return None
     models = raw.get("models")
+    stored_key = str(raw.get("api_key") or "")
+    api_key = ""
+    key_error: str | None = None
+    if stored_key:
+        try:
+            api_key = decrypt_api_key(provider_id, stored_key)
+        except KeyDecryptError:
+            key_error = "无法解密：主密钥变了，或 providers.json 被改过"
+            api_key = ""
     return ProviderConfig(
         id=provider_id,
         label=str(raw.get("label") or provider_id),
         base_url=str(raw.get("base_url") or ""),
         protocol=str(raw.get("protocol") or PROTOCOL_OPENAI_CHAT),
-        api_key=str(raw.get("api_key") or ""),
+        api_key=api_key,
+        api_key_encrypted=stored_key if not api_key and stored_key else "",
+        key_error=key_error,
         models=[str(m) for m in models] if isinstance(models, list) else [],
         created_at=int(raw.get("created_at") or 0),
         balance=_coerce_balance(raw.get("balance")),
@@ -264,6 +287,13 @@ def load_all() -> list[ProviderConfig]:
         return []
     result: list[ProviderConfig] = []
     seen: set[str] = set()
+    plaintext_items = sum(
+        1
+        for item in raw_items
+        if isinstance(item, dict)
+        and (stored := str(item.get("api_key") or ""))
+        and not stored.startswith(CIPHER_PREFIX)
+    )
     for item in raw_items:
         config = _coerce(item)
         # 跳过非法 / 重复 / 占用内置名的记录：写入口会拒，但文件可以手改，读的时候也要守住。
@@ -273,6 +303,12 @@ def load_all() -> list[ProviderConfig]:
             continue
         seen.add(config.id)
         result.append(config)
+    # 旧文件里的明文读一次就换成密文；只有每条都解析成功时才重写，坏记录不能被顺手删掉。
+    if plaintext_items and len(result) == len(raw_items):
+        try:
+            save_all(result)
+        except OSError:
+            pass
     return result
 
 
