@@ -9,7 +9,7 @@
 2. **挂在 `/console` 而不是根**：`GET /` 只做 302 跳转到 `/app/`，两个前端
    不能互相顶掉（`test_api_web.py` 的 `test_index_route_redirects_to_app` 钉住）。
 3. **不进 OpenAPI**：`app.mount` 是 ASGI 挂载，不该变成文档里的路径 ——
-   paths / ops 数量必须还是 33 / 44，否则前端通道会被算进后端契约。
+   paths / ops 数量必须还是 38 / 50，否则前端通道会被算进后端契约。
 
 用 `tmp_path` 造假产物而不是依赖仓库里真实的 `web/dist-console`：测试不该因为
 「前端构建了没有」而红绿翻转。真实产物由发布链与真机验收验。
@@ -107,14 +107,14 @@ def test_bare_console_redirects_to_slash(tmp_path: Path) -> None:
 
 
 def test_mount_does_not_leak_into_openapi(tmp_path: Path) -> None:
-    """挂载不改变后端契约：`/console` 不在 paths 里，37 paths / 49 ops 不变。"""
+    """挂载不改变后端契约：`/console` 不在 paths 里，38 paths / 50 ops 不变。"""
     client = TestClient(create_app(console_dist=_make_dist(tmp_path)))
 
     schema = client.get("/openapi.json").json()
 
     assert "/console" not in schema["paths"]
-    assert len(schema["paths"]) == 37
-    assert sum(len(ops) for ops in schema["paths"].values()) == 49
+    assert len(schema["paths"]) == 38
+    assert sum(len(ops) for ops in schema["paths"].values()) == 50
 
 
 def test_console_dist_env_is_used(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

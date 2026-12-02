@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import ipaddress
 import time
-from typing import Annotated, Any, Final
+from typing import Annotated, Any, Final, Literal
 from urllib.parse import urlsplit
 
 import httpx
@@ -17,10 +17,14 @@ from lab import audit
 from lab import balance as balance_store
 from lab.api.auth import require_token
 from lab.api.deps import get_client
+from lab.core.budget import prompt_tokens as estimate_prompt_tokens
+from lab.core.config import get_settings
 from lab.core.cost import is_priced
 from lab.core.errors import AppError, ConfigError
 from lab.providers import balance as balance_probe
 from lab.providers import store
+from lab.providers.capabilities import capabilities_for
+from lab.providers.registry import parse_model
 from lab.providers.store import BalanceConfig, ProviderConfig
 
 #: 问上游 `/models` 的超时：用户点了按钮在等，太长像卡死、太短对慢站不公平。
@@ -222,11 +226,35 @@ class ModelEntry(BaseModel):
     #: 价格表里有没有这个模型。前端据此把成本显示成金额或「未知」，
     #: 而不是一个看起来确定的 $0.000000。
     priced: bool = False
+    #: 协议层能力位（不是模型能力）：客户端据此决定要不要展示工具/思考开关。
+    capabilities: dict[str, bool] = Field(default_factory=dict)
+    #: 声明的上下文窗口；模型级差异不猜，统一用 `MODEL_CONTEXT_TOKENS`。
+    context_length: int | None = None
 
 
 class ModelListResponse(BaseModel):
     object: str = "list"
     data: list[ModelEntry]
+
+
+class ModelCapacityIn(BaseModel):
+    """容量估算请求：用本地 token 估算，不打上游。"""
+
+    model: Annotated[str, Field(min_length=1, max_length=256)]
+    messages: list[dict[str, Any]] = Field(default_factory=list)
+    max_tokens: Annotated[int, Field(gt=0)] | None = None
+
+
+class ModelCapacityOut(BaseModel):
+    """`available=False` 表示估不了（模型未知），不是「放不下」；`reason` 说明原因。"""
+
+    model: str
+    available: bool
+    fits: bool
+    reason: Literal["unknown_model", "context_exceeded"] | None = None
+    context_length: int | None = None
+    prompt_tokens: int | None = None
+    reserved_completion_tokens: int = 0
 
 
 class DraftDiscoverInput(BaseModel):
@@ -264,11 +292,21 @@ def _require(provider_id: str) -> ProviderConfig:
 
 def _merged_models() -> list[ModelEntry]:
     """已配置 provider 的模型清单；空列表是正常状态（新装应用还没配）。"""
+    context_length = get_settings().model_context_tokens
     entries: list[ModelEntry] = []
     for config in store.load_all():
+        capabilities = capabilities_for(config.protocol).as_dict()
         for name in config.models:
             full = f"{config.id}/{name}"
-            entries.append(ModelEntry(id=full, owned_by=config.id, priced=is_priced(full)))
+            entries.append(
+                ModelEntry(
+                    id=full,
+                    owned_by=config.id,
+                    priced=is_priced(full),
+                    capabilities=capabilities,
+                    context_length=context_length,
+                )
+            )
     return entries
 
 
@@ -285,6 +323,35 @@ def register_provider_routes(app: FastAPI) -> None:
     def list_models() -> ModelListResponse:
         """给对话页的模型选择器用。"""
         return ModelListResponse(data=_merged_models())
+
+    @app.post(
+        "/v1/models/capacity",
+        response_model=ModelCapacityOut,
+        tags=["chat"],
+        summary="发送前估算这轮放不放得下（本地估算，不打上游）",
+        dependencies=[Depends(require_token)],
+    )
+    def model_capacity(payload: ModelCapacityIn) -> ModelCapacityOut:
+        """模型未知时 `available=false`；估算偏保守，宁可早拒。"""
+        try:
+            parse_model(payload.model)
+        except ConfigError:
+            return ModelCapacityOut(
+                model=payload.model, available=False, fits=False, reason="unknown_model"
+            )
+        context_length = get_settings().model_context_tokens
+        used = estimate_prompt_tokens([dict(message) for message in payload.messages])
+        reserved = payload.max_tokens or 0
+        fits = used + reserved <= context_length
+        return ModelCapacityOut(
+            model=payload.model,
+            available=True,
+            fits=fits,
+            reason=None if fits else "context_exceeded",
+            context_length=context_length,
+            prompt_tokens=used,
+            reserved_completion_tokens=reserved,
+        )
 
     @app.get(
         "/admin/providers",
