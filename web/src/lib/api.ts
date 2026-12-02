@@ -1032,6 +1032,15 @@ export function respondToApproval(
 }
 
 /**
+ * 拉取还在等的审批单（页面刷新后重建卡片用）。字段与 SSE 的 `approval_request` 帧一致。
+ */
+export function listPendingApprovals(signal?: AbortSignal): Promise<AgentApprovalRequest[]> {
+  return request<{ items: Record<string, unknown>[] }>("/v1/agent/approvals", { signal }).then(
+    (body) => body.items.map(readApprovalRequest)
+  )
+}
+
+/**
  * 设置 · MCP 服务器。密钥与 provider 同一条底线：GET 只回 `env_keys` / `env_hints`（末四位），
  * 想换就整把重填，想清空要显式传 `env: {}`。
  */

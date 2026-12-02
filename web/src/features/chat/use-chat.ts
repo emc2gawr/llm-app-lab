@@ -10,6 +10,7 @@ import { readThinking } from "@/features/chat/use-thinking"
 import {
   ApiError,
   chatCompletion,
+  listPendingApprovals,
   respondToApproval,
   streamAgent,
   streamChat,
@@ -266,6 +267,31 @@ export function useChat() {
   useEffect(() => {
     return () => {
       controllerRef.current?.abort()
+    }
+  }, [])
+
+  /**
+   * 刷新页面后把后端还挂着的审批找回来：SSE 帧随连接一起没了，但单子还在等。
+   * 只拉一次，之后的新单子都由帧推过来；`argumentsText` 只能是空串（参数原文在刷新前的轨迹里），卡片照样能答复。
+   */
+  useEffect(() => {
+    let cancelled = false
+    listPendingApprovals()
+      .then((items) => {
+        if (cancelled || items.length === 0) return
+        setPendingApprovals((current) => {
+          const seen = new Set(current.map((item) => item.approvalId))
+          const restored = items
+            .filter((item) => !seen.has(item.approvalId))
+            .map((item) => ({ ...item, argumentsText: "" }))
+          return [...current, ...restored]
+        })
+      })
+      .catch(() => {
+        // 拉不到就算了：答不上话的审批会以 tool_result 帧回来，不需要额外打扰用户。
+      })
+    return () => {
+      cancelled = true
     }
   }, [])
 
