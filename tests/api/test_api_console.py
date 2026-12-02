@@ -107,14 +107,14 @@ def test_bare_console_redirects_to_slash(tmp_path: Path) -> None:
 
 
 def test_mount_does_not_leak_into_openapi(tmp_path: Path) -> None:
-    """挂载不改变后端契约：`/console` 不在 paths 里，36 paths / 48 ops 不变。"""
+    """挂载不改变后端契约：`/console` 不在 paths 里，37 paths / 49 ops 不变。"""
     client = TestClient(create_app(console_dist=_make_dist(tmp_path)))
 
     schema = client.get("/openapi.json").json()
 
     assert "/console" not in schema["paths"]
-    assert len(schema["paths"]) == 36
-    assert sum(len(ops) for ops in schema["paths"].values()) == 48
+    assert len(schema["paths"]) == 37
+    assert sum(len(ops) for ops in schema["paths"].values()) == 49
 
 
 def test_console_dist_env_is_used(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

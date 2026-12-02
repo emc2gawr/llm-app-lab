@@ -151,6 +151,28 @@ def available_tier(*, refresh: bool = False) -> str | None:
     return tier
 
 
+#: 每档隔离实际拦住了什么：`tier` 只说明用了哪层技术，边界要单独说清。
+_GUARANTEES: Final[dict[str, dict[str, bool]]] = {
+    "bwrap": {"network_confined": True, "write_confined": True, "private_pid": True},
+    "landlock": {"network_confined": False, "write_confined": True, "private_pid": False},
+}
+
+
+def capability(*, refresh: bool = False) -> dict[str, object]:
+    """当前宿主机实际能提供的隔离档位与边界（给状态页与排障用）。"""
+    tier = available_tier(refresh=refresh)
+    guarantees = _GUARANTEES.get(
+        tier or "", {"network_confined": False, "write_confined": False, "private_pid": False}
+    )
+    return {
+        "tier": tier,
+        "available": tier is not None,
+        "description": describe_tiers(),
+        "languages": ["python", "bash", "powershell"] if tier is not None else [],
+        **guarantees,
+    }
+
+
 def describe_tiers() -> str:
     """给错误信息与 `/healthz` 用的一句话说明。"""
     tier = available_tier()

@@ -19,7 +19,7 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy import select
 
 from lab import audit, workspace
-from lab.agent import compaction
+from lab.agent import compaction, sandbox
 from lab.agent.approval import ApprovalBroker, pid_of
 from lab.agent.loop import (
     DEFAULT_COMPACT_TRIGGER_TOKENS,
@@ -701,6 +701,16 @@ async def _agent_sse(
 
 def register_agent_routes(app: FastAPI) -> None:
     """把 Agent 端点注册到应用上。"""
+
+    @app.get(
+        "/v1/agent/sandbox",
+        tags=["agent"],
+        summary="当前宿主机能提供的代码执行隔离",
+        dependencies=[Depends(require_token)],
+    )
+    async def agent_sandbox(refresh: bool = False) -> dict[str, object]:
+        """档位、边界与可用语言；`refresh=true` 会真跑一次探测（有开销，只在排障时用）。"""
+        return sandbox.capability(refresh=refresh)
 
     @app.get(
         "/v1/agent/runs/{run_id}",
