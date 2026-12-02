@@ -37,6 +37,8 @@ _STATUS_BY_CODE: dict[str, int] = {
     "provider_timeout": 504,
     "rate_limit": 429,
     "concurrency_limit": 503,
+    # 本地预算拒的：调用方少带历史就能过（400），不是上游坏了。
+    "context_budget_exceeded": 400,
     # 502：上游拒了这次输入，不是服务坏了。走到这里说明压完还是装不下 ——
     # 客户端能自己解决（少带点历史），报 internal_error 只会把人引去看日志。
     "context_window_exceeded": 502,

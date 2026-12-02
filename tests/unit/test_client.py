@@ -11,6 +11,7 @@ from lab.core.client import LLMClient
 from lab.core.config import Settings
 from lab.core.cost import Usage
 from lab.core.errors import (
+    ContextBudgetExceeded,
     NoModelConfiguredError,
     ProviderTimeoutError,
     UnknownModelError,
@@ -22,6 +23,10 @@ from lab.providers.base import BaseProvider, LLMRequest, LLMResponse
 
 def _settings() -> Settings:
     return Settings.model_validate({})
+
+
+def _tiny_budget() -> Settings:
+    return _settings().model_copy(update={"model_context_tokens": 100})
 
 
 class _StubProvider(BaseProvider):
@@ -252,3 +257,24 @@ class _StreamStub(_StubProvider):
         self.calls += 1
         self.last_request = req
         yield "ok"
+
+
+def test_complete_rejects_requests_over_the_context_budget() -> None:
+    """超预算的请求在本地就拒，一次上游都不该打。"""
+    provider = _StubProvider("stub")
+    client = LLMClient([Deployment(provider, "stub/model")], settings=_tiny_budget())
+
+    with pytest.raises(ContextBudgetExceeded):
+        client.complete([{"role": "user", "content": "x" * 400}], max_tokens=50)
+
+    assert provider.calls == 0
+
+
+def test_stream_rejects_requests_over_the_context_budget() -> None:
+    provider = _StubProvider("stub")
+    client = LLMClient([Deployment(provider, "stub/model")], settings=_tiny_budget())
+
+    with pytest.raises(ContextBudgetExceeded):
+        list(client.stream([{"role": "user", "content": "x" * 400}], max_tokens=50))
+
+    assert provider.calls == 0

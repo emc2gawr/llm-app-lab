@@ -9,6 +9,7 @@ from typing import Any
 
 from lab import balance as balance_store
 from lab.core import request_scope
+from lab.core.budget import ensure_fits
 from lab.core.config import Settings, get_settings
 from lab.core.cost import format_cost
 from lab.core.errors import NoModelConfiguredError, UnknownModelError
@@ -133,6 +134,21 @@ class LLMClient:
             tools=tools,
             thinking=thinking,
         )
+        ensure_fits(
+            messages=request.messages,
+            max_tokens=max_tokens,
+            context_tokens=self.settings.model_context_tokens,
+        )
+        ensure_fits(
+            messages=request.messages,
+            max_tokens=max_tokens,
+            context_tokens=self.settings.model_context_tokens,
+        )
+        ensure_fits(
+            messages=request.messages,
+            max_tokens=max_tokens,
+            context_tokens=self.settings.model_context_tokens,
+        )
         provider_id = self._provider_of(request.model)
         before = self._balance_before(provider_id)
         served_by: str | None = None
@@ -169,6 +185,21 @@ class LLMClient:
             max_tokens=max_tokens,
             stream=True,
             thinking=thinking,
+        )
+        ensure_fits(
+            messages=request.messages,
+            max_tokens=max_tokens,
+            context_tokens=self.settings.model_context_tokens,
+        )
+        ensure_fits(
+            messages=request.messages,
+            max_tokens=max_tokens,
+            context_tokens=self.settings.model_context_tokens,
+        )
+        ensure_fits(
+            messages=request.messages,
+            max_tokens=max_tokens,
+            context_tokens=self.settings.model_context_tokens,
         )
         provider_id = self._provider_of(request.model)
         before = self._balance_before(provider_id)

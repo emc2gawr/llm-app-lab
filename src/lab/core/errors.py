@@ -79,6 +79,15 @@ class ConcurrencyLimitError(AppError):
     code = "concurrency_limit"
 
 
+class ContextBudgetExceeded(AppError):
+    """本地预算检查拒了这次请求：prompt + 预留回复超过上下文窗口。
+
+    400 而不是 502：还没发给上游，调用方少带点历史就能过。
+    """
+
+    code = "context_budget_exceeded"
+
+
 class ContextWindowExceeded(ProviderError):
     """上游拒了这次请求：输入超过模型的上下文窗口。
 

@@ -36,6 +36,8 @@ class Settings(BaseSettings):
 
     # 审批卡片等人点的上限：太短会在长任务里误杀，太长会让断线的请求把进程挂住。
     agent_approval_timeout_s: float = Field(120.0, gt=0, alias="AGENT_APPROVAL_TIMEOUT_S")
+    # 请求预算的上下文窗口（M②）：prompt+回复超了在本地 400，不去撞上游。
+    model_context_tokens: int = Field(256_000, gt=0, alias="MODEL_CONTEXT_TOKENS")
 
     # 三个本地 sqlite 的历史保留天数：0 = 不清理。默认值保持改动前的行为
     # （用量/余额原为 30 天，审计此前不清理）。
