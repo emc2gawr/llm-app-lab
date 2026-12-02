@@ -878,6 +878,7 @@ async def _build_response(
     approvals = getattr(request.app.state, "approval_broker", None)
     if approvals is None:
         approvals = ApprovalBroker()
+    approval_timeout_s = get_settings().agent_approval_timeout_s
 
     file_root = workspace.configured_root()
     registry: ToolRegistry = build_default_registry(
@@ -914,6 +915,7 @@ async def _build_response(
         compact_trigger_tokens=budget.compact_trigger_tokens,
         max_compactions=budget.max_compactions,
         approvals=approvals,
+        approval_timeout_s=approval_timeout_s,
     )
     return StreamingResponse(
         _agent_sse(

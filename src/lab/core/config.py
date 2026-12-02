@@ -34,6 +34,9 @@ class Settings(BaseSettings):
     queue_timeout_s: float = Field(5.0, ge=0, alias="QUEUE_TIMEOUT_S")
     log_level: str = Field("INFO", alias="LOG_LEVEL")  # .env 没有，走默认
 
+    # 审批卡片等人点的上限：太短会在长任务里误杀，太长会让断线的请求把进程挂住。
+    agent_approval_timeout_s: float = Field(120.0, gt=0, alias="AGENT_APPROVAL_TIMEOUT_S")
+
     # 三个本地 sqlite 的历史保留天数：0 = 不清理。默认值保持改动前的行为
     # （用量/余额原为 30 天，审计此前不清理）。
     usage_retention_days: int = Field(30, ge=0, alias="USAGE_RETENTION_DAYS")

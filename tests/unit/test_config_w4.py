@@ -79,3 +79,11 @@ def test_embedding_batch_size_is_capped_at_ten() -> None:
 def test_embedding_provider_rejects_unknown_value() -> None:
     with pytest.raises(ValidationError):
         _settings(embedding_provider="openai")
+
+
+def test_agent_approval_timeout_is_configurable() -> None:
+    # 审批等待上限可配：太短会在长任务里误杀，太长会让断线的请求把进程挂住。
+    assert _settings().agent_approval_timeout_s == 120.0
+    assert _settings(agent_approval_timeout_s=30).agent_approval_timeout_s == 30
+    with pytest.raises(ValidationError):
+        _settings(agent_approval_timeout_s=0)
