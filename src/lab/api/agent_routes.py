@@ -1004,6 +1004,7 @@ async def _build_response(
         ),
         get_chunk_context=functools.partial(_get_chunk_context, session=session),
         mcp_tools=mcp_specs,
+        mcp_catalog_limit=get_settings().mcp_tool_catalog_limit,
         file_root=file_root,
     )
 

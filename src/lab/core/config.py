@@ -40,6 +40,8 @@ class Settings(BaseSettings):
     model_context_tokens: int = Field(256_000, gt=0, alias="MODEL_CONTEXT_TOKENS")
     # 是否把工作目录的 AGENTS.md 注入 system 提示（默认开；关掉便于对照排查）。
     agent_agents_md: bool = Field(True, alias="AGENT_AGENTS_MD")
+    # MCP 只读工具超过这个数就改走「检索 + 调用」，避免每轮 prompt 塞上百个 schema。
+    mcp_tool_catalog_limit: int = Field(64, gt=0, alias="MCP_TOOL_CATALOG_LIMIT")
 
     # 三个本地 sqlite 的历史保留天数：0 = 不清理。默认值保持改动前的行为
     # （用量/余额原为 30 天，审计此前不清理）。

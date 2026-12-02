@@ -79,6 +79,108 @@ def _cap_result(result: ToolResult, limit: int) -> ToolResult:
 
 ToolHandler = Callable[..., Awaitable[ToolResult]]
 
+#: MCP 只读工具超过这个数就改走「检索 + 调用」两个入口，别把上百个 schema 塞进每一轮 prompt。
+MCP_CATALOG_LIMIT_DEFAULT: Final[int] = 64
+MCP_FIND_TOOLS: Final[str] = "mcp_find_tools"
+MCP_CALL_TOOL: Final[str] = "mcp_call_tool"
+
+
+def _mcp_catalog_specs(read_tools: Sequence[ToolSpec]) -> list[ToolSpec]:
+    """把超量的只读 MCP 工具收成两个入口。
+
+    审批工具（`needs_approval=True`）**不进来**：走目录调用等于用一个工具名绕过按工具名的审批策略。
+    调用失败永远返回 `ToolResult`，和别的工具保持一致。
+    """
+    by_name = {spec.name: spec for spec in read_tools}
+
+    async def find_tools(query: str, limit: int = 8) -> ToolResult:
+        needle = query.strip().lower()
+        matches = [
+            spec
+            for spec in read_tools
+            if not needle or needle in spec.name.lower() or needle in spec.description.lower()
+        ]
+        picked = matches[: max(1, min(limit, 20))]
+        payload = {
+            "tools": [
+                {
+                    "name": spec.name,
+                    "description": spec.description,
+                    "parameters": spec.parameters,
+                }
+                for spec in picked
+            ],
+            "matched": len(matches),
+            "total": len(read_tools),
+        }
+        return ToolResult(
+            content=json.dumps(payload, ensure_ascii=False),
+            data={"matched": len(matches), "total": len(read_tools)},
+        )
+
+    async def call_tool(tool: str, arguments: dict[str, Any] | None = None) -> ToolResult:
+        spec = by_name.get(tool)
+        if spec is None:
+            return ToolResult(
+                ok=False,
+                error=f"工具目录里没有 {tool!r}；先用 {MCP_FIND_TOOLS} 查准确名字。",
+                data={"tool": tool},
+            )
+        try:
+            return await spec.handler(**(arguments or {}))
+        except TypeError as exc:
+            return ToolResult(ok=False, error=f"参数不匹配：{exc}", data={"tool": tool})
+        except Exception as exc:  # 工具自身炸了也不该把整轮对话带走
+            logger.warning("MCP 目录工具执行失败：%s", exc)
+            return ToolResult(ok=False, error=f"{tool} 执行失败：{exc}", data={"tool": tool})
+
+    find_spec = ToolSpec(
+        name=MCP_FIND_TOOLS,
+        description=(
+            "MCP 工具太多时按关键词检索工具目录，返回名字、用途与参数 schema。"
+            "先查 here 再调用，不要凭记忆拼工具名。"
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "关键词，可用工具名或用途片段"},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 20},
+            },
+            "required": ["query"],
+        },
+        kind="read",
+        handler=find_tools,
+    )
+    call_spec = ToolSpec(
+        name=MCP_CALL_TOOL,
+        description=(
+            "按名字调用目录里的只读 MCP 工具（参数放在 arguments 对象里）。"
+            f"不认识的工具先 {MCP_FIND_TOOLS}；写操作类工具不在这里，按原工具名直接调用。"
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "tool": {"type": "string", "description": f"{MCP_FIND_TOOLS} 返回的工具名"},
+                "arguments": {"type": "object", "description": "该工具的参数对象"},
+            },
+            "required": ["tool"],
+        },
+        kind="read",
+        handler=call_tool,
+    )
+    return [find_spec, call_spec]
+
+
+def _expand_mcp_specs(specs: Sequence[ToolSpec], limit: int) -> list[ToolSpec]:
+    """没超额原样返回；超额时只收「不问审批」的那批，其余仍逐个暴露。"""
+    if limit <= 0 or len(specs) <= limit:
+        return list(specs)
+    direct = [spec for spec in specs if spec.needs_approval]
+    read_tools = [spec for spec in specs if not spec.needs_approval]
+    if len(read_tools) <= limit:
+        return list(specs)
+    return [*direct, *_mcp_catalog_specs(read_tools)]
+
 
 @dataclass(frozen=True)
 class ToolSpec:
@@ -570,6 +672,7 @@ def build_default_registry(
     search_knowledge: Callable[[str, str, int], Awaitable[ToolResult]] | None = None,
     get_chunk_context: Callable[[int, int], Awaitable[ToolResult]] | None = None,
     mcp_tools: Sequence[ToolSpec] | None = None,
+    mcp_catalog_limit: int = MCP_CATALOG_LIMIT_DEFAULT,
     file_root: Path | None = None,
 ) -> ToolRegistry:
     """造一个带全部内置工具的注册表。依赖全部注入：账本/熔断由 API 层 Depends 管，自己 import 会
@@ -1026,7 +1129,8 @@ def build_default_registry(
     # 名字在 manager 那边已经拼好 `mcp__{server}__{tool}` 前缀并去重过，这里只登记。
     # 兜住 ValueError：手写的 spec 可能撞名，而一个工具撞名不该让整轮对话 500 ——
     # 模型少一个工具还能用别的，对话直接失败就什么都没有了。
-    for mcp_spec in mcp_tools or ():
+    # 超过 `mcp_catalog_limit` 时只读工具收成「检索 + 调用」两个入口（见 `_expand_mcp_specs`）。
+    for mcp_spec in _expand_mcp_specs(mcp_tools or (), mcp_catalog_limit):
         try:
             registry.register(mcp_spec)
         except ValueError:
@@ -1036,6 +1140,9 @@ def build_default_registry(
 
 
 __all__ = [
+    "MCP_CALL_TOOL",
+    "MCP_CATALOG_LIMIT_DEFAULT",
+    "MCP_FIND_TOOLS",
     "CalculateError",
     "ToolKind",
     "ToolNotFoundError",
