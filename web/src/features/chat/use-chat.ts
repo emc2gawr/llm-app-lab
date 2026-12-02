@@ -9,6 +9,7 @@ import { useAppState } from "@/lib/app-state"
 import { readThinking } from "@/features/chat/use-thinking"
 import {
   ApiError,
+  cancelAgentRun,
   chatCompletion,
   listPendingApprovals,
   respondToApproval,
@@ -219,6 +220,8 @@ export function useChat() {
   /** 正在提交答复的审批 id。点过之后按钮要立刻失效，否则会连点两次。 */
   const [answeringId, setAnsweringId] = useState<string | null>(null)
   const controllerRef = useRef<AbortController | null>(null)
+  /** 当前这一轮 Agent run 的 id（来自响应头 `X-Run-Id`）；纯文本流没有，保持 null。 */
+  const activeRunIdRef = useRef<string | null>(null)
   /**
    * `turns` 的镜像，但**同步**更新：`sendStream` 必须在 append 之后立刻读到最新列表去拼历史，而 `useState` 是异步的；
    * 有了它依赖数组里也不必塞 `turns`（否则流式每一帧 `patch` 都会让两个 callback 重建一遍）。唯一写入口是 `commit()`。
@@ -536,6 +539,9 @@ export function useChat() {
           onUsage: (next) => {
             draft.usage = next
           },
+          onRunId: (runId) => {
+            activeRunIdRef.current = runId
+          },
           onThinking: (thought) => {
             // 思考先到、工具调用后到（同一步里顺序固定），暂存下来等 `tool_call` 把它挂到那一步上。
             pendingReasoning = thought.text
@@ -614,6 +620,7 @@ export function useChat() {
           },
         })
 
+        activeRunIdRef.current = null
         flushSteps()
         setState({ phase: "idle" })
         reportHealth({ ok: true })
@@ -713,23 +720,37 @@ export function useChat() {
   )
 
   /**
-   * 中途停止：只对流式有意义，非流式请求本身很快就回来了。顺手清空待审批 —— abort 之后后端那边 `_agent_sse` 的
-   * finally 会把登记的单子全撤掉，那些 id 再答复过去只会拿到 `applied: false`，留着卡片等于让用户点一个必定无效的按钮。
+   * 收掉这一轮：先取 runId 再 abort —— abort 只断 SSE，后端那条 run 还在跑（工具可能正在执行），
+   * 不显式取消就白烧 token。非 Agent 流没有 runId，这一步自然跳过。
    */
-  const stop = useCallback(() => {
+  const abortActiveRun = useCallback(() => {
+    const runId = activeRunIdRef.current
+    activeRunIdRef.current = null
     controllerRef.current?.abort()
-    setPendingApprovals([])
+    if (runId !== null) {
+      // 尽力而为：run 可能刚好自己结束，取消回 404 / `cancelled: false` 都不该影响界面收尾。
+      void cancelAgentRun(runId).catch(() => {})
+    }
   }, [])
 
+  /**
+   * 中途停止：只对流式有意义，非流式请求本身很快就回来了。顺手清空待审批 —— 停掉之后后端会撤回登记的单子，
+   * 那些 id 再答复过去只会拿到 `applied: false`，留着卡片等于让用户点一个必定无效的按钮。
+   */
+  const stop = useCallback(() => {
+    abortActiveRun()
+    setPendingApprovals([])
+  }, [abortActiveRun])
+
   const clear = useCallback(() => {
-    controllerRef.current?.abort()
+    abortActiveRun()
     setPendingApprovals([])
     commit([])
     // 摘要属于「这通对话的上下文」，清空消息就必须一起清：留着它，下一轮会带着一段已经不存在的历史的摘要发出去，模型会答非所问。
     setSummary(null)
     setCoveredMessages(0)
     setState({ phase: "idle" })
-  }, [commit])
+  }, [abortActiveRun, commit])
 
   /**
    * 整体替换消息列表。两个调用点：切到另一通历史对话、新建一通空对话。不走 `append`/`patch` 是因为那两者都是
@@ -737,7 +758,7 @@ export function useChat() {
    */
   const replaceTurns = useCallback(
     (next: ChatTurn[]) => {
-      controllerRef.current?.abort()
+      abortActiveRun()
       // 换了一通对话，上一通留下的审批单在新对话里既没意义也不好回答。
       setPendingApprovals([])
       commit(next)
@@ -747,7 +768,7 @@ export function useChat() {
       setCoveredMessages(0)
       setState({ phase: "idle" })
     },
-    [commit]
+    [abortActiveRun, commit]
   )
 
   /**

@@ -1040,6 +1040,14 @@ export function listPendingApprovals(signal?: AbortSignal): Promise<AgentApprova
   )
 }
 
+/** 取消一条还在跑的 Agent run：停模型与工具，订阅端会收到 `run_cancelled` 帧。 */
+export async function cancelAgentRun(runId: string, signal?: AbortSignal): Promise<void> {
+  await request(`/v1/agent/runs/${encodeURIComponent(runId)}/cancel`, {
+    method: "POST",
+    signal,
+  })
+}
+
 /**
  * 设置 · MCP 服务器。密钥与 provider 同一条底线：GET 只回 `env_keys` / `env_hints`（末四位），
  * 想换就整把重填，想清空要显式传 `env: {}`。
@@ -1420,59 +1428,59 @@ type StreamChatOptions = ChatRequest & {
   onDone?: (fullText: string) => void
 }
 
+/** 断线续传的重试上限与退避基数：网络抖一下不该让整段回答重跑，但无限重试会把界面挂住。 */
+const MAX_RESUMES = 3
+const RESUME_BACKOFF_MS = 300
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+type RunSseOptions = {
+  signal?: AbortSignal
+  /** 流开始、第一帧之前回调一次，带响应头 `X-Request-ID`；重连不会重复回调。 */
+  onStart?: (requestId: string | null) => void
+  /** 每个 `data:` 帧解析成功后回调。`[DONE]` 与错误体不会传进来。 */
+  onFrame: (frame: Record<string, unknown>) => void
+  /** 响应头带 `X-Run-Id` 时回调一次：它既是续传凭据，也是「停止」按钮要用的 id。 */
+  onRunId?: (runId: string) => void
+  /** 断线后带 `Last-Event-ID` 续传（只有后端回 `X-Run-Id` 时才生效）。 */
+  resume?: boolean
+}
+
+type RunSseResult = "done" | "eof"
+
 /**
- * 手写 SSE 解析（`/v1/chat/completions` 与 `/v1/agent/chat` 共用）：按空行分帧，
- * `:` 开头的心跳注释行跳过，`data: [DONE]` 结束，错误以 `data: {"error":{...}}` 出现在流里。
+ * 读一段 SSE 响应体：按空行分帧、跳过心跳注释、`[DONE]` 结束、错误体转成 `ApiError`。
+ * 帧上的 `id:` 用于重连去重：`startSeq` 之前的帧直接跳过（后端会把没确认的帧重发一遍）。
  */
-async function runSse(
-  endpoint: string,
-  payload: Record<string, unknown>,
+async function readSseBody(
+  body: ReadableStream<Uint8Array>,
   options: {
-    signal?: AbortSignal
-    onStart?: (requestId: string | null) => void
-    /** 每个 `data:` 帧解析成功后回调。`[DONE]` 与错误体不会传进来。 */
     onFrame: (frame: Record<string, unknown>) => void
+    startSeq: number
+    onSeq: (seq: number) => void
   }
-): Promise<void> {
-  const { onStart, onFrame, signal } = options
-
-  let response: Response
-  try {
-    response = await fetch(endpoint, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", ...authHeaders() },
-      body: JSON.stringify({ ...payload, stream: true }),
-      signal,
-    })
-  } catch (error) {
-    if (error instanceof DOMException && error.name === "AbortError") {
-      throw new ApiError("aborted", "请求已取消")
-    }
-    throw new ApiError("network_error", "无法连接到后端服务")
-  }
-
-  // 鉴权、参数校验这些错误发生在流开始之前，仍然是正常 HTTP 错误。
-  if (!response.ok) {
-    throw await toApiError(response)
-  }
-  if (!response.body) {
-    throw new ApiError("internal_error", "响应没有可读的流")
-  }
-
-  // 请求号在响应头里 —— 流式响应的 body 全是 chunk，没有别的地方能拿到它。
-  onStart?.(response.headers.get("X-Request-ID"))
-
-  const reader = response.body.getReader()
+): Promise<RunSseResult> {
+  const reader = body.getReader()
   const decoder = new TextDecoder()
   let buffer = ""
   let streamError: ApiError | null = null
+  let seq = options.startSeq
 
   const handleFrame = (rawFrame: string): boolean => {
-    // 一帧可能含多行 `data:`（后端只发一行），保留拼接逻辑更稳。
     const dataLines: string[] = []
+    let frameSeq = 0
     for (const line of rawFrame.split("\n")) {
       // 以 `:` 开头是 SSE 注释（心跳），必须跳过。
       if (line.startsWith(":")) {
+        continue
+      }
+      if (line.startsWith("id:")) {
+        const value = Number.parseInt(line.slice(3).trim(), 10)
+        if (Number.isFinite(value)) {
+          frameSeq = value
+        }
         continue
       }
       if (line.startsWith("data:")) {
@@ -1497,17 +1505,26 @@ async function runSse(
     }
 
     if (isErrorBody(parsed)) {
-      const body = parsed.error
+      const errorBody = parsed.error
       streamError = new ApiError(
-        (body.code as ErrorCode) ?? "internal_error",
-        body.message ?? "流式响应中断",
-        { requestId: body.request_id ?? null, detail: body.detail }
+        (errorBody.code as ErrorCode) ?? "internal_error",
+        errorBody.message ?? "流式响应中断",
+        { requestId: errorBody.request_id ?? null, detail: errorBody.detail }
       )
       return true
     }
 
+    // 续传补发的帧：序号不大于已渲染过的一律跳过，否则界面会把同一段正文再叠一遍。
+    if (frameSeq > 0) {
+      if (frameSeq <= seq) {
+        return false
+      }
+      seq = frameSeq
+      options.onSeq(seq)
+    }
+
     if (typeof parsed === "object" && parsed !== null) {
-      onFrame(parsed as Record<string, unknown>)
+      options.onFrame(parsed as Record<string, unknown>)
     }
     return false
   }
@@ -1529,7 +1546,7 @@ async function runSse(
           if (streamError) {
             throw streamError
           }
-          return
+          return "done"
         }
         boundary = buffer.indexOf("\n\n")
       }
@@ -1554,6 +1571,86 @@ async function runSse(
 
   if (streamError) {
     throw streamError
+  }
+  return "eof"
+}
+
+/** 手写 SSE 解析（`/v1/chat/completions` 与 `/v1/agent/chat` 共用）：按空行分帧，断线可续。 */
+async function runSse(
+  endpoint: string,
+  payload: Record<string, unknown>,
+  options: RunSseOptions
+): Promise<void> {
+  const { signal, onStart, onFrame, onRunId, resume = false } = options
+
+  let runId: string | null = null
+  let lastSeq = 0
+  let resumes = 0
+
+  for (;;) {
+    let response: Response
+    try {
+      const headers: Record<string, string> = {
+        "Content-Type": "application/json",
+        ...authHeaders(),
+      }
+      if (runId !== null) {
+        headers["X-Run-Id"] = runId
+        headers["Last-Event-ID"] = String(lastSeq)
+      }
+      response = await fetch(endpoint, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ ...payload, stream: true }),
+        signal,
+      })
+    } catch (error) {
+      if (error instanceof DOMException && error.name === "AbortError") {
+        throw new ApiError("aborted", "请求已取消")
+      }
+      if (resume && runId !== null && resumes < MAX_RESUMES) {
+        resumes += 1
+        await sleep(RESUME_BACKOFF_MS * resumes)
+        continue
+      }
+      throw new ApiError("network_error", "无法连接到后端服务")
+    }
+
+    // 鉴权、参数校验这些错误发生在流开始之前，仍然是正常 HTTP 错误。
+    if (!response.ok) {
+      throw await toApiError(response)
+    }
+    if (!response.body) {
+      throw new ApiError("internal_error", "响应没有可读的流")
+    }
+
+    const headerRunId = response.headers.get("X-Run-Id")
+    if (headerRunId !== null && runId === null) {
+      runId = headerRunId
+      onRunId?.(headerRunId)
+    }
+    // 请求号只在第一次连接时回调：重连是新请求会带新号，覆盖它只会误导排查。
+    if (resumes === 0) {
+      onStart?.(response.headers.get("X-Request-ID"))
+    }
+
+    const result = await readSseBody(response.body, {
+      onFrame,
+      startSeq: lastSeq,
+      onSeq: (seq) => {
+        lastSeq = seq
+      },
+    })
+    if (result === "done") {
+      return
+    }
+
+    // 没收到 `[DONE]` 就结束：能确认是同一条 run 才续传，否则当作正常收尾（纯文本对话本来就没有 run id）。
+    if (!resume || runId === null || resumes >= MAX_RESUMES) {
+      return
+    }
+    resumes += 1
+    await sleep(RESUME_BACKOFF_MS * resumes)
   }
 }
 
@@ -1711,6 +1808,10 @@ type StreamAgentOptions = ChatRequest & {
   /** 上下文被压缩一段时回调（在正文帧之前），一轮可能不止一次。 */
   onCompacted?: (event: AgentContextCompacted) => void
   onFinished?: (event: AgentFinished) => void
+  /** 响应头带 `X-Run-Id` 时回调一次：续传与「停止」都用它。 */
+  onRunId?: (runId: string) => void
+  /** 服务端确认取消（`run_cancelled` 帧）：调用方据此区分「用户停的」与「出错的」。 */
+  onCancelled?: () => void
 }
 
 function readString(record: Record<string, unknown>, key: string): string {
@@ -1853,6 +1954,8 @@ export async function streamAgent(options: StreamAgentOptions): Promise<string> 
     onApprovalRequest,
     onCompacted,
     onFinished,
+    onRunId,
+    onCancelled,
     signal,
     ...payload
   } = options
@@ -1863,6 +1966,8 @@ export async function streamAgent(options: StreamAgentOptions): Promise<string> 
   await runSse("/v1/agent/chat", payload, {
     signal,
     onStart,
+    onRunId,
+    resume: true,
     onFrame: (frame) => {
       const type = typeof frame.type === "string" ? frame.type : ""
       if (type === "thinking") {
@@ -1893,6 +1998,11 @@ export async function streamAgent(options: StreamAgentOptions): Promise<string> 
       }
       if (type === "step_started") {
         // 目前不单独渲染；保留分支是为了让「哪些帧已知」显式，而不是靠兜底吞掉。
+        return
+      }
+      if (type === "run_cancelled") {
+        // 服务端确认停止：帧之后流会收尾，这里只把「是用户停的」告诉调用方。
+        onCancelled?.()
         return
       }
 
