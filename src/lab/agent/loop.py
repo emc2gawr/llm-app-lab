@@ -171,7 +171,7 @@ class ApprovalRequested:
 
 @dataclass(frozen=True)
 class TextDelta:
-    """一段最终回答的文本增量。"""
+    """一段给前端增量渲染的文本：最终回答，或工具轮里模型先说的过渡话。"""
 
     text: str
 
@@ -733,6 +733,10 @@ async def run_agent(
             break
 
         history.append(build_assistant_message(response))
+        # 带工具调用的一轮也可能先说话（「我先算一下」）。这段已经进历史，不发帧的话
+        # 前端只看到工具卡凭空出现，模型那句话在界面上彻底消失。
+        if response.content:
+            yield TextDelta(text=response.content)
 
         for call in response.tool_calls:
             key = (call.name, canonical_arguments(call.arguments))

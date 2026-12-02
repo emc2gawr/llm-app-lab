@@ -19,6 +19,7 @@ LLMClient → 循环）都是真代码，只有最外层的 HTTP 被换掉。
 from __future__ import annotations
 
 from collections.abc import Iterator
+from dataclasses import replace
 from typing import Any
 
 from lab.agent.loop import (
@@ -26,6 +27,7 @@ from lab.agent.loop import (
     AgentEvent,
     AgentFinished,
     TextDelta,
+    ToolCallRequested,
     ToolExecuted,
     UsageReported,
     build_assistant_message,
@@ -38,7 +40,7 @@ from lab.core.client import LLMClient
 from lab.core.config import Settings
 from lab.core.cost import Usage
 from lab.core.router import Deployment
-from lab.providers.base import LLMResponse, ToolCall
+from lab.providers.base import LLMRequest, LLMResponse, ToolCall
 from lab.providers.mock import MockProvider
 
 
@@ -317,3 +319,37 @@ def test_build_assistant_message_keeps_tool_calls() -> None:
         "tool_call_id": "call_9",
         "content": "ToolError: 参数不对",
     }
+
+
+class _ChattyProvider(MockProvider):
+    """工具轮也带一句过渡话：`MockProvider` 这类轮默认 `content=""`。"""
+
+    def complete(self, req: LLMRequest) -> LLMResponse:
+        response = super().complete(req)
+        if response.tool_calls:
+            return replace(response, content="我先算一下。")
+        return response
+
+
+async def test_transition_text_is_streamed_before_the_tool_call() -> None:
+    """带工具调用那一轮模型先说的话，必须作为 `TextDelta` 发出去。
+
+    它已经进了历史（`build_assistant_message`），但过去只发工具卡；前端于是看到工具卡
+    凭空出现，模型那句「我先算一下」整段消失 —— 历史里有、界面上没有，用户会以为
+    模型没说话就动了手。
+    """
+    provider = _ChattyProvider(
+        settings=_settings(),
+        content="结论：相差 0.6 个百分点。",
+        tool_call_rounds=[
+            [ToolCall(id="call_1", name="calculate", arguments='{"expression":"310-250"}')]
+        ],
+    )
+
+    events = await _collect(_client(provider), build_default_registry())
+
+    texts = [event.text for event in events if isinstance(event, TextDelta)]
+    assert texts == ["我先算一下。", "结论：相差 0.6 个百分点。"]
+    # 顺序：过渡文本先到、工具卡后到，前端才能渲染成「说一句 → 调工具」。
+    streamed = [event for event in events if isinstance(event, (TextDelta, ToolCallRequested))]
+    assert [type(event).__name__ for event in streamed[:2]] == ["TextDelta", "ToolCallRequested"]
