@@ -61,12 +61,11 @@ def test_a_single_oversized_frame_still_advances_the_sequence() -> None:
 
 
 def test_finished_runs_are_reclaimed_after_ttl(monkeypatch: pytest.MonkeyPatch) -> None:
+    now = {"value": 1_000.0}
+    monkeypatch.setattr("lab.api.agent_runs.time.monotonic", lambda: now["value"])
     registry = _registry()
     run = _run(registry)
     registry.finish(run)
-
-    now = {"value": 1_000.0}
-    monkeypatch.setattr("lab.api.agent_runs.time.monotonic", lambda: now["value"])
 
     registry.purge()
     assert registry.get(run.run_id) is run
