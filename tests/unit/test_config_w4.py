@@ -87,3 +87,9 @@ def test_agent_approval_timeout_is_configurable() -> None:
     assert _settings(agent_approval_timeout_s=30).agent_approval_timeout_s == 30
     with pytest.raises(ValidationError):
         _settings(agent_approval_timeout_s=0)
+
+
+def test_agents_md_injection_is_on_by_default() -> None:
+    # 默认注入；关掉只为对照排查，不该反过来成为默认。
+    assert _settings().agent_agents_md is True
+    assert _settings(agent_agents_md=False).agent_agents_md is False

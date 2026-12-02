@@ -19,7 +19,7 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy import select
 
 from lab import audit, workspace
-from lab.agent import compaction, sandbox
+from lab.agent import agents_md, compaction, sandbox
 from lab.agent.approval import ApprovalBroker, pid_of
 from lab.agent.loop import (
     DEFAULT_COMPACT_TRIGGER_TOKENS,
@@ -1011,15 +1011,19 @@ async def _build_response(
     #: run 表惰性兜底：同审批登记处，不带 lifespan 的 `TestClient` 也能用。
     run_registry = _run_registry(request)
     run = run_registry.create(request_id=request_id, created=created, model=display)
+    messages = compaction.inject_context_summary(
+        [message.model_dump() for message in payload.messages],
+        payload.context_summary,
+    )
+    if get_settings().agent_agents_md:
+        # 每次请求现读：用户改完 AGENTS.md 不用重启。指令只进 system 消息，不改变工具权限。
+        messages = agents_md.inject(messages, agents_md.load_agents_md(file_root))
     events = run_agent(
         client=client,
         registry=registry,
         # 必须认 `context_summary`：前端收到 `context_compacted` 就收窄发送窗口，这里不接的话
         # 被摘掉的轮次就真没了（模型看不到原文、也拿不到摘要，且不报错）。与 chat 端点同源。
-        messages=compaction.inject_context_summary(
-            [message.model_dump() for message in payload.messages],
-            payload.context_summary,
-        ),
+        messages=messages,
         model=payload.model,
         temperature=payload.temperature,
         max_tokens=payload.max_tokens,
