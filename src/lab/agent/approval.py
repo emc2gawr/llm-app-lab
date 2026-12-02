@@ -8,7 +8,7 @@ import asyncio
 import os
 import threading
 import uuid
-from typing import Final, Literal
+from typing import Any, Final, Literal
 
 #: 审批的四种结局。**闭集且 fail-closed**：调用方只认 `allowed-once`，其余三种
 #: 一律按拒绝处理；缺失、非本人、抛异常、不合规的答复者归入 `unavailable` 而非放行。
@@ -53,6 +53,8 @@ class ApprovalBroker:
         self._pending: dict[str, asyncio.Future[ApprovalOutcome]] = {}
         #: `request_id -> call_id`，只用于日志与排查（前端靠 SSE 帧自己关联）。
         self._owners: dict[str, str] = {}
+        #: 重建审批卡要用的元信息（工具名、参数摘要），只在单子待审期间存在。
+        self._meta: dict[str, dict[str, Any]] = {}
 
     @property
     def timeout_s(self) -> float:
@@ -73,7 +75,23 @@ class ApprovalBroker:
         with self._lock:
             return self._owners.get(request_id)
 
-    def request(self, *, call_id: str) -> tuple[str, asyncio.Future[ApprovalOutcome]]:
+    def pending_items(self) -> list[dict[str, Any]]:
+        """重建审批卡需要的全部信息（只含还在等的单子，按登记顺序）；页面刷新后靠它复原。"""
+        with self._lock:
+            return [
+                {"approval_id": request_id, **self._meta[request_id]}
+                for request_id in self._meta
+                if request_id in self._pending
+            ]
+
+    def request(
+        self,
+        *,
+        call_id: str,
+        step: int = 0,
+        tool_name: str = "",
+        preview: str = "",
+    ) -> tuple[str, asyncio.Future[ApprovalOutcome]]:
         """登记一次审批，返回 (request_id, future)。
         超时不在这里转成 outcome（只有调用方知道超时后该对模型说什么）；超过 MAX_PENDING 抛 ApprovalBrokerFull。
         """
@@ -87,6 +105,12 @@ class ApprovalBroker:
                 )
             self._pending[request_id] = future
             self._owners[request_id] = call_id
+            self._meta[request_id] = {
+                "step": step,
+                "tool_call_id": call_id,
+                "tool_name": tool_name,
+                "preview": preview,
+            }
         return request_id, future
 
     def resolve(self, request_id: str, decision: ApprovalOutcome) -> bool:
@@ -96,6 +120,7 @@ class ApprovalBroker:
         with self._lock:
             future = self._pending.pop(request_id, None)
             self._owners.pop(request_id, None)
+            self._meta.pop(request_id, None)
         if future is None or future.done():
             return False
         future.set_result(decision)

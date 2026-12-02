@@ -692,6 +692,25 @@ def register_agent_routes(app: FastAPI) -> None:
     """把 Agent 端点注册到应用上。"""
 
     @app.get(
+        "/v1/agent/approvals",
+        tags=["agent"],
+        summary="列出所有还在等的审批请求",
+        dependencies=[Depends(require_token)],
+    )
+    async def agent_pending_approvals(request: Request) -> dict[str, Any]:
+        """列出还在等的审批单（页面刷新后用它重建卡片）。
+
+        字段与 SSE 的 `approval_request` 帧一致，前端复用同一套解析与卡片组件。
+        """
+        broker: ApprovalBroker | None = getattr(request.app.state, "approval_broker", None)
+        if broker is None:
+            raise HTTPException(
+                status_code=503,
+                detail="审批登记处没有初始化（应用没有走正常的启动流程）。",
+            )
+        return {"items": broker.pending_items()}
+
+    @app.get(
         "/v1/agent/approvals/{approval_id}",
         tags=["agent"],
         summary="查询一个审批请求还在不在等待中",

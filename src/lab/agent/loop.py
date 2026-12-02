@@ -364,14 +364,19 @@ def _approval_preview(arguments: str) -> str:
 
 
 def _register_approval(
-    approvals: ApprovalBroker, call_id: str
+    approvals: ApprovalBroker,
+    call_id: str,
+    *,
+    step: int,
+    tool_name: str,
+    preview: str,
 ) -> tuple[str | None, asyncio.Future[ApprovalOutcome]]:
     """登记一次审批。broker 满时返回 `(None, 一个已完成的 future)`。
 
     这里**不抛异常**：待审堆积是运行状况问题，不该让整轮对话 500。两个分支都必须给出 future。
     """
     try:
-        return approvals.request(call_id=call_id)
+        return approvals.request(call_id=call_id, step=step, tool_name=tool_name, preview=preview)
     except Exception as exc:  # noqa: BLE001 - 登记失败也只是拒绝一次写操作
         logger.warning("审批登记失败，按拒绝处理：%s", exc)
         placeholder: asyncio.Future[ApprovalOutcome] = asyncio.get_running_loop().create_future()
@@ -770,7 +775,14 @@ async def run_agent(
                 # 永远失败"，完全看不出是顺序问题。放行判断写成白名单，只有 allowed-once 往下走。
                 outcome: ApprovalOutcome | None = None
                 if approvals is not None and registry.needs_approval(call.name):
-                    request_id, future = _register_approval(approvals, call.id)
+                    preview = _approval_preview(call.arguments)
+                    request_id, future = _register_approval(
+                        approvals,
+                        call.id,
+                        step=step,
+                        tool_name=call.name,
+                        preview=preview,
+                    )
                     if request_id is None:
                         # 登记失败（待审堆积），不弹卡片直接按拒绝处理。
                         outcome = "unavailable"
@@ -784,7 +796,7 @@ async def run_agent(
                                 call_id=call.id,
                                 request_id=request_id,
                                 name=call.name,
-                                preview=_approval_preview(call.arguments),
+                                preview=preview,
                             )
                             outcome = await _wait_for_approval(
                                 approvals,

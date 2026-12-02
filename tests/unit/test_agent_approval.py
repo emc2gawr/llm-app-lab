@@ -299,3 +299,25 @@ async def test_concurrent_requests_do_not_interfere() -> None:
 
     assert results == ["allowed-once" if i % 2 == 0 else "rejected" for i in range(10)]
     assert broker.pending_count() == 0
+
+
+async def test_pending_items_carry_what_the_card_needs() -> None:
+    """列表端点只靠登记处就能重建卡片：工具名、参数摘要、对应哪次调用都得记住。"""
+    broker = ap.ApprovalBroker()
+    request_id, _future = broker.request(
+        call_id="call-9", step=1, tool_name="edit_file", preview='{"path": "b.py"}'
+    )
+
+    assert broker.pending_items() == [
+        {
+            "approval_id": request_id,
+            "step": 1,
+            "tool_call_id": "call-9",
+            "tool_name": "edit_file",
+            "preview": '{"path": "b.py"}',
+        }
+    ]
+
+    broker.resolve(request_id, "allowed-once")
+
+    assert broker.pending_items() == []

@@ -448,6 +448,36 @@ def test_status_of_an_unknown_id_is_settled() -> None:
     assert response.json() == {"approval_id": "deadbeef", "pending": False, "tool_call_id": None}
 
 
+def test_list_endpoint_returns_what_a_refreshed_page_needs() -> None:
+    """刷新页面后，列表端点要一次给出卡片需要的全部信息（工具名、参数摘要、对应哪次调用）。"""
+    client, _ = _app()
+    with client:
+        broker: ApprovalBroker = _fastapi(client).state.approval_broker
+
+        async def register() -> tuple[str, asyncio.Future[Any]]:
+            return broker.request(
+                call_id="call-7", step=2, tool_name="write_file", preview='{"path": "a.txt"}'
+            )
+
+        request_id, _future = asyncio.run(register())
+
+        assert client.get("/v1/agent/approvals").json() == {
+            "items": [
+                {
+                    "approval_id": request_id,
+                    "step": 2,
+                    "tool_call_id": "call-7",
+                    "tool_name": "write_file",
+                    "preview": '{"path": "a.txt"}',
+                }
+            ]
+        }
+
+        client.post(f"/v1/agent/approvals/{request_id}", json={"decision": "rejected"})
+
+        assert client.get("/v1/agent/approvals").json() == {"items": []}
+
+
 def test_answer_endpoint_delivers_the_decision_to_the_waiting_future() -> None:
     """端到端：POST 真的把决定送进了那张单子。
 
