@@ -17,6 +17,15 @@ ApprovalOutcome = Literal["allowed-once", "rejected", "cancelled", "unavailable"
 #: 默认审批等待时长（秒）：太短天天误报超时，太长会让「忘了点」的对话一直挂着。
 DEFAULT_APPROVAL_TIMEOUT_S: Final[float] = 120.0
 
+#: 没人订阅时的挂起上限（秒）：刷新期间不急着拒绝，但也不能无限等（对齐 Studio 的 park 300s）。
+DEFAULT_PARK_TIMEOUT_S: Final[float] = 300.0
+
+#: 一张审批单从登记到裁决的总天花板：各处预算叠加也不能把它挂过一小时。
+MAX_WAIT_S: Final[float] = 3600.0
+
+#: 轮询粒度：答复能立刻唤醒（`asyncio.wait`），"有没有人订阅"的变化也够快生效。
+_TICK_S: Final[float] = 0.05
+
 #: 一个进程里最多同时挂多少个待审请求。只是防御，正常用不到。
 MAX_PENDING: Final[int] = 64
 
@@ -47,14 +56,28 @@ class ApprovalBroker:
     用 threading.Lock 而非 asyncio.Lock；run_agent 必须在 finally 里 cancel() 自己创建的 future。
     """
 
-    def __init__(self, *, timeout_s: float = DEFAULT_APPROVAL_TIMEOUT_S) -> None:
+    def __init__(
+        self,
+        *,
+        timeout_s: float = DEFAULT_APPROVAL_TIMEOUT_S,
+        park_timeout_s: float = DEFAULT_PARK_TIMEOUT_S,
+        max_wait_s: float = MAX_WAIT_S,
+    ) -> None:
         self._timeout_s = timeout_s
+        self._park_timeout_s = park_timeout_s
+        self._max_wait_s = max_wait_s
         self._lock = threading.Lock()
         self._pending: dict[str, asyncio.Future[ApprovalOutcome]] = {}
         #: `request_id -> call_id`，只用于日志与排查（前端靠 SSE 帧自己关联）。
         self._owners: dict[str, str] = {}
         #: 重建审批卡要用的元信息（工具名、参数摘要），只在单子待审期间存在。
         self._meta: dict[str, dict[str, Any]] = {}
+        #: `request_id -> run_id`，查这张单子所属的 run 现在有没有订阅者。
+        self._run_of: dict[str, str] = {}
+        #: `run_id -> 订阅者数`；断线减、重连加。
+        self._viewers: dict[str, int] = {}
+        #: 出现过订阅者的 run；只有这种 run 才启用挂起语义（纯脚本场景仍按普通超时）。
+        self._seen_viewers: set[str] = set()
 
     @property
     def timeout_s(self) -> float:
@@ -84,6 +107,26 @@ class ApprovalBroker:
                 if request_id in self._pending
             ]
 
+    def viewer_enter(self, run_id: str) -> None:
+        """有人开始订阅这条 run（SSE 连接建立）。"""
+        with self._lock:
+            self._viewers[run_id] = self._viewers.get(run_id, 0) + 1
+            self._seen_viewers.add(run_id)
+
+    def viewer_leave(self, run_id: str) -> None:
+        """订阅结束（断开或跑完）；计数归零就删键，别让它随 run 数量一直涨。"""
+        with self._lock:
+            count = self._viewers.get(run_id, 0) - 1
+            if count > 0:
+                self._viewers[run_id] = count
+            else:
+                self._viewers.pop(run_id, None)
+
+    def viewers(self, run_id: str) -> int:
+        """当前订阅者数量。只读。"""
+        with self._lock:
+            return self._viewers.get(run_id, 0)
+
     def request(
         self,
         *,
@@ -91,6 +134,7 @@ class ApprovalBroker:
         step: int = 0,
         tool_name: str = "",
         preview: str = "",
+        run_id: str = "",
     ) -> tuple[str, asyncio.Future[ApprovalOutcome]]:
         """登记一次审批，返回 (request_id, future)。
         超时不在这里转成 outcome（只有调用方知道超时后该对模型说什么）；超过 MAX_PENDING 抛 ApprovalBrokerFull。
@@ -105,6 +149,7 @@ class ApprovalBroker:
                 )
             self._pending[request_id] = future
             self._owners[request_id] = call_id
+            self._run_of[request_id] = run_id
             self._meta[request_id] = {
                 "step": step,
                 "tool_call_id": call_id,
@@ -121,10 +166,57 @@ class ApprovalBroker:
             future = self._pending.pop(request_id, None)
             self._owners.pop(request_id, None)
             self._meta.pop(request_id, None)
+            self._run_of.pop(request_id, None)
         if future is None or future.done():
             return False
         future.set_result(decision)
         return True
+
+    async def wait_decision(
+        self,
+        request_id: str,
+        future: asyncio.Future[ApprovalOutcome],
+        *,
+        timeout_s: float | None = None,
+    ) -> ApprovalOutcome:
+        """等答复，返回结局。
+
+        有人订阅时最长 `timeout_s`；没人订阅但这条 run 曾经有人看过时进入挂起（park，
+        刷新页面就属于这种），挂起上限 `park_timeout_s`；总时长到 `max_wait_s` 兜底。
+        从来没人订阅过的纯脚本场景按普通超时 —— 否则永远等不到答复。
+        """
+        budget = self._timeout_s if timeout_s is None else timeout_s
+        with self._lock:
+            run_id = self._run_of.get(request_id, "")
+            parking = bool(run_id) and run_id in self._seen_viewers
+        watched_s = 0.0
+        parked_s = 0.0
+        total_s = 0.0
+        was_watched = False
+        while True:
+            done, _ = await asyncio.wait({future}, timeout=_TICK_S)
+            if future in done:
+                return "unavailable" if future.cancelled() else future.result()
+            total_s += _TICK_S
+            watched = bool(run_id) and self.viewers(run_id) > 0
+            if not parking:
+                watched_s += _TICK_S
+                if watched_s >= budget:
+                    return "unavailable"
+            elif watched:
+                if not was_watched:
+                    watched_s = 0.0  # 重连回来给一轮新的等待预算
+                watched_s += _TICK_S
+                parked_s = 0.0
+                if watched_s >= budget:
+                    return "unavailable"
+            else:
+                parked_s += _TICK_S
+                if parked_s >= self._park_timeout_s:
+                    return "unavailable"
+            was_watched = watched
+            if total_s >= self._max_wait_s:
+                return "unavailable"
 
     def cancel(self, request_id: str) -> bool:
         """撤回一次审批（调用方被取消或断开时用）。结局是 `cancelled`。"""
@@ -146,6 +238,8 @@ class ApprovalBroker:
 __all__ = [
     "CLIENT_DECISIONS",
     "DEFAULT_APPROVAL_TIMEOUT_S",
+    "DEFAULT_PARK_TIMEOUT_S",
+    "MAX_WAIT_S",
     "MAX_PENDING",
     "PID_SEP",
     "ApprovalBroker",

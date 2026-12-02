@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 
 import pytest
 
@@ -321,3 +322,53 @@ async def test_pending_items_carry_what_the_card_needs() -> None:
     broker.resolve(request_id, "allowed-once")
 
     assert broker.pending_items() == []
+
+
+async def test_a_run_without_viewers_parks_instead_of_timing_out() -> None:
+    """刷新页面后（没人订阅）审批进入挂起：不按有人看时的短超时杀单，只有 park 上限才拒。"""
+    broker = ap.ApprovalBroker(park_timeout_s=0.25, max_wait_s=5.0)
+    broker.viewer_enter("run-1")
+    broker.viewer_leave("run-1")  # 曾经有人看，现在没有（= 用户刷新）
+    request_id, future = broker.request(call_id="call-1", run_id="run-1")
+
+    started = time.monotonic()
+    outcome = await broker.wait_decision(request_id, future, timeout_s=0.05)
+    elapsed = time.monotonic() - started
+
+    assert outcome == "unavailable"
+    # 0.05s 的「有人看」预算不能生效，否则刷新一次就把单子杀了
+    assert elapsed >= 0.2
+
+
+async def test_a_live_viewer_uses_the_short_timeout_not_park() -> None:
+    """有人盯着看时仍按短超时：不能因为 park 能力就把等太久改成无限等。"""
+    broker = ap.ApprovalBroker(park_timeout_s=5.0, max_wait_s=10.0)
+    broker.viewer_enter("run-1")
+    request_id, future = broker.request(call_id="call-1", run_id="run-1")
+
+    started = time.monotonic()
+    outcome = await broker.wait_decision(request_id, future, timeout_s=0.05)
+
+    assert outcome == "unavailable"
+    assert time.monotonic() - started < 1.0
+
+
+async def test_park_semantics_only_apply_after_a_viewer_was_seen() -> None:
+    """从来没有订阅者的场景（纯脚本/单测）按普通超时，否则永远等不到答复。"""
+    broker = ap.ApprovalBroker(park_timeout_s=5.0, max_wait_s=10.0)
+    request_id, future = broker.request(call_id="call-1", run_id="run-1")
+
+    outcome = await broker.wait_decision(request_id, future, timeout_s=0.05)
+
+    assert outcome == "unavailable"
+
+
+async def test_viewer_count_round_trips() -> None:
+    """订阅计数要成对增减；归零后不能留下空键。"""
+    broker = ap.ApprovalBroker()
+    broker.viewer_enter("run-1")
+    broker.viewer_enter("run-1")
+    assert broker.viewers("run-1") == 2
+    broker.viewer_leave("run-1")
+    broker.viewer_leave("run-1")
+    assert broker.viewers("run-1") == 0

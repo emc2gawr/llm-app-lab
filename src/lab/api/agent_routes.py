@@ -663,29 +663,37 @@ async def _agent_sse(
     request: Request,
     last_event_id: int = 0,
     interval: float = HEARTBEAT_INTERVAL_S,
+    approvals: ApprovalBroker | None = None,
 ) -> AsyncIterator[str]:
     """订阅一个 run：先补 `Last-Event-ID` 之后的帧再持续跟播，长时间没新帧发心跳注释。
 
     run 在后台跑，客户端断开不打断模型与工具；重连只补没发过的帧。
     """
     cursor = max(0, last_event_id)
-    while True:
-        # 断开检查放最前面：心跳分支也不能跳过，而心跳恰恰只在长时间没产出时出现。
-        if await request.is_disconnected():
-            return
-        pending = run.events_after(cursor)
-        for seq, payload in pending:
-            cursor = seq
-            yield f"id: {seq}\ndata: {payload}\n\n"
-        # 边发边有新增：先回到循环开头重取，不能拿旧快照直接判 run 已结束。
-        if pending:
-            continue
-        if run.done:
-            yield "data: [DONE]\n\n"
-            return
-        await run.wait_change(interval)
-        if not run.events_after(cursor):
-            yield PING_FRAME
+    # 订阅者在等审批时算「有人看着」：这期间超时按 120s；断开后转 park，别急着判无人答复。
+    if approvals is not None:
+        approvals.viewer_enter(run.run_id)
+    try:
+        while True:
+            # 断开检查放最前面：心跳分支也不能跳过，而心跳恰恰只在长时间没产出时出现。
+            if await request.is_disconnected():
+                return
+            pending = run.events_after(cursor)
+            for seq, payload in pending:
+                cursor = seq
+                yield f"id: {seq}\ndata: {payload}\n\n"
+            # 边发边有新增：先回到循环开头重取，不能拿旧快照直接判 run 已结束。
+            if pending:
+                continue
+            if run.done:
+                yield "data: [DONE]\n\n"
+                return
+            await run.wait_change(interval)
+            if not run.events_after(cursor):
+                yield PING_FRAME
+    finally:
+        if approvals is not None:
+            approvals.viewer_leave(run.run_id)
 
 
 # ------------------------------------------------------------------- 路由注册
@@ -871,10 +879,15 @@ def _resolve_budget(payload: ChatCompletionRequest) -> Budget:
     )
 
 
-def _sse_response(run: AgentRun, request: Request, last_event_id: int) -> StreamingResponse:
+def _sse_response(
+    run: AgentRun,
+    request: Request,
+    last_event_id: int,
+    approvals: ApprovalBroker | None = None,
+) -> StreamingResponse:
     """把一条 run 包成 SSE 响应；新建与重连只有请求头不同。"""
     return StreamingResponse(
-        _agent_sse(run=run, request=request, last_event_id=last_event_id),
+        _agent_sse(run=run, request=request, last_event_id=last_event_id, approvals=approvals),
         media_type="text/event-stream",
         headers={
             # 逐块转发，别让浏览器/代理缓存整条流
@@ -906,7 +919,12 @@ async def _build_response(
         resumed = _run_registry(request).get(resume_id)
         if resumed is None:
             raise HTTPException(status_code=404, detail="这次运行的记录已经过期，无法续传")
-        return _sse_response(resumed, request, _last_event_id(request))
+        return _sse_response(
+            resumed,
+            request,
+            _last_event_id(request),
+            getattr(request.app.state, "approval_broker", None),
+        )
 
     request_id = _request_id(request)
     created = int(time.time())
@@ -944,6 +962,9 @@ async def _build_response(
     )
 
     budget = _resolve_budget(payload)
+    #: run 表惰性兜底：同审批登记处，不带 lifespan 的 `TestClient` 也能用。
+    run_registry = _run_registry(request)
+    run = run_registry.create(request_id=request_id, created=created, model=display)
     events = run_agent(
         client=client,
         registry=registry,
@@ -963,14 +984,13 @@ async def _build_response(
         max_compactions=budget.max_compactions,
         approvals=approvals,
         approval_timeout_s=approval_timeout_s,
+        # 审批单记下属于哪条 run：没人订阅时走 park，而不是 120s 就判无人答复。
+        approval_run_id=run.run_id,
     )
-    #: run 表惰性兜底：同审批登记处，不带 lifespan 的 `TestClient` 也能用。
-    run_registry = _run_registry(request)
-    run = run_registry.create(request_id=request_id, created=created, model=display)
     run.task = asyncio.create_task(
         _drive_run(run, events, registry=run_registry, ledger=ledger, approvals=approvals)
     )
-    return _sse_response(run, request, _last_event_id(request))
+    return _sse_response(run, request, _last_event_id(request), approvals)
 
 
 __all__ = [

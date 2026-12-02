@@ -197,6 +197,53 @@ def _slow_events() -> AsyncIterator[AgentEvent]:
     return _gen()
 
 
+class _ViewerSpy(ApprovalBroker):
+    """记录订阅进出，用来钉住「SSE 连接 = 有人看着」这条语义。"""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.entered: list[str] = []
+        self.left: list[str] = []
+
+    def viewer_enter(self, run_id: str) -> None:
+        super().viewer_enter(run_id)
+        self.entered.append(run_id)
+
+    def viewer_leave(self, run_id: str) -> None:
+        super().viewer_leave(run_id)
+        self.left.append(run_id)
+
+
+async def test_subscriber_is_counted_as_a_viewer() -> None:
+    """订阅期间算「有人看着」；流结束必须减回去，否则审批会永远不进 park、或永远停在 park。"""
+
+    async def _events() -> AsyncIterator[AgentEvent]:
+        yield TextDelta(text="嗯")
+
+    spy = _ViewerSpy()
+    run = AgentRun(request_id="req-viewer", created=1, model="mock-chat")
+    registry = AgentRunRegistry()
+    task = asyncio.create_task(
+        _drive_run(run, _events(), registry=registry, ledger=None, approvals=None)
+    )
+    try:
+        async for _line in _agent_sse(
+            run=run,
+            request=_CountingRequest(),  # type: ignore[arg-type]
+            interval=0.01,
+            approvals=spy,
+        ):
+            pass
+    finally:
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+
+    assert spy.entered == [run.run_id]
+    assert spy.left == [run.run_id]
+    assert spy.viewers(run.run_id) == 0
+
+
 async def test_disconnect_is_checked_during_heartbeats() -> None:
     """心跳期间必须查断开。
 

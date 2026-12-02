@@ -370,13 +370,16 @@ def _register_approval(
     step: int,
     tool_name: str,
     preview: str,
+    run_id: str = "",
 ) -> tuple[str | None, asyncio.Future[ApprovalOutcome]]:
     """登记一次审批。broker 满时返回 `(None, 一个已完成的 future)`。
 
     这里**不抛异常**：待审堆积是运行状况问题，不该让整轮对话 500。两个分支都必须给出 future。
     """
     try:
-        return approvals.request(call_id=call_id, step=step, tool_name=tool_name, preview=preview)
+        return approvals.request(
+            call_id=call_id, step=step, tool_name=tool_name, preview=preview, run_id=run_id
+        )
     except Exception as exc:  # noqa: BLE001 - 登记失败也只是拒绝一次写操作
         logger.warning("审批登记失败，按拒绝处理：%s", exc)
         placeholder: asyncio.Future[ApprovalOutcome] = asyncio.get_running_loop().create_future()
@@ -397,10 +400,7 @@ async def _wait_for_approval(
     不撤回会留一张永不 resolve 的单子，症状只是「内存缓慢增长」，几个月都发现不了。
     """
     try:
-        return await asyncio.wait_for(future, timeout=timeout_s)
-    except TimeoutError:
-        logger.info("审批超时：%s（%.0f 秒内没有答复）", request_id, timeout_s)
-        return "unavailable"
+        return await approvals.wait_decision(request_id, future, timeout_s=timeout_s)
     except asyncio.CancelledError:
         approvals.cancel(request_id)
         raise
@@ -558,6 +558,7 @@ async def run_agent(
     system_prompt: str | None = DEFAULT_SYSTEM_PROMPT,
     approvals: ApprovalBroker | None = None,
     approval_timeout_s: float = DEFAULT_APPROVAL_TIMEOUT_S,
+    approval_run_id: str | None = None,
     compact_trigger_tokens: int | None = DEFAULT_COMPACT_TRIGGER_TOKENS,
     keep_recent_steps: int = DEFAULT_KEEP_RECENT_STEPS,
     max_compactions: int = DEFAULT_MAX_COMPACTIONS,
@@ -782,6 +783,7 @@ async def run_agent(
                         step=step,
                         tool_name=call.name,
                         preview=preview,
+                        run_id=approval_run_id or "",
                     )
                     if request_id is None:
                         # 登记失败（待审堆积），不弹卡片直接按拒绝处理。
