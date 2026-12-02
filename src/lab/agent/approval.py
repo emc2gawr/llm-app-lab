@@ -63,6 +63,11 @@ class ApprovalBroker:
         with self._lock:
             return len(self._pending)
 
+    def is_pending(self, request_id: str) -> bool:
+        """这个审批单还在等答复吗。只读查询，不改变单子的生命周期。"""
+        with self._lock:
+            return request_id in self._pending
+
     def owner_of(self, request_id: str) -> str | None:
         """这个审批单对应哪个 tool call。仅诊断用。"""
         with self._lock:

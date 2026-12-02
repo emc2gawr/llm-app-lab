@@ -413,6 +413,41 @@ def test_unknown_approval_id_is_not_an_error() -> None:
     assert response.json() == {"applied": False, "approval_id": "deadbeef"}
 
 
+def test_status_endpoint_reports_whether_a_card_is_still_waiting() -> None:
+    """刷新页面后前端靠它恢复「还有一张卡等你点」，而不是静默丢掉这次审批。"""
+    client, _ = _app()
+    with client:
+        broker: ApprovalBroker = _fastapi(client).state.approval_broker
+
+        async def register() -> tuple[str, asyncio.Future[Any]]:
+            return broker.request(call_id="call-7")
+
+        request_id, _future = asyncio.run(register())
+
+        waiting = client.get(f"/v1/agent/approvals/{request_id}")
+        assert waiting.status_code == 200
+        assert waiting.json() == {
+            "approval_id": request_id,
+            "pending": True,
+            "tool_call_id": "call-7",
+        }
+
+        client.post(f"/v1/agent/approvals/{request_id}", json={"decision": "rejected"})
+
+        settled = client.get(f"/v1/agent/approvals/{request_id}").json()
+        assert settled == {"approval_id": request_id, "pending": False, "tool_call_id": None}
+
+
+def test_status_of_an_unknown_id_is_settled() -> None:
+    """不存在的单子返回 200 + `pending=false`：前端要把「迟了一步」和「接口坏了」分开处理。"""
+    client, _ = _app()
+    with client:
+        response = client.get("/v1/agent/approvals/deadbeef")
+
+    assert response.status_code == 200
+    assert response.json() == {"approval_id": "deadbeef", "pending": False, "tool_call_id": None}
+
+
 def test_answer_endpoint_delivers_the_decision_to_the_waiting_future() -> None:
     """端到端：POST 真的把决定送进了那张单子。
 

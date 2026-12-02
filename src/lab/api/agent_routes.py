@@ -691,6 +691,31 @@ async def _agent_sse(
 def register_agent_routes(app: FastAPI) -> None:
     """把 Agent 端点注册到应用上。"""
 
+    @app.get(
+        "/v1/agent/approvals/{approval_id}",
+        tags=["agent"],
+        summary="查询一个审批请求还在不在等待中",
+        dependencies=[Depends(require_token)],
+    )
+    async def agent_approval_status(approval_id: str, request: Request) -> dict[str, Any]:
+        """只读查询：页面刷新后前端据此恢复「还有一张卡等你点」。
+
+        已答复、已被撤回、或属于别的进程时返回 `pending=false`（200），不报 404：
+        「你迟了一步」和「接口不存在」是两件需要不同处理的事。
+        """
+        broker: ApprovalBroker | None = getattr(request.app.state, "approval_broker", None)
+        if broker is None:
+            raise HTTPException(
+                status_code=503,
+                detail="审批登记处没有初始化（应用没有走正常的启动流程）。",
+            )
+        pending = broker.is_pending(approval_id)
+        return {
+            "approval_id": approval_id,
+            "pending": pending,
+            "tool_call_id": broker.owner_of(approval_id) if pending else None,
+        }
+
     @app.post(
         "/v1/agent/approvals/{approval_id}",
         tags=["agent"],

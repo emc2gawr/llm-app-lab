@@ -63,6 +63,26 @@ async def test_request_registers_a_pending_future() -> None:
     assert broker.owner_of(request_id) == "call-1"
 
 
+async def test_is_pending_tracks_the_lifecycle_without_side_effects() -> None:
+    """查询端点靠它回答「还有没有一张卡等你点」。
+
+    只读：查一次不能让单子被消费掉，也不能动 `pending_count`。
+    """
+    broker = ap.ApprovalBroker()
+    request_id, _ = broker.request(call_id="call-1")
+
+    assert broker.is_pending(request_id) is True
+    assert broker.pending_count() == 1
+
+    broker.resolve(request_id, "rejected")
+
+    assert broker.is_pending(request_id) is False
+    assert broker.pending_count() == 0
+    other, _ = broker.request(call_id="call-2")
+    assert broker.is_pending(request_id) is False
+    assert broker.is_pending(other) is True
+
+
 async def test_request_id_carries_the_issuing_pid() -> None:
     """id 里必须带 pid：多 worker 时收到答复的那个进程靠它判断「不是我发的」。"""
     import os
