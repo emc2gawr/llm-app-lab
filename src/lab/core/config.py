@@ -42,6 +42,9 @@ class Settings(BaseSettings):
     agent_agents_md: bool = Field(True, alias="AGENT_AGENTS_MD")
     # MCP 只读工具超过这个数就改走「检索 + 调用」，避免每轮 prompt 塞上百个 schema。
     mcp_tool_catalog_limit: int = Field(64, gt=0, alias="MCP_TOOL_CATALOG_LIMIT")
+    #: 进程内定时调度：关掉只留 REST 管理，不起扫描循环。
+    scheduler_enabled: bool = Field(True, alias="SCHEDULER_ENABLED")
+    scheduler_tick_s: float = Field(5.0, gt=0, alias="SCHEDULER_TICK_S")
 
     # 三个本地 sqlite 的历史保留天数：0 = 不清理。默认值保持改动前的行为
     # （用量/余额原为 30 天，审计此前不清理）。

@@ -39,6 +39,7 @@ from lab.api.middleware import AccessLogMiddleware, MetricsMiddleware, RequestId
 from lab.api.provider_routes import register_provider_routes
 from lab.api.rag_routes import register_rag_routes
 from lab.api.rag_settings_routes import register_rag_settings_routes
+from lab.api.scheduler_routes import register_scheduler_routes
 from lab.api.schemas import (
     AssistantMessage,
     ChatCompactionOut,
@@ -65,6 +66,7 @@ from lab.core.metrics import MetricsRegistry
 from lab.core.usage import UsageLedger, UsageRecord
 from lab.paths import console_assets_dir, web_assets_dir
 from lab.providers.base import LLMResponse, StreamUsage
+from lab.scheduler import SchedulerRunner, SchedulerStore
 
 logger = logging.getLogger(__name__)
 
@@ -498,6 +500,14 @@ async def _mcp_lifespan(app: FastAPI) -> AsyncIterator[None]:
     approvals = ApprovalBroker()
     app.state.approval_broker = approvals
 
+    # 定时任务：调度器只在本进程起一份；多 worker 时靠任务行的 lease 去重。
+    scheduler_store = SchedulerStore()
+    app.state.scheduler_store = scheduler_store
+    scheduler = SchedulerRunner(scheduler_store, tick_s=get_settings().scheduler_tick_s)
+    app.state.scheduler = scheduler
+    if get_settings().scheduler_enabled:
+        await scheduler.start()
+
     manager = build_manager()
     app.state.mcp_manager = manager
     try:
@@ -507,6 +517,7 @@ async def _mcp_lifespan(app: FastAPI) -> AsyncIterator[None]:
     try:
         yield
     finally:
+        await scheduler.stop()
         # 先撤回待审请求再关 MCP：正在等审批的协程要拿到 `cancelled`
         # 才能干净收尾，否则它们挂到 uvicorn 超时被硬杀。
         cancelled = approvals.cancel_all()
@@ -564,6 +575,7 @@ def create_app(
     register_mcp_routes(app)
     register_chat_routes(app)
     register_agent_routes(app)
+    register_scheduler_routes(app)
     register_audit_routes(app)
 
     @app.get("/", include_in_schema=False)
