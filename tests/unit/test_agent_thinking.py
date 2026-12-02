@@ -8,11 +8,15 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import json
 from collections.abc import AsyncIterator, Iterator
+from typing import Any
 
 import pytest
 
+from lab.agent.approval import ApprovalBroker
 from lab.agent.loop import (
     AgentEvent,
     AgentFinished,
@@ -23,7 +27,8 @@ from lab.agent.loop import (
     run_agent,
 )
 from lab.agent.tools import build_default_registry
-from lab.api.agent_routes import _agent_sse
+from lab.api.agent_routes import HEARTBEAT_INTERVAL_S, _agent_sse, _drive_run
+from lab.api.agent_runs import AgentRun, AgentRunRegistry
 from lab.core.cost import Usage
 from lab.core.usage import UsageLedger
 from lab.providers.base import LLMResponse, ToolCall
@@ -90,6 +95,46 @@ async def test_agent_loop_emits_thought_before_tool_call() -> None:
     assert finished.steps[0].to_dict()["reasoning"].startswith("先把 notes 目录")
 
 
+async def _stream_lines(
+    events: AsyncIterator[AgentEvent],
+    request: Any,
+    *,
+    request_id: str = "req-test",
+    created: int = 1,
+    model: str = "mock-chat",
+    ledger: UsageLedger | None = None,
+    approvals: ApprovalBroker | None = None,
+    interval: float = HEARTBEAT_INTERVAL_S,
+) -> list[str]:
+    """起一个内联 run，收完订阅端写出的所有行（等价于旧版直接驱动 `_agent_sse`）。"""
+    run = AgentRun(request_id=request_id, created=created, model=model)
+    registry = AgentRunRegistry()
+    task = asyncio.create_task(
+        _drive_run(run, events, registry=registry, ledger=ledger, approvals=approvals)
+    )
+    lines: list[str] = []
+    try:
+        async for line in _agent_sse(run=run, request=request, interval=interval):
+            lines.append(line)
+    finally:
+        if not task.done():
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+    return lines
+
+
+def _payloads(lines: list[str]) -> list[dict[str, Any]]:
+    """从 `id:` + `data:` 的组合帧里取 payload；心跳与 `[DONE]` 不算。"""
+    payloads: list[dict[str, Any]] = []
+    for line in lines:
+        for part in line.splitlines():
+            body = part.removeprefix("data: ")
+            if body.startswith("{"):
+                payloads.append(json.loads(body))
+    return payloads
+
+
 async def test_agent_sse_emits_thinking_frame_before_tool_call() -> None:
     """`thinking` 帧带 `type`，前端必须在读 `choices` 之前分派它。"""
 
@@ -105,21 +150,12 @@ async def test_agent_sse_emits_thinking_frame_before_tool_call() -> None:
         async def is_disconnected(self) -> bool:
             return False
 
-    lines = [
-        line.strip()
-        async for line in _agent_sse(
-            events=_events(),
-            request=_NeverDisconnected(),  # type: ignore[arg-type]
-            request_id="req-thinking",
-            created=1,
-            model="mock-chat",
-            ledger=UsageLedger(),
-            interval=60.0,
-        )
-    ]
+    lines = await _stream_lines(
+        _events(), _NeverDisconnected(), request_id="req-thinking", ledger=UsageLedger()
+    )
 
-    assert lines[-1] == "data: [DONE]"
-    payloads = [json.loads(line.removeprefix("data: ")) for line in lines[:-1]]
+    assert lines[-1] == "data: [DONE]\n\n"
+    payloads = _payloads(lines)
     assert [payload.get("type") for payload in payloads][:3] == [
         "step_started",
         "thinking",

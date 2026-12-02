@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import threading
 from collections.abc import AsyncIterator, Sequence
@@ -25,9 +26,10 @@ import pytest
 from fastapi.testclient import TestClient
 
 from lab.agent.approval import MAX_PENDING, ApprovalBroker
-from lab.agent.loop import run_agent
+from lab.agent.loop import AgentEvent, run_agent
 from lab.agent.tools import ToolRegistry, ToolResult
-from lab.api.agent_routes import _agent_sse
+from lab.api.agent_routes import HEARTBEAT_INTERVAL_S, _agent_sse, _drive_run
+from lab.api.agent_runs import AgentRun, AgentRunRegistry
 from lab.api.deps import get_client, get_usage_ledger
 from lab.api.main import create_app
 from lab.api.rag_deps import get_embedder, get_hybrid_searcher, get_rag_session, get_reranker
@@ -121,6 +123,44 @@ def _write_provider() -> MockProvider:
     )
 
 
+async def _stream_lines(
+    events: AsyncIterator[AgentEvent],
+    request: Any,
+    *,
+    request_id: str = "req-test",
+    created: int = 1,
+    model: str = "mock-chat",
+    ledger: UsageLedger | None = None,
+    approvals: ApprovalBroker | None = None,
+    interval: float = HEARTBEAT_INTERVAL_S,
+) -> list[str]:
+    """起一个内联 run，收完订阅端写出的所有行（等价于旧版直接驱动 `_agent_sse`）。"""
+    run = AgentRun(request_id=request_id, created=created, model=model)
+    registry = AgentRunRegistry()
+    task = asyncio.create_task(
+        _drive_run(run, events, registry=registry, ledger=ledger, approvals=approvals)
+    )
+    lines: list[str] = []
+    try:
+        async for line in _agent_sse(run=run, request=request, interval=interval):
+            lines.append(line)
+    finally:
+        if not task.done():
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+    return lines
+
+
+def _payload_of(chunk: str) -> dict[str, Any] | None:
+    """从一帧（`id:` + `data:` 组合）里取 payload；`[DONE]` 与心跳返回 None。"""
+    for part in chunk.splitlines():
+        body = part.removeprefix("data: ")
+        if body.startswith("{"):
+            return json.loads(body)
+    return None
+
+
 async def _frames_until_done(
     *,
     broker: ApprovalBroker | None,
@@ -145,24 +185,30 @@ async def _frames_until_done(
         max_steps=2,
     )
     frames: list[dict[str, Any]] = []
-    async for chunk in _agent_sse(
-        events=events,
-        request=_NeverDisconnected(),  # type: ignore[arg-type]
-        request_id="req-test",
-        created=1,
-        model="mock-chat",
-        ledger=None,
-        approvals=broker,
-        interval=60.0,
-    ):
-        if chunk == "data: [DONE]\n\n":
-            frames.append({"type": "[DONE]"})
-            continue
-        assert chunk.startswith("data: "), chunk
-        frame = json.loads(chunk.removeprefix("data: ").strip())
-        frames.append(frame)
-        if frame.get("type") == "approval_request" and broker is not None and decision is not None:
-            broker.resolve(frame["approval_id"], decision)  # type: ignore[arg-type]
+    run = AgentRun(request_id="req-test", created=1, model="mock-chat")
+    run_registry = AgentRunRegistry()
+    task = asyncio.create_task(
+        _drive_run(run, events, registry=run_registry, ledger=None, approvals=broker)
+    )
+    try:
+        async for chunk in _agent_sse(run=run, request=_NeverDisconnected(), interval=60.0):  # type: ignore[arg-type]
+            if chunk == "data: [DONE]\n\n":
+                frames.append({"type": "[DONE]"})
+                continue
+            frame = _payload_of(chunk)
+            assert frame is not None, chunk
+            frames.append(frame)
+            if (
+                frame.get("type") == "approval_request"
+                and broker is not None
+                and decision is not None
+            ):
+                broker.resolve(frame["approval_id"], decision)  # type: ignore[arg-type]
+    finally:
+        if not task.done():
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
     return frames, calls
 
 
@@ -345,19 +391,7 @@ def test_agent_sse_cleans_up_when_the_stream_ends_early() -> None:
         )
 
     async def scenario() -> int:
-        chunks = [
-            chunk
-            async for chunk in _agent_sse(
-                events=events(),
-                request=_NeverDisconnected(),  # type: ignore[arg-type]
-                request_id="req-test",
-                created=1,
-                model="mock-chat",
-                ledger=None,
-                approvals=broker,
-                interval=60.0,
-            )
-        ]
+        chunks = await _stream_lines(events(), _NeverDisconnected(), approvals=broker)
         assert any("approval_request" in chunk for chunk in chunks)
         return broker.pending_count()
 
@@ -379,18 +413,7 @@ def test_sse_without_a_broker_still_works() -> None:
         )
 
     async def scenario() -> list[str]:
-        return [
-            chunk
-            async for chunk in _agent_sse(
-                events=events(),
-                request=_NeverDisconnected(),  # type: ignore[arg-type]
-                request_id="req-test",
-                created=1,
-                model="mock-chat",
-                ledger=None,
-                interval=60.0,
-            )
-        ]
+        return await _stream_lines(events(), _NeverDisconnected())
 
     chunks = asyncio.run(scenario())
     assert chunks[-1] == "data: [DONE]\n\n"

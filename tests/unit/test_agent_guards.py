@@ -15,16 +15,20 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import time
 from collections.abc import AsyncIterator
 from typing import Any
 
+from lab.agent.approval import ApprovalBroker
 from lab.agent.loop import AgentEvent, AgentFinished, TextDelta, ToolExecuted, run_agent
 from lab.agent.tools import ToolRegistry, ToolResult
-from lab.api.agent_routes import _agent_sse
+from lab.api.agent_routes import HEARTBEAT_INTERVAL_S, _agent_sse, _drive_run
+from lab.api.agent_runs import AgentRun, AgentRunRegistry
 from lab.core.client import LLMClient
 from lab.core.config import Settings
 from lab.core.router import Deployment
+from lab.core.usage import UsageLedger
 from lab.providers.base import ToolCall
 from lab.providers.mock import MockProvider
 
@@ -47,6 +51,35 @@ async def _collect(client: LLMClient, registry: ToolRegistry, **kwargs: Any) -> 
     ):
         events.append(event)
     return events
+
+
+async def _stream_lines(
+    events: AsyncIterator[AgentEvent],
+    request: Any,
+    *,
+    request_id: str = "req-test",
+    created: int = 1,
+    model: str = "mock-chat",
+    ledger: UsageLedger | None = None,
+    approvals: ApprovalBroker | None = None,
+    interval: float = HEARTBEAT_INTERVAL_S,
+) -> list[str]:
+    """起一个内联 run，收完订阅端写出的所有行（等价于旧版直接驱动 `_agent_sse`）。"""
+    run = AgentRun(request_id=request_id, created=created, model=model)
+    registry = AgentRunRegistry()
+    task = asyncio.create_task(
+        _drive_run(run, events, registry=registry, ledger=ledger, approvals=approvals)
+    )
+    lines: list[str] = []
+    try:
+        async for line in _agent_sse(run=run, request=request, interval=interval):
+            lines.append(line)
+    finally:
+        if not task.done():
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+    return lines
 
 
 # --------------------------------------------------------------- 工具超时
@@ -152,14 +185,14 @@ class _CountingRequest:
         return self.calls > self._after
 
 
-def _slow_events() -> AsyncIterator[str]:
+def _slow_events() -> AsyncIterator[AgentEvent]:
     """两段各 0.12s 的等待，中间没有产出 —— 心跳一定插得进来。"""
 
-    async def _gen() -> AsyncIterator[str]:
+    async def _gen() -> AsyncIterator[AgentEvent]:
         await asyncio.sleep(0.12)
-        yield "first"
+        yield TextDelta(text="第一段")
         await asyncio.sleep(0.12)
-        yield "second"
+        yield TextDelta(text="第二段")
 
     return _gen()
 
@@ -171,17 +204,7 @@ async def test_disconnect_is_checked_during_heartbeats() -> None:
     实测 11 个心跳里 0 次检查（只在最后真事件到达时查了 1 次）。
     """
     request = _CountingRequest()
-    lines: list[str] = []
-    async for line in _agent_sse(
-        events=_slow_events(),  # type: ignore[arg-type]
-        request=request,  # type: ignore[arg-type]
-        request_id="req-test",
-        created=1,
-        model="mock-chat",
-        ledger=None,
-        interval=0.02,
-    ):
-        lines.append(line)
+    lines = await _stream_lines(_slow_events(), request, interval=0.02)
 
     pings = sum(1 for line in lines if ": ping" in line)
     # 前提：确实产生了心跳，否则这个用例没覆盖到目标分支。
@@ -208,17 +231,7 @@ async def test_disconnect_stops_the_stream_immediately() -> None:
             yield TextDelta(text=f"片段{index}")
 
     request = _CountingRequest(disconnected_after=1)
-    lines: list[str] = []
-    async for line in _agent_sse(
-        events=_gen(),
-        request=request,  # type: ignore[arg-type]
-        request_id="req-test",
-        created=1,
-        model="mock-chat",
-        ledger=None,
-        interval=0.02,
-    ):
-        lines.append(line)
+    lines = await _stream_lines(_gen(), request, interval=0.02)
 
     # 第二个事件起就不该再有任何正文帧被写出去。
     assert not any("片段" in line for line in lines)

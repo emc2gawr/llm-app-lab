@@ -6,7 +6,6 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import functools
 import json
 import os
@@ -41,6 +40,7 @@ from lab.agent.loop import (
     run_agent,
 )
 from lab.agent.tools import ToolRegistry, ToolResult, build_default_registry
+from lab.api.agent_runs import AgentRun, AgentRunRegistry
 from lab.api.auth import require_token
 from lab.api.deps import ClientDep, UsageLedgerDep
 from lab.api.errors import error_body
@@ -51,7 +51,6 @@ from lab.api.sse import (
     PING_FRAME,
     chunk_payload,
     display_model,
-    sse_data,
     usage_chunk_payload,
 )
 from lab.core.config import get_settings
@@ -241,49 +240,6 @@ async def _get_chunk_context(chunk_id: int, window: int, *, session: Any) -> Too
     )
 
 
-# ------------------------------------------------------------------ 心跳包装
-
-
-async def _anext[T](source: AsyncIterator[T]) -> T:
-    """`anext()` 的显式封装：让"结束靠异常"这件事只在这里发生。"""
-    return await source.__anext__()
-
-
-async def _with_heartbeat[T](
-    source: AsyncIterator[T],
-    *,
-    interval: float = HEARTBEAT_INTERVAL_S,
-) -> AsyncIterator[T | None]:
-    """给异步生成器套心跳：`interval` 秒没有产出就 yield 一次 `None`（哨兵）。
-
-    **不能用 `wait_for(anext(source), timeout)`**：它超时会**取消**协程，而 Agent 的慢步骤
-    「正在等模型返回」被取消就是 token 花了、结果丢了。`asyncio.wait` 超时不取消 task。
-    """
-    task: asyncio.Task[T] = asyncio.create_task(_anext(source))
-    try:
-        while True:
-            done, _ = await asyncio.wait({task}, timeout=interval)
-            if not done:
-                yield None
-                continue
-            try:
-                item = task.result()
-            except StopAsyncIteration:
-                return
-            task = asyncio.create_task(_anext(source))
-            yield item
-    finally:
-        if not task.done():
-            task.cancel()
-            # 等取消落地：否则事件循环退出时会打印 "Task was destroyed but pending"。
-            with contextlib.suppress(asyncio.CancelledError, StopAsyncIteration):
-                await task
-        # `AsyncIterator` 协议没有 `aclose`（只有 `AsyncGenerator` 有），按能力取。
-        close = getattr(source, "aclose", None)
-        if callable(close):
-            await close()
-
-
 # ------------------------------------------------------------------ 事件 → 帧
 
 
@@ -454,58 +410,63 @@ def _approval_frame(
     }
 
 
-async def _agent_sse(
-    *,
+def _run_registry(request: Request) -> AgentRunRegistry:
+    """取本次进程的 run 表，第一次用时补建（兼容不带 lifespan 的 `TestClient`）。"""
+    registry = getattr(request.app.state, "agent_runs", None)
+    if registry is None:
+        registry = AgentRunRegistry()
+        request.app.state.agent_runs = registry
+    return registry
+
+
+def _last_event_id(request: Request) -> int:
+    """解析重连头的游标；非法值按 0 处理，宁可重发也不漏帧。"""
+    raw = request.headers.get("last-event-id", "").strip()
+    return int(raw) if raw.isdigit() else 0
+
+
+async def _translate_run(
+    run: AgentRun,
     events: AsyncIterator[AgentEvent],
-    request: Request,
-    request_id: str,
-    created: int,
-    model: str,
+    *,
     ledger: UsageLedger | None,
-    approvals: ApprovalBroker | None = None,
-    interval: float = HEARTBEAT_INTERVAL_S,
-) -> AsyncIterator[str]:
-    """把 `run_agent` 的事件流翻译成 SSE 帧。
+    approvals: ApprovalBroker | None,
+) -> None:
+    """把 `run_agent` 的事件流翻译成帧写进 run 的日志。
 
     记账：每次模型调用一条 `UsageRecord`（route 固定 `/v1/agent/chat`），所以 `/admin/usage`
-    的 requests 会大于 HTTP 请求数。异常路径自己发错误帧再补 `[DONE]`；不在 `finally` 里 yield
-    （异步生成器在 finally 里 yield 会抛 `RuntimeError: async generator ignored GeneratorExit`）。
+    的 requests 会大于 HTTP 请求数。
     """
+    request_id = run.request_id
+    created = run.created
+    model = run.model
     prompt_total = 0
     completion_total = 0
     usage_model = model
     finished_event: AgentFinished | None = None
-    #: 本请求发出过的审批 id。收尾逐个撤回：`cancel_all()` 会误伤并发请求正在等的审批。
+    #: 本请求发出过的审批 id；收尾逐个撤回，`cancel_all()` 会误伤并发请求正在等的审批。
     emitted_approvals: list[str] = []
-    #: `call_id -> 原始 arguments`。`ToolExecuted` 里没有参数，审计要靠它定位「动了哪个文件」；
-    #: 只在本次请求内有效，工具调用数受 `token_budget` 约束。
+    #: `call_id -> 原始 arguments`：`ToolExecuted` 里没有参数，审计靠它定位「动了哪个文件」。
     call_arguments: dict[str, str] = {}
 
-    try:
-        async for item in _with_heartbeat(events, interval=interval):
-            # 断开检查放最前面：心跳分支也不能跳过，而心跳恰恰只在长时间没产出时出现。
-            if await request.is_disconnected():
-                return
-            if item is None:
-                # 只发 SSE 注释行：客户端按规范忽略，网关却能看到字节在流动。
-                yield PING_FRAME
-                continue
+    def emit(frame: dict[str, Any]) -> None:
+        run.publish(json.dumps(frame, ensure_ascii=False))
 
+    try:
+        async for item in events:
             if isinstance(item, ApprovalRequested):
                 emitted_approvals.append(item.request_id)
-                # 这里记「问出口了」（还没答复），答复那一下另记一条：只记一条的话
-                # 「没人点」和「点了拒绝」在审计里长得一样。
+                # 先记「问出口了」，答复那一下另记一条：只记一条的话「没人点」与「点了拒绝」分不开。
                 await asyncio.to_thread(
                     audit.record,
                     "approval.request",
                     outcome="denied",
-                    # 不能用 `item.preview`：它是 arguments 截断，会把 write_file 的正文带进来。
                     target=_audit_target(item.name, item.preview),
                     detail=f"第 {item.step} 步要执行 {item.name}，等用户答复",
                     request_id=request_id,
                     data={"tool": item.name, "approval_id": item.request_id, "step": item.step},
                 )
-                yield sse_data(
+                emit(
                     _approval_frame(
                         request_id=request_id,
                         created=created,
@@ -518,11 +479,11 @@ async def _agent_sse(
                     )
                 )
             elif isinstance(item, StepStarted):
-                yield sse_data(
+                emit(
                     _step_frame(request_id=request_id, created=created, model=model, step=item.step)
                 )
             elif isinstance(item, ThoughtLogged):
-                yield sse_data(
+                emit(
                     _thinking_frame(
                         request_id=request_id,
                         created=created,
@@ -532,14 +493,14 @@ async def _agent_sse(
                     )
                 )
             elif isinstance(item, TextDelta):
-                yield sse_data(
+                emit(
                     chunk_payload(
                         request_id=request_id, created=created, model=model, text=item.text
                     )
                 )
             elif isinstance(item, ToolCallRequested):
                 call_arguments[item.call_id] = item.arguments
-                yield sse_data(
+                emit(
                     _tool_call_frame(
                         request_id=request_id,
                         created=created,
@@ -551,14 +512,14 @@ async def _agent_sse(
                     )
                 )
             elif isinstance(item, ToolExecuted):
-                # 审计与 SSE 帧用同一个 item，避免出现「界面成功、审计失败」的分叉。
+                # 审计与帧用同一个 item，避免「界面成功、审计失败」的分叉。
                 args = call_arguments.get(item.call_id, "")
                 await asyncio.to_thread(
                     audit.record,
                     "tool.call",
                     outcome=_audit_outcome(item.ok, item.blocked, item.approval),
                     target=_audit_target(item.name, args),
-                    # 成功不记 content（它是正文，等于备份用户文件）；失败的 error 要留，是唯一线索。
+                    # 成功不记 content（等于备份用户文件）；失败的 error 要留，是唯一线索。
                     detail=(item.error or "")[:600],
                     request_id=request_id,
                     data={
@@ -569,7 +530,7 @@ async def _agent_sse(
                         "duration_ms": round(item.duration_ms, 2),
                     },
                 )
-                # 沙箱执行单独一条：查「这台机器上真的跑过什么」时它更干净，也不被失败调用污染。
+                # 沙箱执行单独一条：查「这台机器上真跑过什么」时它更干净，也不被失败调用污染。
                 if item.name == "run_code":
                     await asyncio.to_thread(
                         audit.record,
@@ -585,7 +546,7 @@ async def _agent_sse(
                             "duration_ms": round(item.duration_ms, 2),
                         },
                     )
-                yield sse_data(
+                emit(
                     _tool_result_frame(
                         request_id=request_id,
                         created=created,
@@ -620,7 +581,7 @@ async def _agent_sse(
                             latency_ms=item.latency_ms,
                         )
                     )
-                yield sse_data(
+                emit(
                     {
                         "type": "usage",
                         "id": request_id,
@@ -636,21 +597,20 @@ async def _agent_sse(
                     }
                 )
             elif isinstance(item, ContextCompacted):
-                yield sse_data(
+                emit(
                     _compacted_frame(
                         request_id=request_id, created=created, model=model, compacted=item
                     )
                 )
             elif isinstance(item, AgentFinished):
                 finished_event = item
-                yield sse_data(
+                emit(
                     _finished_frame(
                         request_id=request_id, created=created, model=model, finished=item
                     )
                 )
-    except Exception as exc:  # noqa: BLE001 - 响应头已发，只能走流内错误协议
-        # 和 `/v1/chat/completions` 同一个理由：状态码早发出去了，改不了。
-        yield sse_data(
+    except Exception as exc:  # noqa: BLE001 - 状态码早已发出，改不了，只能走流内错误协议
+        emit(
             error_body(
                 getattr(exc, "code", "internal_error"),
                 getattr(exc, "message", str(exc)),
@@ -658,18 +618,16 @@ async def _agent_sse(
                 request_id=request_id,
             )
         )
-        yield "data: [DONE]\n\n"
         return
     finally:
-        # 本请求发出、到这儿还没答复的审批单一律撤回（结局 `cancelled`），覆盖正常跑完、异常
-        # 与 aclose 三种收尾。这里**不 yield**：异步生成器在 finally 里 yield 会抛 GeneratorExit 相关错误。
+        # 正常跑完、异常、任务被取消三种收尾都撤回本请求的单子；这里只清登记处，不写流。
         if approvals is not None:
             for approval_id in emitted_approvals:
                 approvals.cancel(approval_id)
 
-    # 先发 usage 帧再发 [DONE]（顺序反了客户端会提前收尾）；客户端断开时对端已不读，不发。
+    # 先发 usage 帧再让 run 结束（顺序反了客户端会提前收尾）。
     if finished_event is not None:
-        yield sse_data(
+        emit(
             usage_chunk_payload(
                 request_id=request_id,
                 created=created,
@@ -682,7 +640,52 @@ async def _agent_sse(
                 ),
             )
         )
-    yield "data: [DONE]\n\n"
+
+
+async def _drive_run(
+    run: AgentRun,
+    events: AsyncIterator[AgentEvent],
+    *,
+    registry: AgentRunRegistry,
+    ledger: UsageLedger | None,
+    approvals: ApprovalBroker | None,
+) -> None:
+    """run 的主体：翻译写日志；正常、异常、取消都要置完成，订阅端才收得掉。"""
+    try:
+        await _translate_run(run, events, ledger=ledger, approvals=approvals)
+    finally:
+        registry.finish(run)
+
+
+async def _agent_sse(
+    *,
+    run: AgentRun,
+    request: Request,
+    last_event_id: int = 0,
+    interval: float = HEARTBEAT_INTERVAL_S,
+) -> AsyncIterator[str]:
+    """订阅一个 run：先补 `Last-Event-ID` 之后的帧再持续跟播，长时间没新帧发心跳注释。
+
+    run 在后台跑，客户端断开不打断模型与工具；重连只补没发过的帧。
+    """
+    cursor = max(0, last_event_id)
+    while True:
+        # 断开检查放最前面：心跳分支也不能跳过，而心跳恰恰只在长时间没产出时出现。
+        if await request.is_disconnected():
+            return
+        pending = run.events_after(cursor)
+        for seq, payload in pending:
+            cursor = seq
+            yield f"id: {seq}\ndata: {payload}\n\n"
+        # 边发边有新增：先回到循环开头重取，不能拿旧快照直接判 run 已结束。
+        if pending:
+            continue
+        if run.done:
+            yield "data: [DONE]\n\n"
+            return
+        await run.wait_change(interval)
+        if not run.events_after(cursor):
+            yield PING_FRAME
 
 
 # ------------------------------------------------------------------- 路由注册
@@ -868,6 +871,22 @@ def _resolve_budget(payload: ChatCompletionRequest) -> Budget:
     )
 
 
+def _sse_response(run: AgentRun, request: Request, last_event_id: int) -> StreamingResponse:
+    """把一条 run 包成 SSE 响应；新建与重连只有请求头不同。"""
+    return StreamingResponse(
+        _agent_sse(run=run, request=request, last_event_id=last_event_id),
+        media_type="text/event-stream",
+        headers={
+            # 逐块转发，别让浏览器/代理缓存整条流
+            "Cache-Control": "no-cache",
+            # Nginx 默认缓冲响应；这个头让它边收边转（生产部署的关键）
+            "X-Accel-Buffering": "no",
+            # 前端重连时带回它取同一条 run；不认也无害。
+            "X-Run-Id": run.run_id,
+        },
+    )
+
+
 async def _build_response(
     *,
     payload: ChatCompletionRequest,
@@ -880,6 +899,15 @@ async def _build_response(
     reranker: Any,
 ) -> StreamingResponse:
     """装配工具注册表 → 跑循环 → 包成 `StreamingResponse`（便于单测直接调）。"""
+    # 带 `X-Run-Id` 回来的是重连：接上原来的 run，从 `Last-Event-ID` 之后补帧，
+    # 不新建、也不再调一次模型。
+    resume_id = request.headers.get("x-run-id", "").strip()
+    if resume_id:
+        resumed = _run_registry(request).get(resume_id)
+        if resumed is None:
+            raise HTTPException(status_code=404, detail="这次运行的记录已经过期，无法续传")
+        return _sse_response(resumed, request, _last_event_id(request))
+
     request_id = _request_id(request)
     created = int(time.time())
     display = display_model(payload.model or client.default_model)
@@ -936,24 +964,13 @@ async def _build_response(
         approvals=approvals,
         approval_timeout_s=approval_timeout_s,
     )
-    return StreamingResponse(
-        _agent_sse(
-            events=events,
-            request=request,
-            request_id=request_id,
-            created=created,
-            model=display,
-            ledger=ledger,
-            approvals=approvals,
-        ),
-        media_type="text/event-stream",
-        headers={
-            # 逐块转发，别让浏览器/代理缓存整条流
-            "Cache-Control": "no-cache",
-            # Nginx 默认缓冲响应；这个头让它边收边转（生产部署的关键）
-            "X-Accel-Buffering": "no",
-        },
+    #: run 表惰性兜底：同审批登记处，不带 lifespan 的 `TestClient` 也能用。
+    run_registry = _run_registry(request)
+    run = run_registry.create(request_id=request_id, created=created, model=display)
+    run.task = asyncio.create_task(
+        _drive_run(run, events, registry=run_registry, ledger=ledger, approvals=approvals)
     )
+    return _sse_response(run, request, _last_event_id(request))
 
 
 __all__ = [

@@ -216,7 +216,9 @@ def test_mcp_tool_frame_is_not_emitted_when_the_model_does_not_call_it() -> None
         with TestClient(app) as client:
             lines = _ask(client)
 
-    payloads = [json.loads(line.removeprefix("data: ")) for line in lines[:-1]]
+    payloads = [
+        json.loads(line.removeprefix("data: ")) for line in lines if line.startswith("data: {")
+    ]
     names = [p.get("name") for p in payloads if p.get("type") == "tool_call"]
     assert "mcp__exa__search" not in names
 

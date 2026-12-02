@@ -16,12 +16,15 @@ RAG 四个依赖用 `dependency_overrides` 换掉（照 `test_api_rag_rerank.py`
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import uuid
 from collections.abc import AsyncIterator, Iterator, Sequence
+from typing import Any
 
 from fastapi.testclient import TestClient
 
+from lab.agent.approval import ApprovalBroker
 from lab.agent.loop import (
     AgentEvent,
     AgentFinished,
@@ -33,11 +36,13 @@ from lab.agent.loop import (
     UsageReported,
 )
 from lab.api.agent_routes import (
+    HEARTBEAT_INTERVAL_S,
     _agent_sse,
+    _drive_run,
     _get_chunk_context,
     _search_knowledge,
-    _with_heartbeat,
 )
+from lab.api.agent_runs import AgentRun, AgentRunRegistry
 from lab.api.deps import get_client, get_usage_ledger
 from lab.api.main import create_app
 from lab.api.rag_deps import get_embedder, get_hybrid_searcher, get_rag_session, get_reranker
@@ -79,29 +84,66 @@ class _FakeEmbedder:
         return [[0.0] * _DIM for _ in texts]
 
 
-async def test_with_heartbeat_emits_pings_without_cancelling_upstream() -> None:
-    """上游两次都慢于心跳间隔：应发心跳，但**不能**取消上游那两次等待。
+async def _stream_lines(
+    events: AsyncIterator[AgentEvent],
+    request: Any,
+    *,
+    request_id: str = "req-test",
+    created: int = 1,
+    model: str = "mock-chat",
+    ledger: UsageLedger | None = None,
+    approvals: ApprovalBroker | None = None,
+    interval: float = HEARTBEAT_INTERVAL_S,
+) -> list[str]:
+    """起一个内联 run，收完订阅端写出的所有行（等价于旧版直接驱动 `_agent_sse`）。"""
+    run = AgentRun(request_id=request_id, created=created, model=model)
+    registry = AgentRunRegistry()
+    task = asyncio.create_task(
+        _drive_run(run, events, registry=registry, ledger=ledger, approvals=approvals)
+    )
+    lines: list[str] = []
+    try:
+        async for line in _agent_sse(run=run, request=request, interval=interval):
+            lines.append(line)
+    finally:
+        if not task.done():
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+    return lines
 
-    这是 `asyncio.wait` 与 `asyncio.wait_for` 唯一的分界线。写成 `wait_for`
-    时这个用例会拿到空列表（生成器被取消 → 直接 StopAsyncIteration），
-    在真机上则表现为「模型多想了 20 秒，token 花了，答案没了」。
-    """
+
+def _payloads(lines: list[str]) -> list[dict[str, Any]]:
+    """从 `id:` + `data:` 的组合帧里取 payload；心跳与 `[DONE]` 不算。"""
+    payloads: list[dict[str, Any]] = []
+    for line in lines:
+        for part in line.splitlines():
+            body = part.removeprefix("data: ")
+            if body.startswith("{"):
+                payloads.append(json.loads(body))
+    return payloads
+
+
+async def test_heartbeat_events_are_delivered_despite_slow_steps() -> None:
+    """run 与订阅解耦后：慢步骤期间照样发心跳，事件一个不少。"""
     produced: list[str] = []
 
-    async def _slow() -> AsyncIterator[str]:
+    async def _slow() -> AsyncIterator[AgentEvent]:
         await asyncio.sleep(0.12)  # 比 interval 长，必然先撞一次超时
         produced.append("first")
-        yield "first"
+        yield TextDelta(text="first")
         await asyncio.sleep(0.12)
         produced.append("second")
-        yield "second"
+        yield TextDelta(text="second")
 
-    items = [item async for item in _with_heartbeat(_slow(), interval=0.02)]
-
-    # 心率先于数据出现，且不吞掉数据本身
-    assert items[0] is None
-    assert [item for item in items if item is not None] == ["first", "second"]
-    # 上游两段都跑完了 —— 说明没被取消
+    lines = await _stream_lines(_slow(), _NeverDisconnected(), interval=0.02)
+    texts = [
+        payload["choices"][0]["delta"].get("content")
+        for payload in _payloads(lines)
+        if payload.get("choices")
+    ]
+    assert texts == ["first", "second"]
+    assert sum(1 for line in lines if ": ping" in line) >= 1
     assert produced == ["first", "second"]
 
 
@@ -144,22 +186,10 @@ async def test_agent_sse_emits_tool_frames_and_records_usage_per_call() -> None:
             content="答案是 2",
         )
 
-    # `_agent_sse` 直接吐原始帧（含结尾的空行），这里按 SSE 语义裁掉空白再断言
-    lines = [
-        line.strip()
-        async for line in _agent_sse(
-            events=_events(),
-            request=_NeverDisconnected(),  # type: ignore[arg-type]
-            request_id="req-test",
-            created=1,
-            model="mock-chat",
-            ledger=ledger,
-            interval=60.0,  # 拉长到不可能触发心跳，方便断言帧序列
-        )
-    ]
+    lines = await _stream_lines(_events(), _NeverDisconnected(), ledger=ledger, interval=60.0)
 
-    assert lines[-1] == "data: [DONE]"
-    payloads = [json.loads(line.removeprefix("data: ")) for line in lines[:-1]]
+    assert lines[-1] == "data: [DONE]\n\n"
+    payloads = _payloads(lines)
     # 正文帧沿用 OpenAI 协议（没有 type 键），工具帧靠 type 区分
     assert [p.get("type") for p in payloads] == [
         "step_started",
@@ -241,7 +271,7 @@ def test_agent_chat_runs_scripted_tool_round() -> None:
     lines = list(_sse_query(TestClient(app)))
 
     assert lines[-1] == "data: [DONE]"
-    payloads = [json.loads(line.removeprefix("data: ")) for line in lines[:-1]]
+    payloads = _payloads(lines)
     types = [p.get("type") for p in payloads]
     assert "tool_call" in types
     assert "tool_result" in types
