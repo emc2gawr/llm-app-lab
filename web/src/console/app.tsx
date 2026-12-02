@@ -8,7 +8,6 @@ import { BillingPage } from "@/features/console/pages/billing-page"
 import { DashboardPage } from "@/features/console/pages/dashboard-page"
 import { LogsPage } from "@/features/console/pages/logs-page"
 import { ModelsPage } from "@/features/console/pages/models-page"
-import { PlaygroundPage } from "@/features/console/pages/playground-page"
 import { ProvidersPage } from "@/features/console/pages/providers-page"
 import { SystemPage } from "@/features/console/pages/system-page"
 import type { ConsoleRoute } from "@/features/console/routes"
@@ -19,7 +18,6 @@ const PAGES: Record<ConsoleRoute, ComponentType> = {
   dashboard: DashboardPage,
   providers: ProvidersPage,
   models: ModelsPage,
-  playground: PlaygroundPage,
   logs: LogsPage,
   billing: BillingPage,
   audit: AuditPage,
