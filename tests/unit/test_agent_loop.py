@@ -127,10 +127,10 @@ async def test_third_identical_call_is_blocked_and_not_executed() -> None:
     拦截逻辑，不是生产默认值本身。生产默认已经放宽到 4（任务模式要允许「改完文件
     重跑同一条命令」），让它跟着漂会把一条机制测试变成一条常量测试。
     """
-    same_call = ToolCall(id="call_1", name="query_ticket_db", arguments='{"status": "open"}')
+    same_call = ToolCall(id="call_1", name="calculate", arguments='{"expression": "1+1"}')
     provider = MockProvider(
         settings=_settings(),
-        content="已按状态查过，只剩这些工单。",
+        content="已算过。",
         tool_call_rounds=[[same_call], [same_call], [same_call]],
     )
     client = _client(provider)
@@ -159,18 +159,18 @@ async def test_third_identical_call_is_blocked_and_not_executed() -> None:
 async def test_repeat_detection_only_counts_consecutive_calls() -> None:
     """重复检测只数「连续」同参，不是全程累计。
 
-    模型查完工单去查设备、回头**又查一次同样的工单**，这是正常的取证顺序，
+    模型先查 A 再查 B、回头**又查一次同样的 A**，这是正常的取证顺序，
     不是死循环。按全程累计实现的话，它会被当成第 2 次同参而被打上提示
     （再回来一次就被拦下），用户看到的是「明明在正常干活却被系统警告」。
     真正「A、B、A、B」来回震荡由 `max_steps` 兜住，不需要重复检测管。
     """
-    tickets = ToolCall(id="call_a1", name="query_ticket_db", arguments='{"status": "open"}')
-    devices = ToolCall(id="call_b1", name="get_device_status", arguments="{}")
-    tickets_again = ToolCall(id="call_a2", name="query_ticket_db", arguments='{"status":"open"}')
+    first = ToolCall(id="call_a1", name="calculate", arguments='{"expression": "1+1"}')
+    other = ToolCall(id="call_b1", name="get_gateway_stats", arguments="{}")
+    first_again = ToolCall(id="call_a2", name="calculate", arguments='{"expression":"1+1"}')
     provider = MockProvider(
         settings=_settings(),
         content="已交叉核对。",
-        tool_call_rounds=[[tickets], [devices], [tickets_again]],
+        tool_call_rounds=[[first], [other], [first_again]],
     )
     client = _client(provider)
 
@@ -178,9 +178,9 @@ async def test_repeat_detection_only_counts_consecutive_calls() -> None:
 
     executed = [event for event in events if isinstance(event, ToolExecuted)]
     assert [event.name for event in executed] == [
-        "query_ticket_db",
-        "get_device_status",
-        "query_ticket_db",
+        "calculate",
+        "get_gateway_stats",
+        "calculate",
     ]
     # 第 3 次虽然参数和第 1 次一样（且 JSON 格式不同），但因为中间隔了别的工具，
     # 属于新一轮连续计数：不拦、也不打重复提示。
@@ -193,13 +193,13 @@ async def test_repeat_hint_survives_failed_tool_result() -> None:
 
     `ToolResult.to_tool_message()` 在 `ok=False` 时走 `ToolError: {error}` 分支，
     `content` 整个被忽略。如果提示一律往 `content` 里加，模型看到的就只剩
-    「写操作未开放」，看不到「这是重复调用」，于是它继续原样重试 ——
+    工具自己的报错，看不到「这是重复调用」，于是它继续原样重试 ——
     提示形同在代码里写了但没生效，而且没有任何测试会发现。
     """
-    blocked = ToolCall(id="call_1", name="create_ticket", arguments='{"title": "导出失败"}')
+    blocked = ToolCall(id="call_1", name="calculate", arguments='{"expression": "1+"}')
     provider = MockProvider(
         settings=_settings(),
-        content="写操作没开放，请手动创建。",
+        content="算式不对。",
         tool_call_rounds=[[blocked], [blocked]],
     )
     client = _client(provider)
@@ -211,7 +211,7 @@ async def test_repeat_hint_survives_failed_tool_result() -> None:
     assert [event.ok for event in executed] == [False, False]
     # 第 1 次没有提示；第 2 次两条信息都在，且都在 `to_tool_message()` 取的那个字段上。
     assert REPEAT_HINT not in executed[0].content
-    assert "写操作未开放" in executed[1].content
+    assert "ToolError" in executed[1].content
     assert REPEAT_HINT in executed[1].content
 
 

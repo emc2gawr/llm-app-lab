@@ -394,87 +394,6 @@ def _bind_arguments(spec: ToolSpec, arguments: dict[str, Any]) -> tuple[dict[str
     return dict(bound.arguments), None
 
 
-#: 工单库：模块级常量，不落库。W7 只做工具层，接真库是 W8 的事。
-_TICKETS: tuple[dict[str, Any], ...] = (
-    {
-        "ticket_id": "TK-1001",
-        "title": "无法上传 PDF",
-        "status": "open",
-        "priority": "high",
-        "assignee": "张伟",
-        "created_at": "2026-10-28",
-        "tags": ["上传", "解析"],
-    },
-    {
-        "ticket_id": "TK-1002",
-        "title": "检索结果为空",
-        "status": "in_progress",
-        "priority": "high",
-        "assignee": "李娜",
-        "created_at": "2026-11-02",
-        "tags": ["检索", "索引"],
-    },
-    {
-        "ticket_id": "TK-1003",
-        "title": "希望支持批量导入",
-        "status": "open",
-        "priority": "low",
-        "assignee": "王强",
-        "created_at": "2026-11-05",
-        "tags": ["功能请求"],
-    },
-    {
-        "ticket_id": "TK-1004",
-        "title": "回答里出现旧文档内容",
-        "status": "closed",
-        "priority": "medium",
-        "assignee": "张伟",
-        "created_at": "2026-10-15",
-        "tags": ["索引", "缓存"],
-    },
-    {
-        "ticket_id": "TK-1005",
-        "title": "登录后仍提示令牌无效",
-        "status": "open",
-        "priority": "medium",
-        "assignee": "李娜",
-        "created_at": "2026-11-09",
-        "tags": ["鉴权"],
-    },
-)
-
-#: 设备状态：同样是 mock。`updated_at` 固定，让同一轮对话里两次调用结果一致。
-_DEVICES: tuple[dict[str, Any], ...] = (
-    {
-        "device_id": "GW-01",
-        "name": "网关 1 号",
-        "status": "online",
-        "cpu_pct": 32.5,
-        "mem_pct": 61.2,
-        "firmware": "2.4.1",
-        "updated_at": "2026-11-11 09:30",
-    },
-    {
-        "device_id": "GW-02",
-        "name": "网关 2 号",
-        "status": "degraded",
-        "cpu_pct": 88.9,
-        "mem_pct": 79.4,
-        "firmware": "2.3.9",
-        "updated_at": "2026-11-11 09:30",
-    },
-    {
-        "device_id": "GW-03",
-        "name": "网关 3 号",
-        "status": "offline",
-        "cpu_pct": 0.0,
-        "mem_pct": 0.0,
-        "firmware": "2.4.1",
-        "updated_at": "2026-11-10 22:07",
-    },
-)
-
-
 class CalculateError(ValueError):
     """算式不合法或结果越界。工具内部转成 `ToolResult(ok=False)`。"""
 
@@ -648,81 +567,6 @@ def build_default_registry(
             data={"expression": expression, "value": value},
         )
 
-    @registry.tool(
-        name="query_ticket_db",
-        kind="read",
-        description=(
-            "查询内部工单库（演示用的样例库，共 5 条）。"
-            "用户问到具体工单号、工单进度、谁在处理、有哪些未关闭的工单时用它。"
-            "如果是问产品功能或技术概念而不是某张具体工单，不要用它。"
-        ),
-    )
-    async def query_ticket_db(
-        status: str | None = None,
-        keyword: str | None = None,
-        limit: int = 10,
-    ) -> ToolResult:
-        """按状态/关键字过滤工单；keyword 也匹配工单号（只匹配标题时按单号查恒为空）。"""
-        rows = list(_TICKETS)
-        if status:
-            normalized = status.strip().lower()
-            rows = [row for row in rows if row["status"] == normalized]
-        if keyword:
-            needle = keyword.strip().lower()
-            rows = [
-                row
-                for row in rows
-                if needle in str(row["ticket_id"]).lower()
-                or needle in str(row["title"]).lower()
-                or any(needle in str(tag).lower() for tag in row["tags"])
-            ]
-        capped = max(1, min(limit, 20))
-        shown = rows[:capped]
-        if not shown:
-            return ToolResult(content="没有符合条件的工单。", data={"count": 0, "rows": []})
-        lines = [
-            f"{row['ticket_id']} [{row['status']}/{row['priority']}] "
-            f"{row['title']} — 负责人 {row['assignee']}，创建于 {row['created_at']}"
-            for row in shown
-        ]
-        return ToolResult(
-            content=f"共 {len(rows)} 条，这里列出 {len(shown)} 条：\n" + "\n".join(lines),
-            data={"count": len(rows), "rows": shown},
-        )
-
-    @registry.tool(
-        name="get_device_status",
-        kind="read",
-        description=(
-            "查询网关设备的当前状态（在线/降级/离线、CPU、内存、固件版本）。"
-            "用户问某台设备现在怎么样、为什么告警、负载多高时用它。"
-            "问历史趋势或未来预测时不要用它 —— 它只返回当前快照。"
-        ),
-    )
-    async def get_device_status(device_id: str | None = None) -> ToolResult:
-        """按设备号查状态；不传就返回所有设备。"""
-        if device_id:
-            needle = device_id.strip().upper()
-            matched = [row for row in _DEVICES if str(row["device_id"]).upper() == needle]
-            if not matched:
-                available = "、".join(str(row["device_id"]) for row in _DEVICES)
-                return ToolResult(
-                    ok=False,
-                    error=f"没有设备 {device_id!r}。已知设备：{available}",
-                    data={"device_id": device_id},
-                )
-            rows = matched
-        else:
-            rows = list(_DEVICES)
-
-        lines = [
-            f"{row['device_id']}（{row['name']}）：{row['status']}，"
-            f"CPU {row['cpu_pct']}%，内存 {row['mem_pct']}%，"
-            f"固件 {row['firmware']}，更新于 {row['updated_at']}"
-            for row in rows
-        ]
-        return ToolResult(content="\n".join(lines), data={"count": len(rows), "rows": rows})
-
     if search_knowledge is not None:
 
         @registry.tool(
@@ -762,30 +606,6 @@ def build_default_registry(
         )
         async def get_chunk_context_tool(chunk_id: int, window: int = 1) -> ToolResult:
             return await get_chunk_context(chunk_id, window)
-
-    @registry.tool(
-        name="create_ticket",
-        kind="write",
-        description=(
-            "创建一个新工单。注意：当前版本没有开放写操作，调用它会被拒绝。"
-            "如果用户要求建工单，应该如实告知需要人工在工单系统里操作，"
-            "不要假装已经创建成功，也不要换参数反复重试。"
-        ),
-    )
-    async def create_ticket(
-        title: str,
-        detail: str = "",
-        priority: str = "medium",
-    ) -> ToolResult:
-        """写操作占位：固定拒绝（注册但不执行，否则模型会自由发挥、假装建单成功）。"""
-        return ToolResult(
-            ok=False,
-            error=(
-                "写操作未开放：create_ticket 目前只注册、不执行。"
-                "请告知用户到工单系统手动创建，不要重复调用本工具。"
-            ),
-            data={"title": title, "detail": detail, "priority": priority, "dry_run": True},
-        )
 
     @registry.tool(
         name="get_gateway_stats",

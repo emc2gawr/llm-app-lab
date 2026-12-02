@@ -6,7 +6,7 @@
    并交给解释器相关组件处理的工具，写错一行就是 RCE。
 2. 未知工具名返回 `ok=False` 而不是抛异常 —— 抛出去整轮变 500，模型没有自纠错机会。
 3. 坏 JSON 经 json_repair 兜底 —— `arguments` 是模型生成的字符串，实测会出单引号。
-4. `create_ticket` 固定拒绝 —— 写操作一旦真执行，评测里「不该调用」样本就废了。
+4. 内置工具集合只含真实实现 —— 演示用的工单 / 设备 mock 已移除。
 """
 
 from __future__ import annotations
@@ -202,10 +202,6 @@ async def test_invoke_repairs_malformed_json() -> None:
     assert single_quoted.ok is True
     assert single_quoted.content.endswith("= 9")
 
-    empty = await registry.invoke("get_device_status", "")
-    assert empty.ok is True
-    assert "GW-01" in empty.content
-
 
 async def test_invoke_validates_arguments_before_calling_handler() -> None:
     """缺参数 / 多参数 / 类型错都要在 handler 之外挡掉，且文案能指导模型改。"""
@@ -219,12 +215,18 @@ async def test_invoke_validates_arguments_before_calling_handler() -> None:
     assert extra.ok is False
     assert extra.error is not None and "不接受参数" in extra.error
 
-    wrong_type = await registry.invoke("query_ticket_db", {"limit": "十条"})
-    assert wrong_type.ok is False
-    assert wrong_type.error is not None and "limit" in wrong_type.error
+    typed = ToolRegistry()
 
-    # `limit: int` 收到 bool 不能当成 1 放过 —— 否则工具内部就会用 0/1 静默算错。
-    bool_as_int = await registry.invoke("query_ticket_db", {"limit": True})
+    @typed.tool(name="count", description="count things")
+    async def count(n: int = 1) -> ToolResult:
+        return ToolResult(content=str(n))
+
+    wrong_type = await typed.invoke("count", {"n": "十条"})
+    assert wrong_type.ok is False
+    assert wrong_type.error is not None and "n" in wrong_type.error
+
+    # int 收到 bool 不能当成 1 放过 —— 否则工具内部就会用 0/1 静默算错。
+    bool_as_int = await typed.invoke("count", {"n": True})
     assert bool_as_int.ok is False
 
 
@@ -242,58 +244,6 @@ async def test_invoke_turns_handler_exception_into_result() -> None:
 
 
 # ------------------------------------------------------------------- 内置工具集
-
-
-async def test_query_ticket_db_filters_by_status_and_keyword() -> None:
-    registry = build_default_registry()
-
-    all_rows = await registry.invoke("query_ticket_db", {})
-    assert all_rows.ok is True
-    assert all_rows.data is not None and all_rows.data["count"] == 5
-
-    open_rows = await registry.invoke("query_ticket_db", {"status": "open"})
-    assert open_rows.data is not None and open_rows.data["count"] == 3
-
-    keyword = await registry.invoke("query_ticket_db", {"keyword": "上传"})
-    assert keyword.data is not None and keyword.data["count"] == 1
-    assert "TK-1001" in keyword.content
-
-    nothing = await registry.invoke("query_ticket_db", {"status": "open", "keyword": "不存在"})
-    assert nothing.ok is True
-    assert nothing.content == "没有符合条件的工单。"
-
-    # 按工单号查必须命中。这条是浏览器真机验收时抓到的：模型很自然会拿工单号
-    # 当 keyword 传，而原先只匹配标题与标签，于是「查 TK-1002」稳定返回
-    # 「没有符合条件的工单」且 ok=True —— 模型如实转达，用户拿到错误结论。
-    by_id = await registry.invoke("query_ticket_db", {"keyword": "TK-1002"})
-    assert by_id.data is not None and by_id.data["count"] == 1
-    assert "TK-1002" in by_id.content
-
-    # 大小写不该影响：模型可能传 tk-1002。
-    lower = await registry.invoke("query_ticket_db", {"keyword": "tk-1002"})
-    assert lower.data is not None and lower.data["count"] == 1
-
-
-async def test_get_device_status_reports_unknown_device() -> None:
-    registry = build_default_registry()
-
-    single = await registry.invoke("get_device_status", {"device_id": "gw-02"})
-    assert single.ok is True
-    assert "degraded" in single.content
-
-    unknown = await registry.invoke("get_device_status", {"device_id": "GW-99"})
-    assert unknown.ok is False
-    assert unknown.error is not None and "GW-99" in unknown.error
-
-
-async def test_create_ticket_always_refuses() -> None:
-    """写操作固定拒绝：真执行了，D5 的「不该调用」样本就失去意义。"""
-    registry = build_default_registry()
-    result = await registry.invoke("create_ticket", {"title": "线上告警"})
-    assert result.ok is False
-    assert result.error is not None and "写操作未开放" in result.error
-    # 拒绝态带上 dry_run 标记，方便 JSON 轨迹里一眼看出「没写」。
-    assert result.data is not None and result.data["dry_run"] is True
 
 
 async def test_search_tools_are_optional_and_injected() -> None:

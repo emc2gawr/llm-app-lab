@@ -571,7 +571,7 @@ async def run_agent(
     history = _ensure_system_prompt(messages, system_prompt)
     tools = registry.specs()
     steps: list[StepTrace] = []
-    # 只数「连续」同参：查完工单查设备、回头再查工单是正常取证顺序，全程累计会误判成重复。
+    # 只数「连续」同参：先查 A 再查 B、回头再查 A 是正常取证顺序，全程累计会误判成重复。
     last_key: tuple[str, str] | None = None
     repeat_times = 0
     total_tokens = 0
