@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import time
 import uuid
 from collections import deque
@@ -27,19 +28,22 @@ class AgentRun:
         self.created = created
         self.model = model
         self.done = False
+        self.cancel_requested = False
         self.task: asyncio.Task[None] | None = None
         self._events: deque[tuple[int, str]] = deque()
         self._bytes = 0
+        self._seq = 0
         self._version = 0
         self._changed = asyncio.Event()
 
     @property
     def last_seq(self) -> int:
-        return self._events[-1][0] if self._events else 0
+        return self._seq
 
     def publish(self, payload: str) -> None:
         """追加一帧已序列化的 JSON；超上限时丢最旧的。"""
-        seq = self.last_seq + 1
+        self._seq += 1
+        seq = self._seq
         self._events.append((seq, payload))
         self._bytes += len(payload)
         while len(self._events) > MAX_EVENTS or self._bytes > MAX_BYTES:
@@ -92,6 +96,29 @@ class AgentRunRegistry:
     def finish(self, run: AgentRun) -> None:
         run.finish()
         self._finished_at[run.run_id] = time.monotonic()
+
+    def cancel(self, run: AgentRun) -> bool:
+        """取消一条还在跑的 run：先写一帧告知订阅者，再取消后台任务。
+
+        已是终态时返回 False（幂等：用户连点两次「停止」不该报错）。
+        """
+        if run.done or run.cancel_requested:
+            return False
+        run.cancel_requested = True
+        run.publish(
+            json.dumps(
+                {
+                    "type": "run_cancelled",
+                    "id": run.request_id,
+                    "created": run.created,
+                    "model": run.model,
+                },
+                ensure_ascii=False,
+            )
+        )
+        if run.task is not None and not run.task.done():
+            run.task.cancel()
+        return True
 
     def purge(self) -> None:
         now = time.monotonic()

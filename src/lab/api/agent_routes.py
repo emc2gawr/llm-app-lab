@@ -703,6 +703,42 @@ def register_agent_routes(app: FastAPI) -> None:
     """把 Agent 端点注册到应用上。"""
 
     @app.get(
+        "/v1/agent/runs/{run_id}",
+        tags=["agent"],
+        summary="查询一条 Agent run 的状态",
+        dependencies=[Depends(require_token)],
+    )
+    async def agent_run_status(run_id: str, request: Request) -> dict[str, Any]:
+        """返回 `done` 与 `last_event_id`：前端可用它判断「这条 run 还值不值得重连」。"""
+        run = _run_registry(request).get(run_id)
+        if run is None:
+            raise HTTPException(status_code=404, detail="这次运行的记录已经过期")
+        broker: ApprovalBroker | None = getattr(request.app.state, "approval_broker", None)
+        return {
+            "run_id": run.run_id,
+            "request_id": run.request_id,
+            "created": run.created,
+            "model": run.model,
+            "done": run.done,
+            "last_event_id": run.last_seq,
+            "viewers": 0 if broker is None else broker.viewers(run.run_id),
+        }
+
+    @app.post(
+        "/v1/agent/runs/{run_id}/cancel",
+        tags=["agent"],
+        summary="取消一条还在跑的 Agent run",
+        dependencies=[Depends(require_token)],
+    )
+    async def agent_run_cancel(run_id: str, request: Request) -> dict[str, Any]:
+        """停模型与工具；订阅端会收到 `run_cancelled` 帧。已结束的 run 返回 `cancelled=false`。"""
+        registry = _run_registry(request)
+        run = registry.get(run_id)
+        if run is None:
+            raise HTTPException(status_code=404, detail="这次运行的记录已经过期")
+        return {"run_id": run.run_id, "cancelled": registry.cancel(run), "done": run.done}
+
+    @app.get(
         "/v1/agent/approvals",
         tags=["agent"],
         summary="列出所有还在等的审批请求",

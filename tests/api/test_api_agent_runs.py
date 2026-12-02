@@ -151,3 +151,46 @@ def test_unknown_run_id_is_not_resumed() -> None:
     client, _ledger = _app()
     resp = client.post("/v1/agent/chat", json=BODY, headers={"X-Run-Id": "deadbeef"})
     assert resp.status_code == 404
+
+
+def test_status_endpoint_reports_a_finished_run() -> None:
+    """跑完后状态接口回 `done=True` 与最后序号：刷新页面靠它判断还值不值得重连。"""
+    client, _ledger = _app()
+    run_id, lines = _read(client)
+
+    response = client.get(f"/v1/agent/runs/{run_id}")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["run_id"] == run_id
+    assert body["done"] is True
+    assert body["last_event_id"] == len(_json_frames(_frames(lines)))
+    assert body["viewers"] == 0
+
+
+def test_status_of_an_unknown_run_is_404() -> None:
+    client, _ledger = _app()
+
+    response = client.get("/v1/agent/runs/nope")
+
+    assert response.status_code == 404
+    assert "过期" in response.json()["detail"]
+
+
+def test_cancel_is_idempotent_on_a_finished_run() -> None:
+    """已经跑完的 run 再取消：回 `cancelled=false`，不报错，也不改终态。"""
+    client, _ledger = _app()
+    run_id, _lines = _read(client)
+
+    response = client.post(f"/v1/agent/runs/{run_id}/cancel")
+
+    assert response.status_code == 200
+    assert response.json() == {"run_id": run_id, "cancelled": False, "done": True}
+
+
+def test_cancel_of_an_unknown_run_is_404() -> None:
+    client, _ledger = _app()
+
+    response = client.post("/v1/agent/runs/nope/cancel")
+
+    assert response.status_code == 404
