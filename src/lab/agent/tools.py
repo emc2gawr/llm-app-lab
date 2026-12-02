@@ -23,6 +23,10 @@ from lab.agent import file_tools, sandbox, todo
 
 logger = logging.getLogger(__name__)
 
+#: 单次工具结果回喂给模型的字符上限。工具输出（读文件 / 检索 / 跑命令）没有天然上界，
+#: 不截断就会把几十万字符塞进下一轮 prompt —— 压缩器再忠实也只能按轮整段丢掉。
+MAX_TOOL_RESULT_CHARS: Final[int] = 32_000
+
 ToolKind = Literal["read", "write", "dangerous"]
 """工具的危险等级。
 
@@ -53,6 +57,26 @@ class ToolResult(BaseModel):
         return f"ToolError: {self.error or '工具执行失败'}"
 
 
+_TRUNCATION_NOTICE = "\n\n[结果过长已截断：原始 {total} 字符，只保留前 {kept} 字符]"
+
+
+def _cap_result(result: ToolResult, limit: int) -> ToolResult:
+    """按 `limit` 截断过长的结果，并在末尾写明原始长度（模型据此收窄下一次请求）。
+
+    截断放在注册表这一层：MCP 工具与之后新增的工具自动生效，循环里不用再判一次。
+    """
+    total = len(result.content)
+    if limit <= 0 or total <= limit:
+        return result
+    notice = _TRUNCATION_NOTICE.format(total=total, kept=limit)
+    return result.model_copy(
+        update={
+            "content": result.content[:limit] + notice,
+            "data": {**(result.data or {}), "truncated_chars": total},
+        }
+    )
+
+
 ToolHandler = Callable[..., Awaitable[ToolResult]]
 
 
@@ -68,6 +92,8 @@ class ToolSpec:
     kind: ToolKind
     handler: ToolHandler
     timeout_s: float | None = None
+    #: 结果正文的上限（字符）；None 用 `MAX_TOOL_RESULT_CHARS`。
+    result_max_chars: int | None = None
     #: 执行前是否要问用户。三个写工具都是 True。
     #:
     #: 挂在 spec 上而不是由 `kind` 推断：审批是「这个动作要不要人点头」的政策，
@@ -218,6 +244,7 @@ class ToolRegistry:
         description: str,
         kind: ToolKind = "read",
         timeout_s: float | None = None,
+        result_max_chars: int | None = None,
         needs_approval: bool = False,
         parameters: dict[str, Any] | None = None,
     ) -> Callable[[ToolHandler], ToolHandler]:
@@ -236,6 +263,7 @@ class ToolRegistry:
                     kind=kind,
                     handler=handler,
                     timeout_s=timeout_s,
+                    result_max_chars=result_max_chars,
                     needs_approval=needs_approval,
                 )
             )
@@ -295,7 +323,7 @@ class ToolRegistry:
             return ToolResult(ok=False, error=bind_error, data={"tool": name})
 
         try:
-            return await spec.handler(**bound)
+            result = await spec.handler(**bound)
         except Exception as exc:  # noqa: BLE001 —— 工具绝不能把异常抛回循环
             # 故意捕获所有异常：第三方库抛什么都可能，让其中一个变成整轮 500 是最糟的。
             return ToolResult(
@@ -303,6 +331,10 @@ class ToolRegistry:
                 error=f"{type(exc).__name__}: {exc}",
                 data={"tool": name},
             )
+        limit = (
+            spec.result_max_chars if spec.result_max_chars is not None else MAX_TOOL_RESULT_CHARS
+        )
+        return _cap_result(result, limit)
 
 
 def _parse_arguments(arguments: str | dict[str, Any]) -> tuple[dict[str, Any], str | None]:

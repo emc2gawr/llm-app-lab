@@ -14,6 +14,7 @@ from __future__ import annotations
 import pytest
 
 from lab.agent.tools import (
+    MAX_TOOL_RESULT_CHARS,
     CalculateError,
     ToolRegistry,
     ToolResult,
@@ -390,3 +391,48 @@ def test_without_an_override_the_signature_still_wins() -> None:
     spec = registry.get("derived")
     assert spec.parameters["required"] == ["query"]
     assert spec.parameters["properties"]["top_k"] == {"type": "integer", "default": 5}
+
+
+# ------------------------------------------------------------------ 结果上限
+
+
+def _dump_registry(size: int, *, result_max_chars: int | None = None) -> ToolRegistry:
+    registry = ToolRegistry()
+
+    @registry.tool(name="dump", description="dump", result_max_chars=result_max_chars)
+    async def dump() -> ToolResult:
+        return ToolResult(content="x" * size)
+
+    return registry
+
+
+async def test_oversized_result_is_truncated_and_reports_the_original_size() -> None:
+    """读大文件 / 跑命令的输出没有上界；不截断就会把几十万字符塞进下一轮 prompt。"""
+    size = MAX_TOOL_RESULT_CHARS * 2
+    registry = _dump_registry(size)
+
+    result = await registry.invoke("dump", {})
+
+    assert result.ok is True
+    assert result.content.startswith("x" * MAX_TOOL_RESULT_CHARS)
+    # 截断说明里必须有原始长度：模型要靠它决定换更窄的查询，而不是盲目重试。
+    assert f"原始 {size} 字符，只保留前 {MAX_TOOL_RESULT_CHARS} 字符" in result.content
+    assert result.data == {"truncated_chars": size}
+
+
+async def test_result_within_the_limit_is_passed_through() -> None:
+    registry = _dump_registry(10)
+
+    result = await registry.invoke("dump", {})
+
+    assert result.content == "x" * 10
+    assert result.data is None
+
+
+async def test_per_tool_limit_overrides_the_default() -> None:
+    registry = _dump_registry(500, result_max_chars=100)
+
+    result = await registry.invoke("dump", {})
+
+    assert result.content.startswith("x" * 100)
+    assert "原始 500 字符" in result.content
