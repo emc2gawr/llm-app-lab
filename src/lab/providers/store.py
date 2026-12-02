@@ -127,12 +127,12 @@ def providers_path() -> Path:
 
 
 def key_hint(api_key: str) -> str:
-    """`sk-abcdef...1234` -> `sk-…1234`；只露末 4 位（前缀可能带账号编号），太短整串打码。"""
+    """`sk-abcdef...1234` -> `…1234`；只露末 4 位，前缀可能带账号编号，太短整串打码。"""
     if not api_key:
         return ""
     if len(api_key) <= _KEY_HINT_TAIL:
         return "…"
-    return f"{api_key[:3]}…{api_key[-_KEY_HINT_TAIL:]}"
+    return f"…{api_key[-_KEY_HINT_TAIL:]}"
 
 
 @dataclass

@@ -241,7 +241,7 @@ def test_public_form_never_exposes_env_values() -> None:
     config.validate()
     public = config.to_public()
     assert "TAVILY_API_KEY" in public["env_keys"]
-    assert public["env_hints"]["TAVILY_API_KEY"] == "tvl…3456"
+    assert public["env_hints"]["TAVILY_API_KEY"] == "…3456"
     # 整个响应的字符串里不能出现密钥的任何长片段
     flattened = json.dumps(public, ensure_ascii=False)
     assert "abcdef" not in flattened

@@ -64,8 +64,8 @@ def _config(**overrides: object) -> ProviderConfig:
 # --------------------------------------------------------------------------
 
 
-def test_key_hint_shows_first_three_and_last_four() -> None:
-    assert key_hint("sk-acme-1234567890") == "sk-…7890"
+def test_key_hint_shows_only_the_last_four() -> None:
+    assert key_hint("sk-acme-1234567890") == "…7890"
 
 
 def test_key_hint_hides_short_keys_entirely() -> None:
@@ -177,7 +177,7 @@ def test_to_public_never_contains_the_api_key() -> None:
 
     assert "api_key" not in public
     assert public["has_key"] is True
-    assert public["key_hint"] == "sk-…7890"
+    assert public["key_hint"] == "…7890"
     # 防御性：整个序列化结果里不能出现密钥的任何一段
     assert "1234567890" not in json.dumps(public, ensure_ascii=False)
 

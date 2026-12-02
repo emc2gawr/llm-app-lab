@@ -89,7 +89,7 @@ def test_create_then_list_hides_the_key(client: TestClient) -> None:
     for provider in (created, listed[0]):
         assert "api_key" not in provider
         assert provider["has_key"] is True
-        assert provider["key_hint"] == "sk-…7890"
+        assert provider["key_hint"] == "…7890"
         assert "1234567890" not in json.dumps(provider)
 
 
@@ -174,7 +174,7 @@ def test_patch_new_key_replaces_it(client: TestClient) -> None:
     response = client.patch("/admin/providers/acme", json={"api_key": "sk-new-99998888"})
 
     assert response.status_code == 200
-    assert response.json()["provider"]["key_hint"] == "sk-…8888"
+    assert response.json()["provider"]["key_hint"] == "…8888"
     assert store.get_one("acme").api_key == "sk-new-99998888"  # type: ignore[union-attr]
 
 
