@@ -113,8 +113,8 @@ def test_mount_does_not_leak_into_openapi(tmp_path: Path) -> None:
     schema = client.get("/openapi.json").json()
 
     assert "/console" not in schema["paths"]
-    assert len(schema["paths"]) == 43
-    assert sum(len(ops) for ops in schema["paths"].values()) == 57
+    assert len(schema["paths"]) == 44
+    assert sum(len(ops) for ops in schema["paths"].values()) == 58
 
 
 def test_console_dist_env_is_used(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

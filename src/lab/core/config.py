@@ -146,6 +146,17 @@ class Settings(BaseSettings):
     # 改写输出很短，120 已足够；给多了模型容易开始解释改写理由。
     rewrite_max_tokens: int = Field(120, ge=1, alias="REWRITE_MAX_TOKENS")
 
+    # 网页搜索走本机 SearXNG：留空即关闭（对话开关置灰、任务模式不注册网页工具）。
+    web_search_base_url: str = Field("", alias="WEB_SEARCH_BASE_URL")
+    # 对话模式一次搜几条：8 条够模型挑，又不至于把 prompt 塞满。
+    web_search_limit: int = Field(8, ge=1, le=20, alias="WEB_SEARCH_LIMIT")
+    web_search_language: str = Field("zh-CN", alias="WEB_SEARCH_LANGUAGE")
+    web_search_timeout_s: float = Field(15.0, gt=0, alias="WEB_SEARCH_TIMEOUT_S")
+    web_fetch_timeout_s: float = Field(20.0, gt=0, alias="WEB_FETCH_TIMEOUT_S")
+    # 抓取上限：响应最多收 2MB，正文最多 2 万字符，超了截断并标注。
+    web_fetch_max_bytes: int = Field(2_000_000, ge=1024, alias="WEB_FETCH_MAX_BYTES")
+    web_fetch_max_chars: int = Field(20_000, ge=1000, alias="WEB_FETCH_MAX_CHARS")
+
     # 留空 = 完全不校验；填了就必须带 X-API-Token。
     # 用 SecretStr：不会出现在 repr / 日志 / 报错信息里。
     api_token: SecretStr | None = Field(None, alias="API_TOKEN")
@@ -161,6 +172,11 @@ class Settings(BaseSettings):
     # 它只认真实环境变量。写进 `.env` 会与 `app_data_dir()` 不一致，由下面
     # `_check_lab_data_dir_agrees` 变成启动期报错（静默偏掉最难查）。
     lab_data_dir: Path | None = Field(None, alias="LAB_DATA_DIR")
+
+    @property
+    def web_search_configured(self) -> bool:
+        """SearXNG 地址非空才算配置好。"""
+        return bool(self.web_search_base_url.strip())
 
     @field_validator(
         "embedding_api_key",

@@ -33,6 +33,12 @@ class ChatCompletionRequest(BaseModel):
         default=None,
         description="false 时请求上游关掉思考（只对推理模型有意义）",
     )
+    # 打开网页搜索：服务端先搜 SearXNG，把结果插在最后一条用户消息之前；
+    # 服务端没配 `WEB_SEARCH_BASE_URL` 时返回 409（错误码 web_search_unavailable）。
+    web_search: bool | None = Field(
+        default=None,
+        description="true 时先搜网页再回答；搜索失败不阻断回答，原因放在响应的 web_search.error",
+    )
     # ---- 对话模式的长上下文 ----
     # 上一次响应里的 `compaction.summary`：服务端插在 system 之后，让模型知道早期轮次。
     # 必须由客户端带回 —— 压缩只发生在请求那份历史副本里，不带就等于让模型静默失忆。
@@ -123,6 +129,23 @@ class ChatCompactionOut(BaseModel):
     kept: int = Field(ge=0, description="原样保留在摘要之后的消息条数")
 
 
+class WebSearchHit(BaseModel):
+    """一条网页搜索结果。"""
+
+    title: str
+    url: str
+    snippet: str
+
+
+class WebSearchOut(BaseModel):
+    """这次回答用到的网页搜索；`error` 非空时结果为空，但回答照常进行。"""
+
+    query: str = Field(description="实际搜索的词（最后一条用户消息，截断到 200 字）")
+    results: list[WebSearchHit] = Field(default_factory=list)
+    elapsed_ms: int = Field(default=0, ge=0)
+    error: str | None = Field(default=None, description="搜索失败原因；成功时为 null")
+
+
 class ChatCompletionResponse(BaseModel):
     """OpenAI 兼容的非流式响应。"""
 
@@ -135,6 +158,8 @@ class ChatCompletionResponse(BaseModel):
     usage: UsageOut
     # 只有真的压缩过历史才非空；OpenAI 协议里没有这个字段，多一个不影响兼容。
     compaction: ChatCompactionOut | None = None
+    # 开了网页搜索才有；OpenAI 协议里没有这个字段，多一个不影响兼容。
+    web_search: WebSearchOut | None = None
 
 
 class DeltaMessage(BaseModel):

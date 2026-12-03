@@ -140,3 +140,12 @@ class ReindexConflict(AppError):
     """
 
     code = "reindex_conflict"
+
+
+class WebSearchNotConfigured(AppError):
+    """请求开了网页搜索，但服务端没有 `WEB_SEARCH_BASE_URL`。
+
+    409：服务是健康的，只是没法搜；前端据这个码把开关置灰并引导配置。
+    """
+
+    code = "web_search_unavailable"

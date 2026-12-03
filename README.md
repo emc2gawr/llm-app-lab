@@ -107,6 +107,8 @@ curl -N --noproxy '*' http://127.0.0.1:8000/v1/chat/completions \
 
 命中散在多篇文档里时，模型容易拒答或把不相干的段落拼在一起：问答只保留分数最高的几篇文档、每篇最佳命中附近的连续切片（`RAG_FOCUS_DOCS` / `RAG_FOCUS_CHUNKS`）。
 
+**网页搜索**：对话档输入框旁边有个地球开关，打开后这一轮先搜网页、把结果作为 system 上下文再让模型回答，搜索过程在正文上方显示成可折叠块（和「思考」一样的形态）。搜索引擎用自托管的 SearXNG，结果条数 `WEB_SEARCH_LIMIT`（默认 8）。任务档把它拆成两个读工具：`web_search` 查关键词、`web_fetch` 抓指定 URL 的正文（HTML 走 trafilatura 提正文，PDF 走 pymupdf），`web_fetch` 默认免审批、只允许 http/https 且逐跳校验解析出的 IP（内网 / 环回地址直接拒绝，防 SSRF）。搜索失败不阻断回答：帧里带 `error`，模型照常答。没配 `WEB_SEARCH_BASE_URL` 时开关置灰、请求返回 409 `web_search_unavailable`。
+
 **Agent**：`/v1/agent/chat` 走「决策轮非流式 + 总结轮流式」的循环。内置三个工具（计算、网关统计、记待办），配上知识库之后按需多注册两个（检索片段、取同页上下文），配了工作目录之后再多八个（列目录、读文件、按文件名搜、**按内容搜**、写、改、删，以及在沙箱里跑代码的 `run_code`）。
 
 `run_code` 让模型能进入「写 → 跑 → 读报错 → 改 → 再跑」的闭环：它把代码交给 `sandbox.py`，那里按「bubblewrap → Landlock → 不可用则拒绝」的顺序降级，两层都做写隔离并且默认断网（bwrap 用挂载命名空间，Landlock 用 `unshare -Urn`；断网要是不成，整次调用照样拒绝），rlimit 兜住 CPU 与内存，输出按「头 200 行 + 尾 100 行」裁剪（traceback 在尾部）。**两层全都没有时它拒绝执行，绝不悄悄退回「就在工作目录里直接跑」** —— 一次静默降级会让「有沙箱」这个前提从此不可信。`data` 里的 `sandbox` 字段记录这一轮实际用了哪一层。
@@ -303,6 +305,8 @@ lab audit-stats                    # 按动作计数
 **网关**：`TIMEOUT_S`、`CONNECT_TIMEOUT_S`、`READ_TIMEOUT_S`（不填回退到 `TIMEOUT_S`）、`MAX_CONCURRENCY`、`QUEUE_TIMEOUT_S`。
 
 **RAG**：`DATABASE_URL`、embedding 三选一（`api` = DashScope、`local` = LM Studio、`hash` = 确定性假向量只用于离线测试）、`CHUNK_SIZE` / `CHUNK_OVERLAP`、`RERANK_ENABLED`、`ANSWER_DISTANCE_THRESHOLD`（低置信拒答线，默认 0.55）、`RAG_FOCUS_DOCS` / `RAG_FOCUS_CHUNKS`（问答保留的文档数与切片数）、`CONVERSATION_HISTORY_TURNS`、`REWRITE_ENABLED`。
+
+**网页搜索**：`WEB_SEARCH_BASE_URL`（SearXNG 地址；留空即关闭）、`WEB_SEARCH_LIMIT`、`WEB_SEARCH_LANGUAGE`、`WEB_SEARCH_TIMEOUT_S`、`WEB_FETCH_TIMEOUT_S`、`WEB_FETCH_MAX_BYTES`、`WEB_FETCH_MAX_CHARS`。
 
 **界面**：`API_TOKEN`（留空不校验）、`LAB_DATA_DIR`、`WEB_DIST`。
 

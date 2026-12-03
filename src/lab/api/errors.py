@@ -60,6 +60,8 @@ _STATUS_BY_CODE: dict[str, int] = {
     "rerank_not_configured": 503,
     # 同一份文件换了切片参数重灌 → 409，让调用方知道「换参数得先清库」。
     "index_params_mismatch": 409,
+    # 开了网页搜索但服务端没配 SearXNG：409，前端把开关置灰并引导配置。
+    "web_search_unavailable": 409,
     # 用户填错地址/ID 是 422，重名 409，找不到 404 —— 都不是 500。
     "invalid_provider": 422,
     "provider_conflict": 409,

@@ -23,10 +23,6 @@ dependencies = [
     "alembic>=1.16",
     # provider 密钥落盘加密（S7）；运行时本来作为传递依赖就在。
     "cryptography>=50",
-    # provider 密钥落盘加密（S7）；运行时本来作为传递依赖就在。
-    "cryptography>=50",
-    # provider 密钥落盘加密（S7）；运行时本来作为传递依赖就在。
-    "cryptography>=50",
     "fastapi>=0.162.0",
     "httpx>=0.28.1",
     "json-repair>=0.64.2",
@@ -40,6 +36,8 @@ dependencies = [
     "python-multipart>=0.0.20",
     "python-pptx>=1.0",
     "sqlalchemy[asyncio]>=2.0",
+    # 网页正文提取（web_fetch 工具与对话里的网页读取）。
+    "trafilatura>=2.0",
     "uvicorn[standard]>=0.54.0",
 ]
 

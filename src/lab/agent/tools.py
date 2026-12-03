@@ -1136,6 +1136,16 @@ def build_default_registry(
         except ValueError:
             logger.warning("跳过重名的 MCP 工具：%s", mcp_spec.name)
 
+    # 网页工具依赖 SearXNG 地址：没配就不注册，模型不会看到用不了的入口。
+    # 函数内导入：`lab.agent.web_tools` 反向依赖本模块的 ToolSpec/ToolResult。
+    from lab.agent.web_tools import build_web_tool_specs
+    from lab.core.config import get_settings
+
+    web_settings = get_settings()
+    if web_settings.web_search_configured:
+        for web_spec in build_web_tool_specs(web_settings):
+            registry.register(web_spec)
+
     return registry
 
 
