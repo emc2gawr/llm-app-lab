@@ -7,6 +7,8 @@ import type { PointerEvent } from "react"
 
   /** 下限：再窄正文就开始频繁换行。 */
 export const CHAT_COLUMN_MIN = 480
+/** 默认：问题气泡右对齐、答案带引用卡片，480 太窄读起来一直折行。 */
+export const CHAT_COLUMN_DEFAULT = 840
   /** 上限：再宽就读不下去；装不下时按容器裁（见 `resolveChatColumnWidth`）。 */
 export const CHAT_COLUMN_MAX = 1440
 /** 两侧手柄和页面留白要占掉的横向空间。 */
@@ -51,7 +53,7 @@ export function resolveChatColumnWidth(
   preference: number | null,
   available: number
 ): number {
-  const wanted = capPreference(preference ?? CHAT_COLUMN_MIN)
+  const wanted = capPreference(preference ?? CHAT_COLUMN_DEFAULT)
   if (available <= 0) {
     return wanted
   }
@@ -105,7 +107,7 @@ export type ChatColumn = {
 
 export function useChatColumnWidth(): ChatColumn {
   const [preference, setPreference] = useState<number>(() =>
-    capPreference(readStoredWidth() ?? CHAT_COLUMN_MIN)
+    capPreference(readStoredWidth() ?? CHAT_COLUMN_DEFAULT)
   )
   const [available, setAvailable] = useState(0)
   const [draggingSide, setDraggingSide] = useState<ChatColumnSide | null>(null)
@@ -206,8 +208,8 @@ export function useChatColumnWidth(): ChatColumn {
   )
 
   const reset = useCallback(() => {
-    setPreference(CHAT_COLUMN_MIN)
-    writeStoredWidth(CHAT_COLUMN_MIN)
+    setPreference(CHAT_COLUMN_DEFAULT)
+    writeStoredWidth(CHAT_COLUMN_DEFAULT)
   }, [])
 
   return {

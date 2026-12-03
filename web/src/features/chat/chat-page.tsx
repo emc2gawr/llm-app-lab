@@ -1,5 +1,5 @@
 /**
- * ① 对话页：内容居中一列（默认 576px，两侧可拖）、输入框常驻底部悬浮、空态是居中 hero；只负责渲染消息与输入。
+ * ① 对话页：内容居中一列（默认 840px，两侧可拖）、输入框常驻底部悬浮、空态是居中 hero；只负责渲染消息与输入。
  * 顶部「对话 / 任务」两档：只有任务档提供工具（知识库检索、算术、文件、MCP），对话档纯聊天。
  * 流式的三个坑：`: ping` 心跳行必须跳过（`JSON.parse("ping")` 会抛）、请求号只在响应头 `X-Request-ID`、中途停止要 `AbortController` 并保留已收文本。
  */
@@ -10,12 +10,10 @@ import {
   BrainIcon,
   CheckIcon,
   CopyIcon,
-  EllipsisIcon,
   MessageSquareIcon,
   RotateCcwIcon,
   SquareIcon,
   WrenchIcon,
-  ZapIcon,
 } from "lucide-react"
 
 import {
@@ -31,13 +29,6 @@ import {
 } from "@/components/assistant-ui/elements/surfaces"
 import { StateError } from "@/components/state"
 import { Button } from "@/components/ui/button"
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu"
-import { Spinner } from "@/components/ui/spinner"
 import { Textarea } from "@/components/ui/textarea"
 import { ApprovalCard } from "@/features/chat/approval-card"
 import { useChatWorkspace } from "@/features/chat/chat-workspace-context"
@@ -75,7 +66,6 @@ export function ChatPage() {
     turns,
     todos,
     busy,
-    sendingOnce,
     draft,
     setDraft,
     canSend,
@@ -83,7 +73,6 @@ export function ChatPage() {
     setSelectedModel,
     catalog,
     submitStream,
-    submitOnce,
     retryStream,
     stop,
     rewindTo,
@@ -100,7 +89,7 @@ export function ChatPage() {
     setAgentEnabled(next === "task")
   }
 
-  // 列宽：默认 576px，两侧可拖。rootRef 量的是「这一刻最多能显示多宽」—— 窗口窄就跟着窄，但存下来的意图不变。
+  // 列宽：默认 840px，两侧可拖。rootRef 量的是「这一刻最多能显示多宽」—— 窗口窄就跟着窄，但存下来的意图不变。
   const {
     measure: measureColumn,
     width: columnWidth,
@@ -178,11 +167,6 @@ export function ChatPage() {
         />
       ))}
 
-      {/* 待办面板和审批卡挤在同一个位置：两者都是"模型需要你知道的事"，
-          而且都只在真有事的时候才出现。待办在审批卡下面 —— 审批是**阻塞**
-          的（模型停在那里等人），待办只是进度，前者优先级更高。 */}
-      <TodoPanel todos={todos} />
-
       {/* 模式开关放在输入框正上方、居中。
           这个位置是刻意的：空对话时它正好落在 hero 标题下方（和参考图的
           顺序一致），开始对话后它常驻输入框上方 —— 用户改主意时不用回头
@@ -227,6 +211,9 @@ export function ChatPage() {
             "dark:bg-popover dark:shadow-black/20 motion-reduce:transition-none"
           )}
         >
+          {/* 待办条放在输入框内部顶端：折叠起来只占一行，展开也只是把输入框撑高，
+              不会再浮在消息文字上面。 */}
+          <TodoPanel todos={todos} />
           <Textarea
             value={draft}
             onChange={(event) => setDraft(event.target.value)}
@@ -255,36 +242,10 @@ export function ChatPage() {
                   详见 workspace-picker.tsx。 */}
               {mode === "task" ? <WorkspacePicker /> : null}
 
-              {/* 次要动作收进 ⋯：非流式是「对照实验」用的，不是每次都要点。
-                  它留在这一页（交接文档 §8.1 要求），但不该和发送键抢位置。 */}
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon-sm"
-                    className="text-muted-foreground"
-                    aria-label="更多发送方式"
-                    title="更多发送方式"
-                  >
-                    <EllipsisIcon className="size-4" />
-                  </Button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="start" className="w-52">
-                  <DropdownMenuItem disabled={!canSend} onSelect={submitOnce}>
-                    <ZapIcon />
-                    非流式发送
-                    {sendingOnce ? (
-                      <Spinner className="ml-auto size-3" />
-                    ) : null}
-                  </DropdownMenuItem>
-                </DropdownMenuContent>
-              </DropdownMenu>
-
               {/* 「思考」开关：**只在对话模式出现**。
                   任务模式的每一步都要先想「下一步做什么」，关掉思考等于让它盲选
                   工具 —— 所以那边一律思考，没有可切换的东西就不给按钮。
-                  放在⋯旁边而不是设置里 —— 它是"这次对话怎么看"的即时选择。 */}
+                  它和工作目录挨着 —— 都是"这次对话怎么跑"的即时选择。 */}
               {mode === "chat" ? (
                 <Button
                   type="button"

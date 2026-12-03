@@ -1,12 +1,11 @@
 /**
- * 常驻待办面板：挂在输入框正上方，只在这一轮真有待办时存在。
+ * 待办条：嵌在输入框顶部、可折叠，只在这一轮真有待办时存在。
  */
 
 import { useState } from "react"
 import { CheckIcon, ChevronRightIcon, ListChecksIcon } from "lucide-react"
 
 import { cn } from "cn"
-import { paper } from "@/components/assistant-ui/elements/surfaces"
 import type { AgentTodoItem, AgentTodoStatus } from "@/lib/api"
 
 const PROGRESS_LABEL: Record<AgentTodoStatus, string> = {
@@ -87,17 +86,13 @@ export function TodoPanel({ todos }: { todos: AgentTodoItem[] }) {
   return (
     <section
       aria-label="待办清单"
-      // 宽度和审批卡一致（26rem）：两者都是"插在对话里的东西"，不是消息正文。
-      className={cn(
-        paper,
-        "mb-2 flex w-full flex-col overflow-hidden rounded-2xl"
-      )}
+      className="border-border/60 flex w-full flex-col overflow-hidden border-b"
     >
       <button
         type="button"
         aria-expanded={open}
         onClick={() => setOverride(!open)}
-        className="hover:bg-foreground/[0.03] flex items-center gap-2 px-3.5 py-2 text-start transition-colors motion-reduce:transition-none"
+        className="hover:bg-foreground/[0.03] flex items-center gap-2 px-4 pt-2.5 pb-2 text-start transition-colors motion-reduce:transition-none"
       >
         <ListChecksIcon className="text-muted-foreground size-3.5 shrink-0" />
         <span className="shrink-0 text-[13px]">待办</span>
@@ -112,8 +107,8 @@ export function TodoPanel({ todos }: { todos: AgentTodoItem[] }) {
         />
       </button>
       {open ? (
-        <ul className="border-border/60 flex max-h-44 flex-col gap-1.5 overflow-y-auto border-t px-3.5 py-2">
-          // 条目没有 id：后端整份替换（last-write-wins），同份清单里 content 不重复，故用 content 作 key。
+        <ul className="flex max-h-32 flex-col gap-1.5 overflow-y-auto px-4 pb-2.5">
+          {/* 条目没有 id：后端整份替换（last-write-wins），同份清单里 content 不重复，故用 content 作 key。 */}
           {todos.map((item) => (
             <li
               key={item.content}
