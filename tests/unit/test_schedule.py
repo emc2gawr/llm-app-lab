@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -84,10 +84,12 @@ def test_next_daily_occurrence_respects_the_day_interval() -> None:
     spec = parse("RRULE:FREQ=DAILY;BYHOUR=9;INTERVAL=3")
     after = datetime(2026, 12, 3, 6, 0, tzinfo=UTC)
 
-    nxt = next_occurrence(spec, after=after)
+    first = next_occurrence(spec, after=after)
+    assert first is not None
+    second = next_occurrence(spec, after=first)
 
-    assert nxt is not None
-    assert (nxt.astimezone().date() - after.astimezone().date()).days == 3
+    assert second is not None
+    assert second - first == timedelta(days=3)
 
 
 def test_finished_rules_have_no_next_occurrence() -> None:
