@@ -9,7 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from lab.api.deps import get_client, get_usage_ledger
-from lab.api.main import create_app
+from lab.api.main import _search_query, create_app
 from lab.core.config import Settings
 from lab.core.cost import Usage
 from lab.core.usage import UsageLedger
@@ -161,7 +161,11 @@ def test_stream_sends_search_frame_before_content(
     monkeypatch.setattr("lab.api.main.web_search", lambda *args, **kwargs: _report())
     frames = _sse_frames(
         _client_with(_RecordingClient()),
-        {"messages": [{"role": "user", "content": "查一下"}], "web_search": True, "stream": True},
+        {
+            "messages": [{"role": "user", "content": "查一下 物理题"}],
+            "web_search": True,
+            "stream": True,
+        },
     )
     assert frames[0]["type"] == "web_search"
     assert frames[0]["results"][0]["title"] == "甲"
@@ -189,3 +193,20 @@ def test_without_flag_there_is_no_search(configured: None) -> None:
     assert resp.status_code == 200
     assert resp.json()["web_search"] is None
     assert fake.prompts[0][0]["role"] == "user"
+
+
+def test_search_query_drops_answer_instructions() -> None:
+    query = _search_query(
+        [
+            {
+                "role": "user",
+                "content": "查一下 2026 年诺贝尔物理学奖得主，一句话回答，并标注来源编号。",
+            }
+        ]
+    )
+    assert query == "2026 年诺贝尔物理学奖得主"
+
+
+def test_search_query_keeps_a_plain_question() -> None:
+    assert _search_query([{"role": "user", "content": "今天有什么新闻？"}]) == "今天有什么新闻"
+    assert _search_query([]) == ""

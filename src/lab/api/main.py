@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import time
 import uuid
 from collections.abc import AsyncIterator, Iterator
@@ -181,6 +182,45 @@ def _last_user_content(messages: list[dict[str, Any]]) -> str:
     return ""
 
 
+_QUERY_LEAD_NOISE = re.compile(
+    r"^(?:请|麻烦)?(?:你)?(?:帮我|帮忙)?"
+    r"(?:查一下|查查|查询|搜索一下|搜一下|找一下|告诉我|请问|问一下|看看)[，,：:\s]*"
+)
+# 指示「怎么答」而不是「搜什么」的从句：带这些字眼整句丢掉，避免把长指令原样丢给搜索引擎。
+_QUERY_META_HINTS = (
+    "回答",
+    "作答",
+    "标注",
+    "注明",
+    "来源",
+    "引用",
+    "出处",
+    "编号",
+    "一句",
+    "简要",
+    "不要",
+    "只写",
+    "格式",
+    "字数",
+)
+
+
+def _search_query(messages: list[dict[str, Any]]) -> str:
+    """从最后一条用户消息里抠搜索词，去掉「查一下」「一句话回答」「标注来源」这类指令。"""
+    text = _last_user_content(messages).strip()
+    if not text:
+        return ""
+    text = re.split(r"[。！!？?]\s*", text, maxsplit=1)[0].strip()
+    clauses = [clause.strip() for clause in re.split(r"[，,；;]", text) if clause.strip()]
+    if not clauses:
+        return ""
+    kept = [clauses[0]]
+    kept.extend(clause for clause in clauses[1:] if not any(h in clause for h in _QUERY_META_HINTS))
+    query = "，".join(kept)
+    query = _QUERY_LEAD_NOISE.sub("", query)
+    return query[:80].strip(" ，,")
+
+
 def _web_search_frame(*, request_id: str, created: int, web: WebSearchOut) -> dict[str, Any]:
     """流式里「先搜了网页」的提示帧：在正文第一帧之前发，前端据此渲染搜索块。"""
     return {
@@ -230,7 +270,7 @@ async def _run_web_search(messages: list[dict[str, Any]], *, settings: Settings)
         raise WebSearchNotConfigured(
             "没有配置 WEB_SEARCH_BASE_URL，先在 .env 里填本机 SearXNG 地址再打开联网搜索"
         )
-    query = _last_user_content(messages)[:200].strip()
+    query = _search_query(messages)
     if not query:
         return WebSearchOut(query="", results=[], elapsed_ms=0, error="没有用户消息可供搜索")
     try:
