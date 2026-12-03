@@ -4,9 +4,13 @@ import { useCallback, useEffect, useState } from "react"
 
 import {
   ApiError,
+  cancelRagReindex,
   clearRagSettings,
+  fetchRagReindex,
   fetchRagSettings,
   saveRagSettings,
+  startRagReindex,
+  type RagReindexStatus,
   type RagSettingsInput,
   type RagSettingsResponse,
 } from "@/lib/api"
@@ -83,7 +87,7 @@ export function useRagSettings() {
     []
   )
 
-/** 清掉全部覆盖，整份回落到 `.env`。 */
+  /** 清掉全部覆盖，整份回落到 `.env`。 */
   const clear = useCallback(async (): Promise<RagSettingsResponse> => {
     setBusy(true)
     try {
@@ -95,5 +99,87 @@ export function useRagSettings() {
     }
   }, [])
 
-  return { state, refresh, save, clear, busy }
+  /** 重灌进度：进页面先读一次，`running` 期间 1.2s 轮询，跑完自动停。 */
+  const [reindex, setReindex] = useState<RagReindexStatus | null>(null)
+  const [reindexBusy, setReindexBusy] = useState(false)
+
+  useEffect(() => {
+    let cancelled = false
+    fetchRagReindex()
+      .then((status) => {
+        if (!cancelled) {
+          setReindex(status)
+        }
+      })
+      .catch(() => {
+        // 读不到就当没跑过；点按钮时会把真实错误报出来。
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  useEffect(() => {
+    if (reindex?.state !== "running") {
+      return
+    }
+    const timer = window.setInterval(() => {
+      fetchRagReindex()
+        .then(setReindex)
+        .catch(() => {
+          // 单次轮询失败不打断界面。
+        })
+    }, 1200)
+    return () => {
+      window.clearInterval(timer)
+    }
+  }, [reindex?.state])
+
+  // 重灌结束后静默刷新一次设置：stale/fresh 变了，但不闪骨架屏。
+  useEffect(() => {
+    if (reindex?.state !== "done") {
+      return
+    }
+    fetchRagSettings()
+      .then((data) => {
+        setState({ phase: "ready", data })
+      })
+      .catch(() => {
+        // 刷新失败不影响「重灌完成」这件事本身。
+      })
+  }, [reindex?.state])
+
+  const startReindex = useCallback(async (): Promise<RagReindexStatus> => {
+    setReindexBusy(true)
+    try {
+      const status = await startRagReindex()
+      setReindex(status)
+      return status
+    } finally {
+      setReindexBusy(false)
+    }
+  }, [])
+
+  const cancelReindex = useCallback(async (): Promise<RagReindexStatus> => {
+    setReindexBusy(true)
+    try {
+      const status = await cancelRagReindex()
+      setReindex(status)
+      return status
+    } finally {
+      setReindexBusy(false)
+    }
+  }, [])
+
+  return {
+    state,
+    refresh,
+    save,
+    clear,
+    busy,
+    reindex,
+    reindexBusy,
+    startReindex,
+    cancelReindex,
+  }
 }

@@ -4,6 +4,7 @@ import { useState } from "react"
 import {
   DownloadIcon,
   LoaderCircleIcon,
+  RefreshCwIcon,
   RotateCcwIcon,
 } from "lucide-react"
 import { toast } from "sonner"
@@ -11,13 +12,6 @@ import { toast } from "sonner"
 import { StateError, StateLoading } from "@/components/state"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select"
 import { Switch } from "@/components/ui/switch"
 import {
   SettingsGroup,
@@ -31,8 +25,7 @@ import { useRagSettings } from "@/features/settings/use-rag-settings"
 import {
   ApiError,
   discoverRagModels,
-  type RagEmbeddingProvider,
-  type RagRerankProvider,
+  type RagReindexStatus,
   type RagSettingsInput,
   type RagSettingsResponse,
 } from "@/lib/api"
@@ -45,30 +38,9 @@ const CANDIDATES_MAX = 100
 /** 候选 chips 先露几个，其余折起来 —— 本地 LM Studio 一次能回几十个。 */
 const CHIPS_BEFORE_FOLD = 6
 
-type EmbeddingOption = {
-  value: RagEmbeddingProvider
-  label: string
-}
-
-const EMBEDDING_OPTIONS: EmbeddingOption[] = [
-  { value: "api", label: "云端 API" },
-  { value: "local", label: "本地服务" },
-  { value: "hash", label: "离线确定性" },
-]
-
-const RERANK_OPTIONS: Array<{
-  value: RagRerankProvider
-  label: string
-}> = [
-  { value: "api", label: "云端 API" },
-  { value: "local", label: "本地服务" },
-]
-
 /** 表单草稿：`rerank_candidates` 存字符串，空串是「用户正在重打」的合法中间态，不能用哨兵值表示空。 */
 type Draft = {
-  embedding_provider: RagEmbeddingProvider
   embedding_model: string
-  rerank_provider: RagRerankProvider
   rerank_model: string
   rerank_candidates: string
   rerank_enabled: boolean
@@ -76,9 +48,7 @@ type Draft = {
 
 function draftFrom(data: RagSettingsResponse): Draft {
   return {
-    embedding_provider: data.embedding_provider,
     embedding_model: data.embedding_model,
-    rerank_provider: data.rerank_provider,
     rerank_model: data.rerank_model,
     rerank_candidates: String(data.rerank_candidates),
     rerank_enabled: data.rerank_enabled,
@@ -96,9 +66,7 @@ function parseCandidates(raw: string): number | null {
 
 function sameDraft(a: Draft, b: Draft): boolean {
   return (
-    a.embedding_provider === b.embedding_provider &&
     a.embedding_model.trim() === b.embedding_model.trim() &&
-    a.rerank_provider === b.rerank_provider &&
     a.rerank_model.trim() === b.rerank_model.trim() &&
     parseCandidates(a.rerank_candidates) ===
       parseCandidates(b.rerank_candidates) &&
@@ -111,17 +79,9 @@ function buildPatch(draft: Draft, data: RagSettingsResponse): RagSettingsInput {
   const base = draftFrom(data)
   const patch: RagSettingsInput = {}
 
-  if (draft.embedding_provider !== base.embedding_provider) {
-    patch.embedding_provider = draft.embedding_provider
-  }
-
   const embeddingModel = draft.embedding_model.trim()
   if (embeddingModel !== base.embedding_model.trim()) {
     patch.embedding_model = embeddingModel === "" ? null : embeddingModel
-  }
-
-  if (draft.rerank_provider !== base.rerank_provider) {
-    patch.rerank_provider = draft.rerank_provider
   }
 
   const rerankModel = draft.rerank_model.trim()
@@ -164,7 +124,16 @@ type Discovery =
   | { phase: "failed"; message: string }
 
 export function RagSection() {
-  const { state, refresh, save, clear } = useRagSettings()
+  const {
+    state,
+    refresh,
+    save,
+    clear,
+    reindex,
+    reindexBusy,
+    startReindex,
+    cancelReindex,
+  } = useRagSettings()
   const { openSettings } = useAppState()
 
   if (state.phase === "loading") {
@@ -196,6 +165,10 @@ export function RagSection() {
       data={state.data}
       save={save}
       clear={clear}
+      reindex={reindex}
+      reindexBusy={reindexBusy}
+      startReindex={startReindex}
+      cancelReindex={cancelReindex}
     />
   )
 }
@@ -204,10 +177,18 @@ function RagEditor({
   data,
   save,
   clear,
+  reindex,
+  reindexBusy,
+  startReindex,
+  cancelReindex,
 }: {
   data: RagSettingsResponse
   save: (input: RagSettingsInput) => Promise<RagSettingsResponse>
   clear: () => Promise<RagSettingsResponse>
+  reindex: RagReindexStatus | null
+  reindexBusy: boolean
+  startReindex: () => Promise<RagReindexStatus>
+  cancelReindex: () => Promise<RagReindexStatus>
 }) {
   const [draft, setDraft] = useState<Draft>(() => draftFrom(data))
   const [saving, setSaving] = useState(false)
@@ -230,11 +211,9 @@ function RagEditor({
   async function handleDiscover(which: "embedding" | "rerank") {
     const setDiscovery =
       which === "embedding" ? setEmbeddingDiscovery : setRerankDiscovery
-    const provider =
-      which === "embedding" ? draft.embedding_provider : draft.rerank_provider
     setDiscovery({ phase: "loading" })
     try {
-      const result = await discoverRagModels(provider)
+      const result = await discoverRagModels()
       if (result.error) {
         setDiscovery({ phase: "failed", message: result.error })
         return
@@ -308,61 +287,103 @@ function RagEditor({
     }
   }
 
-  function handleCancel() {
-    setDraft(draftFrom(data))
+  async function handleReindex() {
     setError(null)
-    setEmbeddingDiscovery({ phase: "idle" })
-    setRerankDiscovery({ phase: "idle" })
+    try {
+      await startReindex()
+      toast.success("已开始重灌，进度显示在按钮上")
+    } catch (err: unknown) {
+      setError(messageOf(err))
+    }
   }
+
+  async function handleCancelReindex() {
+    setError(null)
+    try {
+      await cancelReindex()
+      toast.success("已请求停止；当前这篇算完后会停")
+    } catch (err: unknown) {
+      setError(messageOf(err))
+    }
+  }
+
+  const reindexRunning = reindex?.state === "running"
 
   return (
     <div className="flex min-w-0 flex-col">
       <SettingsStack>
-        <div className="flex items-start justify-between gap-3">
-          <SettingsPageHeader title="向量与精排" />
-          {data.overridden.length > 0 ? (
-            <span
-              className="mt-0.5 inline-flex shrink-0 items-center rounded-full bg-foreground/[0.06] px-2 py-0.5 text-[11px] leading-none text-muted-foreground"
-              title={`被 data/rag.json 覆盖的字段：${data.overridden.join("、")}`}
+        <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <SettingsPageHeader title="向量与精排" />
+            {data.overridden.length > 0 ? (
+              <span
+                className="inline-flex shrink-0 items-center rounded-full bg-foreground/[0.06] px-2 py-0.5 text-[11px] leading-none text-muted-foreground"
+                title={`被 data/rag.json 覆盖的字段：${data.overridden.join("、")}`}
+              >
+                {data.overridden.length} 项来自 data/rag.json
+              </span>
+            ) : null}
+          </div>
+          <div className="flex shrink-0 flex-wrap items-center gap-2">
+            {data.overridden.length > 0 ? (
+              <Button
+                variant="ghost"
+                size="sm"
+                className="text-muted-foreground"
+                disabled={saving}
+                onClick={() => void handleClearAll()}
+                title="清掉 data/rag.json 里的全部覆盖，整份回落到 .env"
+              >
+                <RotateCcwIcon />
+                恢复默认
+              </Button>
+            ) : null}
+            {reindexRunning ? (
+              <Button
+                variant="ghost"
+                size="sm"
+                className="text-muted-foreground"
+                disabled={reindexBusy}
+                onClick={() => void handleCancelReindex()}
+              >
+                停止
+              </Button>
+            ) : null}
+            <Button
+              variant="ghost"
+              size="sm"
+              className="text-muted-foreground"
+              disabled={reindexBusy || reindexRunning}
+              onClick={() => void handleReindex()}
+              title="按当前向量模型重算全部文档；单篇失败不中断"
             >
-              {data.overridden.length} 项来自 data/rag.json
-            </span>
-          ) : null}
+              {reindexRunning ? (
+                <LoaderCircleIcon className="animate-spin" />
+              ) : (
+                <RefreshCwIcon />
+              )}
+              {reindexLabel(reindex)}
+            </Button>
+            <Button
+              size="sm"
+              className="bg-foreground text-background hover:bg-foreground/90"
+              disabled={!dirty || !candidatesValid || saving}
+              onClick={() => void handleSave()}
+            >
+              {saving ? <LoaderCircleIcon className="animate-spin" /> : null}
+              保存
+            </Button>
+          </div>
         </div>
+
+        {reindex && reindex.state !== "idle" ? (
+          <ReindexNote reindex={reindex} />
+        ) : null}
 
         <IndexStatusBlock data={data} />
 
-        <SettingsGroup title="向量模型">
-          <SettingsRow label="后端" align="start">
-            {data.overridden.includes("embedding_provider") ? (
-              <span className="inline-flex h-5 shrink-0 items-center rounded-full bg-foreground/[0.06] px-2 text-[11px] leading-none text-muted-foreground">
-                已覆盖
-              </span>
-            ) : null}
-            <div className="flex w-64 flex-col gap-1.5">
-              <Select
-                value={draft.embedding_provider}
-                onValueChange={(next) => {
-                  update({ embedding_provider: next as RagEmbeddingProvider })
-                  // 换了服务，之前那份候选列表就不属于它了。
-                  setEmbeddingDiscovery({ phase: "idle" })
-                }}
-              >
-                <SelectTrigger className="w-full text-[13px]">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {EMBEDDING_OPTIONS.map((option) => (
-                    <SelectItem key={option.value} value={option.value}>
-                      {option.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-          </SettingsRow>
-
-          <SettingsRow label="模型名" align="start">
+        <SettingsGroup title="辅助模型">
+          <SettingsRow label="向量模型" align="start">
             {data.overridden.includes("embedding_model") ? (
               <StaleOverride
                 busy={saving}
@@ -411,9 +432,6 @@ function RagEditor({
               {data.dim} 维
             </span>
           </SettingsRow>
-        </SettingsGroup>
-
-        <SettingsGroup title="精排模型">
           <SettingsRow label="启用精排">
             <Switch
               checked={draft.rerank_enabled}
@@ -425,40 +443,7 @@ function RagEditor({
           </SettingsRow>
 
           <SettingsRow
-            label="后端"
-            align="start"
-            className={cn(!draft.rerank_enabled && "opacity-50")}
-          >
-            {data.overridden.includes("rerank_provider") ? (
-              <span className="inline-flex h-5 shrink-0 items-center rounded-full bg-foreground/[0.06] px-2 text-[11px] leading-none text-muted-foreground">
-                已覆盖
-              </span>
-            ) : null}
-            <div className="flex w-64 flex-col gap-1.5">
-              <Select
-                value={draft.rerank_provider}
-                onValueChange={(next) => {
-                  update({ rerank_provider: next as RagRerankProvider })
-                  setRerankDiscovery({ phase: "idle" })
-                }}
-                disabled={!draft.rerank_enabled}
-              >
-                <SelectTrigger className="w-full text-[13px]">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {RERANK_OPTIONS.map((option) => (
-                    <SelectItem key={option.value} value={option.value}>
-                      {option.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-          </SettingsRow>
-
-          <SettingsRow
-            label="模型名"
+            label="精排模型"
             align="start"
             className={cn(!draft.rerank_enabled && "opacity-50")}
           >
@@ -534,38 +519,6 @@ function RagEditor({
 
         {error ? <SettingsNote tone="warning">{error}</SettingsNote> : null}
       </SettingsStack>
-
-      <div className="mt-6 flex flex-wrap items-center justify-end gap-2 border-t border-border/60 pt-3">
-        <Button
-          variant="ghost"
-          size="sm"
-          className="mr-auto text-muted-foreground"
-          disabled={data.overridden.length === 0 || saving}
-          onClick={() => void handleClearAll()}
-          title="清掉 data/rag.json 里的全部覆盖，整份回落到 .env"
-        >
-          <RotateCcwIcon />
-          全部恢复默认
-        </Button>
-        <Button
-          variant="ghost"
-          size="sm"
-          className="text-muted-foreground"
-          disabled={!dirty || saving}
-          onClick={handleCancel}
-        >
-          取消
-        </Button>
-        <Button
-          size="sm"
-          className="bg-foreground text-background hover:bg-foreground/90"
-          disabled={!dirty || !candidatesValid || saving}
-          onClick={() => void handleSave()}
-        >
-          {saving ? <LoaderCircleIcon className="animate-spin" /> : null}
-          保存
-        </Button>
-      </div>
     </div>
   )
 }
@@ -597,10 +550,7 @@ function IndexStatusBlock({ data }: { data: RagSettingsResponse }) {
           库里 {index.documents} 份文档用的是{" "}
           {index.models.join("、")}，与当前的{" "}
           <code className="font-mono text-[11px]">{data.embedding_model}</code>{" "}
-          不一致，排序会变成噪声。重灌：
-          <code className="font-mono text-[11px]">
-            python scripts/index_corpus.py --reset-index
-          </code>
+          不一致，排序会变成噪声。点右上角「重灌索引」即可重算。
         </SettingsNote>
       </div>
     )
@@ -614,6 +564,57 @@ function IndexStatusBlock({ data }: { data: RagSettingsResponse }) {
       <SettingsNote>数据库未连接，无法核对向量来源。</SettingsNote>
     </div>
   )
+}
+
+/** 按钮文案：把「跑到哪了」直接写在按钮上，不用再找状态行。 */
+function reindexLabel(status: RagReindexStatus | null): string {
+  if (!status || status.state === "idle") {
+    return "重灌索引"
+  }
+  if (status.state === "running") {
+    return `重灌中 ${status.done}/${status.documents}`
+  }
+  if (status.state === "done") {
+    return "重灌完成"
+  }
+  if (status.state === "cancelled") {
+    return "已停止"
+  }
+  return "重灌失败"
+}
+
+/** 重灌状态一行：跑动时给进度，结束时给统计与失败原因（单篇失败不中断整轮）。 */
+function ReindexNote({ reindex }: { reindex: RagReindexStatus }) {
+  if (reindex.state === "running") {
+    return (
+      <SettingsNote>
+        正在重灌：{reindex.done}/{reindex.documents} 篇，已重算{" "}
+        {reindex.embedded} 片
+        {reindex.cancelling ? "；当前这篇算完就停" : ""}
+      </SettingsNote>
+    )
+  }
+  if (reindex.state === "failed") {
+    return <SettingsNote tone="warning">重灌失败：{reindex.error}</SettingsNote>
+  }
+  if (reindex.state === "cancelled") {
+    return (
+      <SettingsNote tone="warning">
+        重灌已停止：完成 {reindex.done}/{reindex.documents} 篇
+      </SettingsNote>
+    )
+  }
+  if (reindex.state === "done") {
+    return (
+      <SettingsNote tone={reindex.failed.length > 0 ? "warning" : "success"}>
+        重灌完成：{reindex.documents} 篇 / {reindex.chunks} 片
+        {reindex.failed.length > 0
+          ? `；${reindex.failed.length} 篇失败（${reindex.failed[0][0]}：${reindex.failed[0][1]}）`
+          : ""}
+      </SettingsNote>
+    )
+  }
+  return null
 }
 
 /** 被 `data/rag.json` 覆盖的行的标记 + 单字段恢复。 */

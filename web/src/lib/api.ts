@@ -964,14 +964,61 @@ export function clearRagSettings(
   })
 }
 
-/** 问后端有哪些模型；列的是全部模型，不区分 embedding / reranker / chat。 */
+/** 问后端有哪些模型；本地与云端一起列，同一个名字只出现一次。 */
 export function discoverRagModels(
-  provider: RagEmbeddingProvider | RagRerankProvider,
   signal?: AbortSignal
 ): Promise<DiscoverModelsResponse> {
   return request<DiscoverModelsResponse>("/admin/settings/rag/models:discover", {
     method: "POST",
-    body: { provider },
+    body: { provider: "any" },
+    signal,
+  })
+}
+
+/** 重建索引任务的状态（后端后台协程跑，前端轮询）。 */
+export type RagReindexState =
+  | "idle"
+  | "running"
+  | "done"
+  | "failed"
+  | "cancelled"
+
+export type RagReindexStatus = {
+  state: RagReindexState
+  /** 要重灌的文档总数；`idle` 时为 0。 */
+  documents: number
+  /** 已处理完的文档数。 */
+  done: number
+  /** 已重算的切片数 / 涉及切片总数。 */
+  embedded: number
+  chunks: number
+  /** 失败文档：[文件名, 原因]；单篇失败不中断整轮。 */
+  failed: [string, string][]
+  error: string | null
+  cancelling: boolean
+  started_at: string | null
+  finished_at: string | null
+}
+
+export function fetchRagReindex(signal?: AbortSignal): Promise<RagReindexStatus> {
+  return request<RagReindexStatus>("/admin/settings/rag/reindex", { signal })
+}
+
+/** 启动重灌（202）；已在跑时后端回 409 `reindex_conflict`。 */
+export function startRagReindex(
+  signal?: AbortSignal
+): Promise<RagReindexStatus> {
+  return request<RagReindexStatus>("/admin/settings/rag/reindex", {
+    method: "POST",
+    signal,
+  })
+}
+
+export function cancelRagReindex(
+  signal?: AbortSignal
+): Promise<RagReindexStatus> {
+  return request<RagReindexStatus>("/admin/settings/rag/reindex/cancel", {
+    method: "POST",
     signal,
   })
 }
