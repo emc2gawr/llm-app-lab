@@ -30,13 +30,18 @@ function summaryOf(report: WebSearchReport | undefined, busy: boolean): string {
   if (!report) {
     return "网页搜索"
   }
+  const fetch = report.action === "fetch"
   if (report.error) {
-    return "搜索出错"
+    return fetch ? "读取网页出错" : "搜索出错"
   }
   if (report.results.length === 0) {
-    return "搜索未返回结果"
+    return fetch ? "没有读到网页正文" : "搜索未返回结果"
   }
-  return `已搜索 ${report.results.length} 条 · ${(report.elapsedMs / 1000).toFixed(1)}s`
+  const secs = `${(report.elapsedMs / 1000).toFixed(1)}s`
+  if (fetch) {
+    return `已读取 ${hostOf(report.results[0].url)} · ${secs}`
+  }
+  return `已搜索 ${report.results.length} 条 · ${secs}`
 }
 
 export function WebSearchBlock({
@@ -88,7 +93,7 @@ export function WebSearchBlock({
         >
           {report?.error ? (
             <p className="text-muted-foreground/80 text-[12.5px] leading-relaxed">
-              网页搜索失败：{report.error}
+              联网失败：{report.error}
             </p>
           ) : null}
           {report && report.results.length > 0 ? (

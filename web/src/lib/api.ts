@@ -119,6 +119,8 @@ export type WebSearchHit = {
  * 界面要能把「搜了但没搜到」和「没开搜索」分开说。
  */
 export type WebSearchReport = {
+  /** 搜索走 SearXNG，读取走 web_fetch 抓正文。 */
+  action: "search" | "fetch"
   query: string
   results: WebSearchHit[]
   elapsedMs: number
@@ -2047,6 +2049,7 @@ function readWebSearch(record: Record<string, unknown>): WebSearchReport {
   }
   const error = record.error
   return {
+    action: record.action === "fetch" ? "fetch" : "search",
     query: readString(record, "query"),
     results,
     elapsedMs: readNumber(record, "elapsed_ms"),
