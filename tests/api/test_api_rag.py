@@ -433,7 +433,7 @@ def test_search_top_k_falls_back_to_settings(
     """坑 4：top_k 不传时必须读 Settings.TOP_K，而不是端点里写死的 5。"""
     client, _, _, seen = _client(monkeypatch, tmp_path, hits=[])
     patched = get_settings().model_copy(update={"top_k": 9})
-    monkeypatch.setattr(rag_routes, "get_settings", lambda: patched)
+    monkeypatch.setattr(rag_routes, "effective_settings", lambda: patched)
 
     response = client.get("/v1/search", params={"q": "表格", "mode": "vector", "rerank": "false"})
 
@@ -519,7 +519,7 @@ def test_index_info_reports_rerank_model_when_enabled(
             "local_rerank_model": "qwen.qwen3-reranker-4b",
         }
     )
-    monkeypatch.setattr(rag_routes, "get_settings", lambda: patched)
+    monkeypatch.setattr(rag_routes, "effective_settings", lambda: patched)
 
     body = client.get("/v1/index-info").json()
 
@@ -536,13 +536,33 @@ def test_index_info_omits_rerank_fields_when_disabled(
     """关掉精排时不给一个「看起来还在用」的模型名。"""
     client, _, _, _ = _client(monkeypatch, tmp_path)
     patched = get_settings().model_copy(update={"rerank_enabled": False, "rerank_provider": "api"})
-    monkeypatch.setattr(rag_routes, "get_settings", lambda: patched)
+    monkeypatch.setattr(rag_routes, "effective_settings", lambda: patched)
 
     body = client.get("/v1/index-info").json()
 
     assert body["rerank_enabled"] is False
     assert body["rerank_provider"] is None
     assert body["rerank_model"] is None
+
+
+def test_index_info_uses_rag_json_overrides(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """`data/rag.json` 里的覆盖要在只读回显里生效：设置页改了精排模型，检索页不能还报旧值。"""
+    client, _, _, _ = _client(monkeypatch, tmp_path)
+    patched = get_settings().model_copy(
+        update={
+            "rerank_enabled": True,
+            "rerank_provider": "api",
+            "rerank_model": "qwen3.7-text-rerank",
+        }
+    )
+    monkeypatch.setattr(rag_routes, "effective_settings", lambda: patched)
+
+    body = client.get("/v1/index-info").json()
+
+    assert body["rerank_provider"] == "api"
+    assert body["rerank_model"] == "qwen3.7-text-rerank"
 
 
 def test_index_info_does_not_touch_database(

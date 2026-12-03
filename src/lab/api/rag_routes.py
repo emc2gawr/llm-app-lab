@@ -37,7 +37,6 @@ from lab.api.rag_schemas import (
     SearchResponse,
     hit_to_out,
 )
-from lab.core.config import get_settings
 from lab.core.errors import AppError
 from lab.db.models import Chunk, Document
 from lab.rag.errors import EmbeddingError, UnsupportedFormatError
@@ -46,6 +45,7 @@ from lab.rag.lexical import BM25Params
 from lab.rag.parsing import SUPPORTED_SUFFIXES
 from lab.rag.rerank.pipeline import rerank_model_name
 from lab.rag.upload import save_upload, upload_dir
+from lab.rag_settings import effective_settings
 
 logger = logging.getLogger(__name__)
 
@@ -302,7 +302,7 @@ def register_rag_routes(app: FastAPI) -> None:
         查询向量只有 `vector` / `hybrid` 需要。
         """
         started = time.perf_counter()
-        settings = get_settings()
+        settings = effective_settings()
         # 不传 top_k 就用配置里的 TOP_K（此前两个端点各写死 5，配置成了死配置）。
         resolved_top_k = top_k if top_k is not None else min(settings.top_k, MAX_TOP_K)
         # 粗排池必须 >= 精排输出，否则重排只能在已排好的前几条里洗牌。
@@ -414,7 +414,7 @@ def register_rag_routes(app: FastAPI) -> None:
         检索用的 embedding 模型在索引时定死，只读 —— 换模型要重建全部向量，否则余弦
         距离照样算得出来但排序是噪声。`embedding_model` 取 embedder 实际在用的值。
         """
-        settings = get_settings()
+        settings = effective_settings()
         enabled = settings.rerank_enabled
         return IndexInfoResponse(
             embedding_provider=embedder.provider,
