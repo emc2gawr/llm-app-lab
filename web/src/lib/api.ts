@@ -1507,6 +1507,8 @@ type StreamChatOptions = ChatRequest & {
   onCompacted?: (event: AgentContextCompacted) => void
   /** 开头搜过网页时回调一次（在第一帧之前）：整段搜索结果一次给全，不随正文增量。 */
   onWebSearch?: (report: WebSearchReport) => void
+  /** 联网前的思考增量：模型决定要不要搜、搜什么的那段推理。 */
+  onWebThink?: (text: string) => void
   /** 流结束时拿到完整文本与耗时信息。 */
   onDone?: (fullText: string) => void
 }
@@ -1747,6 +1749,7 @@ export async function streamChat(options: StreamChatOptions): Promise<string> {
     onUsage,
     onCompacted,
     onWebSearch,
+    onWebThink,
     onDone,
     signal,
     ...payload
@@ -1768,6 +1771,14 @@ export async function streamChat(options: StreamChatOptions): Promise<string> {
       // 搜索帧同理：没有 `choices`，且它在正文之前到。
       if (frame.type === "web_search") {
         onWebSearch?.(readWebSearch(frame))
+        return
+      }
+      // 联网前的思考增量：决策模型边想边发，按到达顺序拼进对应的思考块。
+      if (frame.type === "web_think") {
+        const delta = frame.delta
+        if (typeof delta === "string" && delta.length > 0) {
+          onWebThink?.(delta)
+        }
         return
       }
       const chunk = frame as ChatCompletionChunk

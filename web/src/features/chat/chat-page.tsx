@@ -646,6 +646,11 @@ function TurnRow({
   // 推理模型先吐几十片思考、正文要等 0.8–2.0 秒才出现：这段时间把思考内容显示出来 —— 内容本身不重要，
   // 重要的是「它在动」，否则屏幕上只有一句"正在输入"，看起来就像卡住了。
   const thinking = turn.reasoning?.trim() ?? ""
+  // 有可见的思考块时不再显示「正在输入」占位：联网轮的思考排在正文之前，光靠 `thinking` 判断会误报。
+  const hasVisibleThinking =
+    turn.parts !== undefined
+      ? turn.parts.some((part) => part.kind === "thinking" && part.text.trim().length > 0)
+      : showThinking && thinking.length > 0
   // 轨迹只来自 Agent 路径；`steps` 为空时组件本身返回 null，所以这里不必再判断 mode。
   const steps = turn.meta?.steps ?? []
   return (
@@ -653,15 +658,26 @@ function TurnRow({
       {/* 轨迹在正文**上方**：过程发生在答案之前，顺序上更自然；而收起时只有
           一行，不会把正文推下去。展开后才占版面 —— 那是用户的主动选择。 */}
       <ToolSteps steps={steps} stopReason={turn.meta?.stopReason} />
-      {turn.webSearchPending === true ? <WebSearchBlock busy /> : null}
-      {(turn.webSearches ?? []).map((report, index) => (
-        <WebSearchBlock key={`${report.query}:${index}`} report={report} busy={false} />
-      ))}
-      {showThinking && thinking.length > 0 ? (
-        <ThinkingBlock text={thinking} streaming={isLast && awaitingFirstToken} />
-      ) : null}
+      {/* 联网轮按发生顺序排：思考 → 搜索 → 再思考。正文永远在最后。 */}
+      {turn.parts !== undefined
+        ? turn.parts.map((part, index) =>
+            part.kind === "search" ? (
+              <WebSearchBlock key={`search-${index}`} report={part.report} busy={false} />
+            ) : showThinking && part.text.trim().length > 0 ? (
+              <ThinkingBlock
+                key={`think-${index}`}
+                text={part.text.trim()}
+                streaming={
+                  isLast && awaitingFirstToken && index === (turn.parts?.length ?? 0) - 1
+                }
+              />
+            ) : null
+          )
+        : showThinking && thinking.length > 0 && (
+            <ThinkingBlock text={thinking} streaming={isLast && awaitingFirstToken} />
+          )}
       {awaitingFirstToken ? (
-        showThinking && thinking.length > 0 ? null : (
+        hasVisibleThinking ? null : (
           // 等第一个字：不打裸 Spinner，改成一串会走动的光（`shimmer`）—— 转圈在这里是错的信息，请求已经回来了，正在长的是文字。
           <p className="text-muted-foreground flex items-center gap-2 text-[13.5px]">
             <ShimmerLabel active className="relative inline-block leading-none">

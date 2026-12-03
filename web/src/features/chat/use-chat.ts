@@ -119,8 +119,8 @@ type TurnDraft = {
   accumulated: string
   /** 这一轮的思考过程（推理模型才有），正文到达后丢弃。 */
   reasoning?: string
-  /** 这一轮联网拿到的结果，可能有多轮（模型可以连着搜几次）。 */
-  webSearches?: WebSearchReport[]
+  /** 这一轮的可视片段：思考段与联网块按发生顺序排，正文永远在最后。 */
+  parts?: ChatPart[]
   requestId: string | null
   model?: string
   usage?: Usage
@@ -141,17 +141,34 @@ export type PendingApproval = AgentApprovalRequest & {
   argumentsText: string
 }
 
+/** 聊天轮里的一个可视片段：一段思考，或一次联网。按到达顺序渲染，正文在最后。 */
+export type ChatPart =
+  | { kind: "thinking"; text: string }
+  | { kind: "search"; report: WebSearchReport }
+
+/** 追加思考增量：紧挨着的上一个片段是思考就续写，否则新起一段。 */
+export function appendThought(parts: ChatPart[] | undefined, delta: string): ChatPart[] {
+  const current = parts ?? []
+  const last = current[current.length - 1]
+  if (last?.kind === "thinking") {
+    return [...current.slice(0, -1), { kind: "thinking", text: last.text + delta }]
+  }
+  return [...current, { kind: "thinking", text: delta }]
+}
+
 export type ChatTurn = {
   id: string
   role: "user" | "assistant"
-  content: string
-  /**
+  content: string  /**
    * 这一轮模型说出的思考过程。**只在流式过程中有意义**：正文一到就不再显示，也不写进会话历史 ——
    * 它不是消息的一部分，只是"正在等正文"时的临时内容。
    */
   reasoning?: string
-  /** 这一轮联网拿到的结果（可能多轮）。**不是消息内容**：刷新后不保留，只在这一轮里给折叠块看。 */
-  webSearches?: WebSearchReport[]
+  /**
+   * 这一轮的可视片段：思考 → 联网 → 再思考。**不是消息内容**：刷新后不保留，只在这一轮里显示。
+   * 联网关掉时不会出现，仍走 `reasoning`。
+   */
+  parts?: ChatPart[]
   /** 搜索发出去了、结果还没回来的那几秒：折叠块据此显示「正在搜索」。 */
   webSearchPending?: boolean
   meta?: TurnMeta
@@ -436,6 +453,12 @@ export function useChat() {
             patch(assistantId, { content: draft.accumulated })
           },
           onReasoning: (text) => {
+            if (draft.parts !== undefined) {
+              // 联网轮里的思考按块排：搜索之后到达的推理单独成段，作为「再思考总结」那一块。
+              draft.parts = appendThought(draft.parts, text)
+              patch(assistantId, { parts: draft.parts })
+              return
+            }
             // 思考内容**保留**在这条消息上：折叠块随时可以展开回看。但只留最后两万字 —— 思考偶尔会很长，
             // 长对话里逐条累积起来是几十 MB 级内存，而回看时没人会翻到最早那几句。
             draft.reasoning = ((draft.reasoning ?? "") + text).slice(-20000)
@@ -454,10 +477,18 @@ export function useChat() {
             }
           },
           onWebSearch: (report) => {
-            // 多轮联网会连着来好几帧：按顺序收进数组，每帧一个折叠块。
-            draft.webSearches = [...(draft.webSearches ?? []), report]
+            // 每轮联网一个折叠块，思考块与它按到达顺序交错。
+            draft.parts = [...(draft.parts ?? []), { kind: "search", report }]
             patch(assistantId, {
-              webSearches: draft.webSearches,
+              parts: draft.parts,
+              webSearchPending: false,
+            })
+          },
+          onWebThink: (delta) => {
+            // 决策模型的思考：它先想「要不要搜、搜什么」，这段排在第一块。
+            draft.parts = appendThought(draft.parts, delta)
+            patch(assistantId, {
+              parts: draft.parts,
               webSearchPending: false,
             })
           },
