@@ -308,7 +308,7 @@ lab audit-stats                    # 按动作计数
 
 **RAG**：`DATABASE_URL`、embedding 三选一（`api` = DashScope、`local` = LM Studio、`hash` = 确定性假向量只用于离线测试）、`CHUNK_SIZE` / `CHUNK_OVERLAP`、`RERANK_ENABLED`、`ANSWER_DISTANCE_THRESHOLD`（低置信拒答线，默认 0.55）、`RAG_FOCUS_DOCS` / `RAG_FOCUS_CHUNKS`（问答保留的文档数与切片数）、`CONVERSATION_HISTORY_TURNS`、`REWRITE_ENABLED`。
 
-**网页搜索**：`WEB_SEARCH_BASE_URL`（SearXNG 地址；留空即关闭）、`WEB_SEARCH_DECIDE`（默认 true，先由模型判断要不要联网）、`WEB_SEARCH_LIMIT`、`WEB_SEARCH_LANGUAGE`、`WEB_SEARCH_MAX_STEPS`（一轮最多联网几次，默认 10）、`WEB_SEARCH_MAX_FETCHES`（一轮最多读几个链接，默认 2）、`WEB_SEARCH_TIMEOUT_S`、`WEB_FETCH_TIMEOUT_S`、`WEB_FETCH_MAX_BYTES`、`WEB_FETCH_MAX_CHARS`。
+**网页搜索**：`WEB_SEARCH_BASE_URL`（SearXNG 地址；留空即关闭）、`WEB_SEARCH_DECIDE`（默认 true，先由模型判断要不要联网）、`WEB_SEARCH_LIMIT`、`WEB_SEARCH_LANGUAGE`、`WEB_SEARCH_MAX_STEPS`（一轮最多联网几次，默认 10）、`WEB_SEARCH_MAX_FETCHES`（一轮最多读几个链接，默认 2）、`WEB_SEARCH_TIMEOUT_S`、`WEB_FETCH_TIMEOUT_S`、`WEB_FETCH_MAX_BYTES`、`WEB_FETCH_MAX_CHARS`。搜索返回后会先按查询词命中度重排、丢弃没有主机名的坏链接、同站点最多保留 2 条。
 
 **界面**：`API_TOKEN`（留空不校验）、`LAB_DATA_DIR`、`WEB_DIST`。
 
