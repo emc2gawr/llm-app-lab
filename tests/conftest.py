@@ -104,3 +104,25 @@ try:
     _usage_store_module.database_path = _isolated_usage_path
 except Exception:  # pragma: no cover - 只有 lab 装不上时才会走到
     pass
+
+# ---------------------------------------------------------------- provider 注册表隔离
+#
+# 同上：`providers.json` 也在 `app_data_dir()` 下，测试里任何一次保存都会覆写开发机
+# 的真实 provider 配置。实测跑一轮全套后，真实密钥的密文被测试主密钥重写，用户配置
+# 的 provider 全部解不开。
+
+_PROVIDERS_TMP = tempfile.mkdtemp(prefix="lab-providers-test-")
+atexit.register(shutil.rmtree, _PROVIDERS_TMP, ignore_errors=True)
+
+
+def _isolated_providers_path() -> Path:
+    """测试期 provider 注册表落进进程专属临时目录，不碰 data/providers.json。"""
+    return Path(_PROVIDERS_TMP) / "providers.json"
+
+
+try:
+    from lab.providers import store as _provider_store
+
+    _provider_store.providers_path = _isolated_providers_path
+except Exception:  # pragma: no cover - 只有 lab 装不上时才会走到
+    pass
