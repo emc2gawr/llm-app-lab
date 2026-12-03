@@ -52,20 +52,6 @@ export function IndexInfoBar({
           ) : null}
         </span>
       ) : null}
-
-      {/* 只留「换索引模型要重建」这一条约束：机制放在 title 里，
-          需要的人 hover 就看到。字号必须和上面两组系统信息一样落在
-          11px 档，否则这条脚注里最后一句会比前面都大，读起来像突然
-          换了个人说话。 */}
-      <span
-        className={cn(
-          mono,
-          "cursor-help underline decoration-border underline-offset-2 transition-colors duration-200 hover:text-foreground/80 motion-reduce:transition-none"
-        )}
-        title="chunks.embedding 存的是入库时那个模型的向量。请求时换模型，query 与库里的向量就不在同一个空间了 —— 余弦距离照样给数、照样 200，但排序是噪声。"
-      >
-        换索引模型要重建全部向量
-      </span>
     </div>
   )
 }

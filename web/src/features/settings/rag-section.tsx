@@ -388,7 +388,9 @@ function RagEditor({
           <div className="flex min-w-0 flex-col gap-1.5 py-3">
             <IndexStatusBlock data={data} />
             {reindex && reindex.state !== "idle" ? (
-              <ReindexNote reindex={reindex} />
+              <div className="pl-3.5">
+                <ReindexNote reindex={reindex} />
+              </div>
             ) : null}
           </div>
         </SettingsGroup>
@@ -543,7 +545,7 @@ function IndexStatusBlock({ data }: { data: RagSettingsResponse }) {
   if (index.state === "fresh") {
     return (
       <div className="flex min-w-0 items-start gap-2">
-        <span className="mt-1.5 shrink-0">
+        <span className="mt-1.5 flex w-1.5 shrink-0 justify-center">
           <StatusDot state="ok" label="索引与配置一致" />
         </span>
         <SettingsNote tone="success">
@@ -556,7 +558,7 @@ function IndexStatusBlock({ data }: { data: RagSettingsResponse }) {
   if (index.state === "stale") {
     return (
       <div className="flex min-w-0 items-start gap-2">
-        <span className="mt-1.5 shrink-0">
+        <span className="mt-1.5 flex w-1.5 shrink-0 justify-center">
           <StatusDot state="missing" label="索引与配置不一致" />
         </span>
         <SettingsNote tone="warning">
@@ -571,7 +573,7 @@ function IndexStatusBlock({ data }: { data: RagSettingsResponse }) {
 
   return (
     <div className="flex min-w-0 items-start gap-2">
-      <span className="mt-1.5 shrink-0">
+      <span className="mt-1.5 flex w-1.5 shrink-0 justify-center">
         <StatusDot state="unknown" />
       </span>
       <SettingsNote>数据库未连接，无法核对向量来源。</SettingsNote>
