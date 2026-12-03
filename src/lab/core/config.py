@@ -156,6 +156,8 @@ class Settings(BaseSettings):
     # 抓取上限：响应最多收 2MB，正文最多 2 万字符，超了截断并标注。
     web_fetch_max_bytes: int = Field(2_000_000, ge=1024, alias="WEB_FETCH_MAX_BYTES")
     web_fetch_max_chars: int = Field(20_000, ge=1000, alias="WEB_FETCH_MAX_CHARS")
+    # 打开对话开关后先让模型判断要不要联网；关掉则回到「开了必搜」。
+    web_search_decide: bool = Field(True, alias="WEB_SEARCH_DECIDE")
 
     # 留空 = 完全不校验；填了就必须带 X-API-Token。
     # 用 SecretStr：不会出现在 repr / 日志 / 报错信息里。

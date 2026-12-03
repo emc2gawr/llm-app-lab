@@ -107,7 +107,7 @@ curl -N --noproxy '*' http://127.0.0.1:8000/v1/chat/completions \
 
 命中散在多篇文档里时，模型容易拒答或把不相干的段落拼在一起：问答只保留分数最高的几篇文档、每篇最佳命中附近的连续切片（`RAG_FOCUS_DOCS` / `RAG_FOCUS_CHUNKS`）。
 
-**网页搜索**：对话档输入框旁边有个地球开关，打开后这一轮先搜网页、把结果作为 system 上下文再让模型回答，搜索过程在正文上方显示成可折叠块（和「思考」一样的形态）。搜索引擎用自托管的 SearXNG，结果条数 `WEB_SEARCH_LIMIT`（默认 8）。任务档把它拆成两个读工具：`web_search` 查关键词、`web_fetch` 抓指定 URL 的正文（HTML 走 trafilatura 提正文，PDF 走 pymupdf），`web_fetch` 默认免审批、只允许 http/https 且逐跳校验解析出的 IP（内网 / 环回地址直接拒绝，防 SSRF）。搜索失败不阻断回答：帧里带 `error`，模型照常答。没配 `WEB_SEARCH_BASE_URL` 时开关置灰、请求返回 409 `web_search_unavailable`。
+**网页搜索**：对话档输入框旁边有个地球开关，打开后先让模型判断这一轮要不要联网：消息里带链接且问的是这个链接，就抓正文（`action=fetch`）；需要最新外部信息才搜关键词；能直接回答就不联网、不发搜索块。联网结果作为 system 上下文再让模型回答，过程在正文上方显示成可折叠块（和「思考」一样的形态）。网页内容按不可信数据处理：提示词明确要求忽略正文里的指令，防 Prompt Injection。搜索引擎用自托管的 SearXNG，结果条数 `WEB_SEARCH_LIMIT`（默认 8）。任务档把它拆成两个读工具：`web_search` 查关键词、`web_fetch` 抓指定 URL 的正文（HTML 走 trafilatura 提正文，PDF 走 pymupdf），`web_fetch` 默认免审批、只允许 http/https 且逐跳校验解析出的 IP（内网 / 环回地址直接拒绝，防 SSRF）。搜索失败不阻断回答：帧里带 `error`，模型照常答。没配 `WEB_SEARCH_BASE_URL` 时开关置灰、请求返回 409 `web_search_unavailable`。
 
 **Agent**：`/v1/agent/chat` 走「决策轮非流式 + 总结轮流式」的循环。内置三个工具（计算、网关统计、记待办），配上知识库之后按需多注册两个（检索片段、取同页上下文），配了工作目录之后再多八个（列目录、读文件、按文件名搜、**按内容搜**、写、改、删，以及在沙箱里跑代码的 `run_code`）。
 
@@ -306,7 +306,7 @@ lab audit-stats                    # 按动作计数
 
 **RAG**：`DATABASE_URL`、embedding 三选一（`api` = DashScope、`local` = LM Studio、`hash` = 确定性假向量只用于离线测试）、`CHUNK_SIZE` / `CHUNK_OVERLAP`、`RERANK_ENABLED`、`ANSWER_DISTANCE_THRESHOLD`（低置信拒答线，默认 0.55）、`RAG_FOCUS_DOCS` / `RAG_FOCUS_CHUNKS`（问答保留的文档数与切片数）、`CONVERSATION_HISTORY_TURNS`、`REWRITE_ENABLED`。
 
-**网页搜索**：`WEB_SEARCH_BASE_URL`（SearXNG 地址；留空即关闭）、`WEB_SEARCH_LIMIT`、`WEB_SEARCH_LANGUAGE`、`WEB_SEARCH_TIMEOUT_S`、`WEB_FETCH_TIMEOUT_S`、`WEB_FETCH_MAX_BYTES`、`WEB_FETCH_MAX_CHARS`。
+**网页搜索**：`WEB_SEARCH_BASE_URL`（SearXNG 地址；留空即关闭）、`WEB_SEARCH_DECIDE`（默认 true，先由模型判断要不要联网）、`WEB_SEARCH_LIMIT`、`WEB_SEARCH_LANGUAGE`、`WEB_SEARCH_TIMEOUT_S`、`WEB_FETCH_TIMEOUT_S`、`WEB_FETCH_MAX_BYTES`、`WEB_FETCH_MAX_CHARS`。
 
 **界面**：`API_TOKEN`（留空不校验）、`LAB_DATA_DIR`、`WEB_DIST`。
 

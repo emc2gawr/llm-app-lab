@@ -140,6 +140,9 @@ class WebSearchHit(BaseModel):
 class WebSearchOut(BaseModel):
     """这次回答用到的网页搜索；`error` 非空时结果为空，但回答照常进行。"""
 
+    action: Literal["search", "fetch"] = Field(
+        default="search", description="search=搜关键词，fetch=读取某个链接"
+    )
     query: str = Field(description="实际搜索的词（最后一条用户消息，截断到 200 字）")
     results: list[WebSearchHit] = Field(default_factory=list)
     elapsed_ms: int = Field(default=0, ge=0)
