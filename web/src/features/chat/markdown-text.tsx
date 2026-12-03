@@ -1,10 +1,11 @@
 "use client"
 
 /**
- * 对话正文的 Markdown 渲染（对话档、任务档与问答共用）；公式支持 `$…$` / `$$…$$` 与 `\(…\)` / `\[…\]` 两种定界符；全程无 `dangerouslySetInnerHTML`。
+ * 对话正文的 Markdown 渲染（对话档、任务档与问答共用）；公式支持 `$…$` / `$$…$$` 与 `\(…\)` / `\[…\]` 两种定界符，`\ce{…}` 化学式由 mhchem 扩展渲染；全程无 `dangerouslySetInnerHTML`。
  */
 
 import "katex/dist/katex.min.css"
+import "katex/contrib/mhchem"
 
 import { isValidElement, type ReactNode } from "react"
 import Markdown, { type Components } from "react-markdown"
@@ -284,6 +285,57 @@ const USER_COMPONENTS = buildComponents(true)
 const CODE_SPAN = /(```[\s\S]*?```|`[^`\n]*`)/g
 
 /**
+ * `\ce{…}` 落在数学定界符外时补一对 `$`：模型常把化学式裸写在正文里，remark-math 不认这种写法。
+ * 逐字符扫描是为了追踪 `$` / `$$` 状态与配对花括号，避免把已有公式或代码里的内容再包一层。
+ */
+function wrapBareChemistry(text: string): string {
+  let out = ""
+  let inline = false
+  let block = false
+  for (let i = 0; i < text.length; i += 1) {
+    const char = text[i]
+    if (char === "\\" && text[i + 1] === "$") {
+      out += "\\$"
+      i += 1
+      continue
+    }
+    if (char === "$") {
+      if (text[i + 1] === "$") {
+        block = !block
+        out += "$$"
+        i += 1
+        continue
+      }
+      inline = !inline
+      out += char
+      continue
+    }
+    if (!inline && !block && text.startsWith("\\ce{", i)) {
+      let depth = 0
+      let end = -1
+      for (let j = i + 3; j < text.length; j += 1) {
+        if (text[j] === "{") {
+          depth += 1
+        } else if (text[j] === "}") {
+          depth -= 1
+          if (depth === 0) {
+            end = j
+            break
+          }
+        }
+      }
+      if (end > 0) {
+        out += `$${text.slice(i, end + 1)}$`
+        i = end
+        continue
+      }
+    }
+    out += char
+  }
+  return out
+}
+
+/**
  * 把 `\(…\)` / `\[…\]` 统一成 `$…$` / `$$…$$`：多数模型（含 DeepSeek）吐前一种，remark-math 只认后者。
  * 代码段整段跳过，避免把示例里的反斜杠改坏。
  */
@@ -294,9 +346,11 @@ function normalizeMath(text: string): string {
       if (index % 2 === 1) {
         return part
       }
-      return part
-        .replace(/\\\[([\s\S]*?)\\\]/g, (_, body: string) => `\n$$\n${body.trim()}\n$$\n`)
-        .replace(/\\\(([\s\S]*?)\\\)/g, (_, body: string) => `$${body.trim()}$`)
+      return wrapBareChemistry(
+        part
+          .replace(/\\\[([\s\S]*?)\\\]/g, (_, body: string) => `\n$$\n${body.trim()}\n$$\n`)
+          .replace(/\\\(([\s\S]*?)\\\)/g, (_, body: string) => `$${body.trim()}$`),
+      )
     })
     .join("")
 }

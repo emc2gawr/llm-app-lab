@@ -10,9 +10,15 @@ export default defineConfig({
   base: process.env.VITE_BASE ?? "/",
   plugins: [react(), tailwindcss()],
   resolve: {
-    alias: {
-      "@": path.resolve(import.meta.dirname, "./src"),
-    },
+    alias: [
+      { find: /^@\//, replacement: `${path.resolve(import.meta.dirname, "./src")}/` },
+      // katex 的 `exports` 同时暴露 ESM 与 CJS 入口，mhchem 又以相对路径引 `../katex.mjs`，
+      // 打包器会把两者当成两个模块：mhchem 注册的 `\ce` 落不到渲染用的实例上。这里统一到 ESM 文件。
+      {
+        find: /^katex$/,
+        replacement: path.resolve(import.meta.dirname, "./node_modules/katex/dist/katex.mjs"),
+      },
+    ],
   },
   server: {
     port: 5173,
