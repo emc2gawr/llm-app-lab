@@ -220,10 +220,16 @@ function ProviderRow({
     ? provider.models
     : provider.models.slice(0, VISIBLE_MODELS)
   const hidden = provider.models.length - visible.length
+  // 显示名与 id 相同时不再重复一行，把宽度让给模型 chip。
+  const showId = provider.id !== provider.label.toLowerCase()
+  // 占位密钥的掩码是「—」，没有信息量；未配置时由上面的红色徽标说明。
+  const showKey = provider.has_key && provider.key_hint.length > 1
+  const metaVisible =
+    showKey || showId || balance.phase === "ready" || balance.phase === "failed"
 
   return (
-    <div className="flex min-w-0 items-start gap-3 py-3 transition-colors duration-200 hover:bg-foreground/[0.03] motion-reduce:transition-none">
-      <span className="mt-1.5 shrink-0">
+    <div className="flex min-w-0 gap-3 py-3.5 transition-colors duration-200 hover:bg-foreground/[0.03] motion-reduce:transition-none">
+      <span className="mt-[5px] shrink-0">
         <StatusDot
           state={provider.has_key ? "ok" : "missing"}
           label={provider.has_key ? "已配置密钥" : "未配置密钥"}
@@ -233,28 +239,120 @@ function ProviderRow({
       <div className="flex min-w-0 flex-1 flex-col gap-1.5">
         <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
           <span className="text-[13px] leading-snug">{provider.label}</span>
-          <span className="font-mono text-[11px] text-muted-foreground">
-            {provider.id}
-          </span>
-          <span className="font-mono text-[11px] text-muted-foreground">
+          <Chip className="font-mono text-[10px] tracking-wide">
             {provider.protocol}
-          </span>
-          <span
-            className={cn(
-              "font-mono text-[11px]",
-              provider.has_key
-                ? "text-muted-foreground"
-                : "text-red-600 dark:text-red-400"
+          </Chip>
+          {provider.has_key ? null : <Chip tone="danger">未配置密钥</Chip>}
+
+          <div className="ml-auto flex shrink-0 items-center gap-0.5">
+            {confirming ? (
+              <>
+                <Button
+                  type="button"
+                  size="xs"
+                  disabled={busy}
+                  className="bg-red-500/[0.08] text-red-600 hover:bg-red-500/[0.14] dark:text-red-400"
+                  onClick={onDelete}
+                >
+                  {busy ? <LoaderCircleIcon className="animate-spin" /> : null}
+                  确定删除
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  disabled={busy}
+                  className="text-muted-foreground"
+                  onClick={() => {
+                    setConfirming(false)
+                  }}
+                >
+                  取消
+                </Button>
+              </>
+            ) : (
+              <>
+                {provider.balance ? (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="h-7 px-2 text-[11px] text-muted-foreground"
+                    disabled={balance.phase === "loading"}
+                    title={`余额查询：${balancePresetLabel(provider.balance.preset)}`}
+                    onClick={() => void probeBalance()}
+                  >
+                    {balance.phase === "loading" ? (
+                      <LoaderCircleIcon className="animate-spin" />
+                    ) : null}
+                    余额
+                  </Button>
+                ) : null}
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="h-7 px-2 text-[11px] text-muted-foreground"
+                  onClick={onEdit}
+                >
+                  编辑
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="h-7 px-2 text-[11px] text-muted-foreground"
+                  onClick={() => {
+                    setConfirming(true)
+                  }}
+                >
+                  删除
+                </Button>
+              </>
             )}
-            title={
-              provider.has_key
-                ? "服务端只回传掩码，原密钥不会回到浏览器"
-                : "这个提供商还没有可用的密钥"
-            }
-          >
-            {provider.has_key ? provider.key_hint : "未配置密钥"}
-          </span>
+          </div>
         </div>
+
+        {metaVisible ? (
+          <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-[11px] leading-relaxed text-muted-foreground">
+            {showKey ? (
+              <span
+                className="font-mono"
+                title="服务端只回传掩码，原密钥不会回到浏览器"
+              >
+                密钥 {provider.key_hint}
+              </span>
+            ) : null}
+          {showId ? (
+            <>
+              <span aria-hidden className="text-muted-foreground/40">
+                ·
+              </span>
+              <span className="font-mono">{provider.id}</span>
+            </>
+          ) : null}
+          {balance.phase === "ready" ? (
+            <>
+              <span aria-hidden className="text-muted-foreground/40">
+                ·
+              </span>
+              <span className="font-mono tabular-nums text-foreground">
+                余额 {moneyText(balance.amount, balance.unit)}
+              </span>
+            </>
+          ) : null}
+          {balance.phase === "failed" ? (
+            <>
+              <span aria-hidden className="text-muted-foreground/40">
+                ·
+              </span>
+              <span className="text-red-600 dark:text-red-400">
+                {balance.message}
+              </span>
+            </>
+          ) : null}
+          </div>
+        ) : null}
 
         {provider.models.length > 0 ? (
           <div className="flex flex-wrap items-center gap-1">
@@ -289,89 +387,6 @@ function ProviderRow({
           <p className="text-[11px] leading-relaxed text-muted-foreground">
             模型目录为空
           </p>
-        )}
-
-        {provider.balance ? (
-          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] leading-relaxed text-muted-foreground">
-            <span>余额查询：{balancePresetLabel(provider.balance.preset)}</span>
-            {balance.phase === "ready" ? (
-              <span className="font-mono tabular-nums text-foreground">
-                {moneyText(balance.amount, balance.unit)}
-              </span>
-            ) : null}
-            {balance.phase === "failed" ? (
-              <span className="text-red-600 dark:text-red-400">
-                {balance.message}
-              </span>
-            ) : null}
-          </div>
-        ) : null}
-      </div>
-
-      <div className="flex shrink-0 items-center gap-1">
-        {confirming ? (
-          <>
-            <Button
-              type="button"
-              size="xs"
-              disabled={busy}
-              className="bg-red-500/[0.08] text-red-600 hover:bg-red-500/[0.14] dark:text-red-400"
-              onClick={onDelete}
-            >
-              {busy ? <LoaderCircleIcon className="animate-spin" /> : null}
-              确定删除
-            </Button>
-            <Button
-              type="button"
-              variant="ghost"
-              size="xs"
-              disabled={busy}
-              className="text-muted-foreground"
-              onClick={() => {
-                setConfirming(false)
-              }}
-            >
-              取消
-            </Button>
-          </>
-        ) : (
-          <>
-            {provider.balance ? (
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                className="h-7 px-2 text-[11px] text-muted-foreground"
-                disabled={balance.phase === "loading"}
-                onClick={() => void probeBalance()}
-              >
-                {balance.phase === "loading" ? (
-                  <LoaderCircleIcon className="animate-spin" />
-                ) : null}
-                余额
-              </Button>
-            ) : null}
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              className="h-7 px-2 text-[11px] text-muted-foreground"
-              onClick={onEdit}
-            >
-              编辑
-            </Button>
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              className="h-7 px-2 text-[11px] text-muted-foreground"
-              onClick={() => {
-                setConfirming(true)
-              }}
-            >
-              删除
-            </Button>
-          </>
         )}
       </div>
     </div>
