@@ -1,13 +1,17 @@
 "use client"
 
 /**
- * 对话正文的 Markdown 渲染（对话档与任务档共用）；全程无 `dangerouslySetInnerHTML`。
+ * 对话正文的 Markdown 渲染（对话档、任务档与问答共用）；公式支持 `$…$` / `$$…$$` 与 `\(…\)` / `\[…\]` 两种定界符；全程无 `dangerouslySetInnerHTML`。
  */
+
+import "katex/dist/katex.min.css"
 
 import { isValidElement, type ReactNode } from "react"
 import Markdown, { type Components } from "react-markdown"
+import rehypeKatex from "rehype-katex"
 import remarkBreaks from "remark-breaks"
 import remarkGfm from "remark-gfm"
+import remarkMath from "remark-math"
 import { CheckIcon, CopyIcon } from "lucide-react"
 
 import {
@@ -21,10 +25,12 @@ import { useCopyToClipboard } from "@/components/assistant-ui/utils/use-copy-to-
 import { cn } from "cn"
 
 /**
- * `remark-gfm`：表格、删除线、任务列表；`remark-breaks`：段内换行渲染成 `<br>`（原本是 pre-wrap，不补会退步）。
+ * `remark-gfm`：表格、删除线、任务列表；`remark-breaks`：段内换行渲染成 `<br>`（原本是 pre-wrap，不补会退步）；
+ * `remark-math` + `rehype-katex`：行内与块级公式。
  * 放模块级常量：`react-markdown` 把数组身份当配置变化，每帧新建会重跑插件初始化。
  */
-const REMARK_PLUGINS = [remarkGfm, remarkBreaks]
+const REMARK_PLUGINS = [remarkGfm, remarkBreaks, remarkMath]
+const REHYPE_PLUGINS = [rehypeKatex]
 
 const LANGUAGE_PATTERN = /language-([\w+#.-]+)/
 
@@ -275,6 +281,26 @@ const USER_COMPONENTS = buildComponents(true)
 // 安全边界：react-markdown 默认 skipHtml、未装 rehype-raw，模型吐的 `<script>` / `<img onerror>` 只当纯文本。
 // 链接走 defaultUrlTransform：只放行 http/https/mailto/ircs/xmpp 与相对路径，`javascript:` / `data:` 变空串。
 
+const CODE_SPAN = /(```[\s\S]*?```|`[^`\n]*`)/g
+
+/**
+ * 把 `\(…\)` / `\[…\]` 统一成 `$…$` / `$$…$$`：多数模型（含 DeepSeek）吐前一种，remark-math 只认后者。
+ * 代码段整段跳过，避免把示例里的反斜杠改坏。
+ */
+function normalizeMath(text: string): string {
+  return text
+    .split(CODE_SPAN)
+    .map((part, index) => {
+      if (index % 2 === 1) {
+        return part
+      }
+      return part
+        .replace(/\\\[([\s\S]*?)\\\]/g, (_, body: string) => `\n$$\n${body.trim()}\n$$\n`)
+        .replace(/\\\(([\s\S]*?)\\\)/g, (_, body: string) => `$${body.trim()}$`)
+    })
+    .join("")
+}
+
 /**
  * 把一段 Markdown 渲染成对话正文；两种 `variant` 只差排版松紧，用户消息同样渲染 Markdown。
  */
@@ -296,9 +322,10 @@ export function MarkdownText({
     >
       <Markdown
         remarkPlugins={REMARK_PLUGINS}
+        rehypePlugins={REHYPE_PLUGINS}
         components={compact ? USER_COMPONENTS : ASSISTANT_COMPONENTS}
       >
-        {content}
+        {normalizeMath(content)}
       </Markdown>
     </div>
   )

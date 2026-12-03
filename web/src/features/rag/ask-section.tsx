@@ -1,6 +1,6 @@
 /** ① 问答区块：对话式排版 —— 问题靠右成气泡，答案与引用跟在下面，输入框贴底。 */
 
-import { useEffect, useRef, useState } from "react"
+import { lazy, Suspense, useEffect, useRef, useState } from "react"
 import {
   ArrowUpIcon,
   CircleSlashIcon,
@@ -28,6 +28,11 @@ import { SimilarityBar } from "@/features/rag/rag-badges"
 import { useAsk } from "@/features/rag/use-rag"
 import type { AskTurn, RagParams } from "@/features/rag/use-rag"
 import { cn } from "cn"
+
+// 按需加载：MarkdownText 连着 katex，静态引入会把首包从 549 kB 抬到约 1 MB。
+const MarkdownText = lazy(() =>
+  import("@/features/chat/markdown-text").then((module) => ({ default: module.MarkdownText })),
+)
 
 const quietPill =
   "inline-flex h-6 shrink-0 items-center gap-1 rounded-full px-2 text-[11px] font-medium text-muted-foreground transition-colors duration-200 hover:bg-foreground/[0.06] hover:text-foreground motion-reduce:transition-none disabled:pointer-events-none disabled:opacity-50"
@@ -254,11 +259,12 @@ function AnswerView({
     <div className="flex flex-col gap-3 duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] motion-safe:animate-in motion-safe:fade-in motion-reduce:animate-none">
       <AnswerSignals data={data} />
 
-      {/* 参考答案的排版：13.5px、行高 1.8、前景色降到 90% —— 比正文略松，
-          因为答案段落更长；降一点对比度让它读起来不像"标题"。 */}
-      <p className="max-h-80 overflow-auto whitespace-pre-wrap break-words text-[13.5px] leading-[1.8] text-foreground/90">
-        {data.answer}
-      </p>
+      {/* 答案按 Markdown + KaTeX 渲染：物理/数学题的公式靠这个才看得懂；限高可滚动。 */}
+      <div className="max-h-80 overflow-auto">
+        <Suspense fallback={<p className="whitespace-pre-wrap break-words">{data.answer}</p>}>
+          <MarkdownText content={data.answer} />
+        </Suspense>
+      </div>
 
       {data.rewritten_question ? (
         <div className="flex min-w-0 items-baseline gap-1.5 font-mono text-[11px] text-muted-foreground">
