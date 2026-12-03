@@ -394,6 +394,38 @@ def test_multi_step_stops_on_repeated_action(
     assert resp.json()["web_search"]["query"] == "同一个词"
 
 
+def test_step_budget_allows_ten_searches(configured: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    """一轮最多联网 10 次：预算耗尽就停，不再发第 11 次搜索。"""
+
+    calls = 0
+
+    def fake_decide(messages: object, *, client: object, **_: object) -> WebAction:
+        nonlocal calls
+        calls += 1
+        return WebAction("search", query=f"关键词 {calls}")
+
+    def fake_search(query: str, **_: object) -> WebSearchReport:
+        return WebSearchReport(
+            query=query,
+            results=(WebResult(title=query, url=f"https://example.com/{query}", snippet="s"),),
+            elapsed_ms=1,
+        )
+
+    monkeypatch.setattr("lab.api.main.decide", fake_decide)
+    monkeypatch.setattr("lab.api.main.web_search", fake_search)
+    frames = _sse_frames(
+        _client_with(_RecordingClient()),
+        {
+            "messages": [{"role": "user", "content": "查个东西"}],
+            "web_search": True,
+            "stream": True,
+        },
+    )
+    searches = [frame for frame in frames if frame.get("type") == "web_search"]
+    assert [frame["query"] for frame in searches] == [f"关键词 {index}" for index in range(1, 11)]
+    assert calls == 10
+
+
 def _fetch_result(url: str, title: str = "甲页", markdown: str = "正文内容") -> FetchResult:
     return FetchResult(
         url=url, title=title, markdown=markdown, bytes_read=len(markdown), truncated=False

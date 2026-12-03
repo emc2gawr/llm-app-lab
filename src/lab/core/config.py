@@ -159,7 +159,7 @@ class Settings(BaseSettings):
     # 打开对话开关后先让模型判断要不要联网；关掉则回到「开了必搜」。
     web_search_decide: bool = Field(True, alias="WEB_SEARCH_DECIDE")
     # 对话模式最多联网几轮（模型可以连着搜/读几次再回答）：4 轮够「搜 → 读 → 再搜」。
-    web_search_max_steps: int = Field(4, ge=1, le=8, alias="WEB_SEARCH_MAX_STEPS")
+    web_search_max_steps: int = Field(10, ge=1, le=10, alias="WEB_SEARCH_MAX_STEPS")
     # 一轮里最多读几个链接：摘要不够时由模型自己挑；2 个够交叉验证，再多响应会拖长。
     web_search_max_fetches: int = Field(2, ge=0, le=5, alias="WEB_SEARCH_MAX_FETCHES")
 
