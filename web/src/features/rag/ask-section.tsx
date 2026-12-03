@@ -1,6 +1,6 @@
-/** ③ 问答区块：带强制引用；`abstained`（低置信没调模型）、`uncited`（答了但无有效引用）、`no_evidence`（模型自陈资料不足）可同时为真，提示条叠加。 */
+/** ① 问答区块：对话式排版 —— 问题靠右成气泡，答案与引用跟在下面，输入框贴底。 */
 
-import { useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import {
   ArrowUpIcon,
   CircleSlashIcon,
@@ -26,7 +26,7 @@ import { formatInt, formatMs, formatUsd } from "@/lib/format"
 import { RerankNote } from "@/features/rag/search-hits"
 import { SimilarityBar } from "@/features/rag/rag-badges"
 import { useAsk } from "@/features/rag/use-rag"
-import type { RagParams } from "@/features/rag/use-rag"
+import type { AskTurn, RagParams } from "@/features/rag/use-rag"
 import { cn } from "cn"
 
 const quietPill =
@@ -51,13 +51,13 @@ export function AskSection({
 }: {
   params: RagParams
   onParamsChange: (next: RagParams) => void
-/** 问答实例由 `RagWorkspaceProvider` 持有：跳走再回来，答案、轮次与 `session_id` 不丢。 */
+  /** 问答实例由 `RagWorkspaceProvider` 持有：跳走再回来，对话与 `session_id` 不丢。 */
   ask: ReturnType<typeof useAsk>
   question: string
   onQuestionChange: (next: string) => void
-/**
- * 生成段用的模型（空串 = 后端默认部署）。不能换 embedding 模型：会让 query 与库里的向量不在同一空间，排序变噪声。
- */
+  /**
+   * 生成段用的模型（空串 = 后端默认部署）。不能换 embedding 模型：会让 query 与库里的向量不在同一空间，排序变噪声。
+   */
   askModel: string
   onAskModelChange: (next: string) => void
   /** 模型目录三态（加载中要禁用选择器）。 */
@@ -66,30 +66,33 @@ export function AskSection({
   onSearchSimilar: (query: string, mode: SearchMode) => void
 }) {
   const { openSettings } = useAppState()
-  const { state, run, resetSession } = ask
+  const { turns, busy, run, resetSession } = ask
   const setQuestion = onQuestionChange
+  const endRef = useRef<HTMLDivElement>(null)
 
-  const loading = state.phase === "loading"
-  const canSubmit = question.trim().length > 0 && !loading
+  const canSubmit = question.trim().length > 0 && !busy
   // 轮次读后端 `turn_index`（0 起）；自己计数会不一致（拒答、寒暄可能不推进轮次）。
-  const turnLabel =
-    state.phase === "ready" ? formatInt(state.data.turn_index + 1) : null
+  const lastReady = [...turns].reverse().find((turn) => turn.phase === "ready")
+  const turnLabel = lastReady ? formatInt(lastReady.data.turn_index + 1) : null
+
+  // 新问题一提交就滚到底：否则用户得自己找刚发出的那条。
+  useEffect(() => {
+    endRef.current?.scrollIntoView({ block: "end", behavior: "smooth" })
+  }, [turns.length])
+
+  function submit() {
+    if (canSubmit) {
+      void run(question, params, askModel)
+    }
+  }
 
   function handleSubmit(event: React.FormEvent) {
     event.preventDefault()
-    if (canSubmit) {
-      void run(question, params, askModel)
-    }
-  }
-
-  function submitByShortcut() {
-    if (canSubmit) {
-      void run(question, params, askModel)
-    }
+    submit()
   }
 
   return (
-    <div className="flex flex-col gap-6">
+    <div className="flex flex-col gap-4">
       {/* 这一页没有 Panel：新会话与轮次放在一行小字里，而不是挂在卡片标题栏上。 */}
       <div className="flex items-center justify-between gap-3">
         <div className="flex min-w-0 items-center gap-1.5 text-[11px] text-muted-foreground">
@@ -106,14 +109,34 @@ export function AskSection({
           type="button"
           className={quietPill}
           onClick={resetSession}
-          disabled={loading}
+          disabled={busy || turns.length === 0}
         >
           <PlusIcon className="size-3" />
           新会话
         </button>
       </div>
 
-      <form onSubmit={handleSubmit} className="flex flex-col gap-2">
+      <div className="flex flex-col gap-7">
+        {turns.length === 0 ? (
+          <StateEmpty icon={<MessageCircleIcon />} title="输入问题开始提问" />
+        ) : (
+          turns.map((turn) => (
+            <TurnView
+              key={turn.id}
+              turn={turn}
+              onSearchSimilar={onSearchSimilar}
+              onRetry={() => void run(turn.question, params, askModel)}
+              onOpenToken={() => openSettings("token")}
+            />
+          ))
+        )}
+        <div ref={endRef} />
+      </div>
+
+      <form
+        onSubmit={handleSubmit}
+        className="sticky bottom-0 z-10 -mx-6 flex flex-col gap-2 bg-background/95 px-6 pt-3 pb-4 backdrop-blur supports-[backdrop-filter]:bg-background/85"
+      >
         {/* composer：一张纸，上半输入、下半工具行。 */}
         <div className="rounded-2xl border border-border/60 bg-background p-2 transition-colors duration-200 focus-within:border-foreground/20 dark:bg-popover">
           <Textarea
@@ -122,23 +145,19 @@ export function AskSection({
             placeholder="输入问题，⌘/Ctrl + Enter 发送"
             rows={2}
             maxLength={500}
-            disabled={loading}
+            disabled={busy}
             aria-label="提问"
             className={cn(bareComposerInput, "max-h-40")}
             onKeyDown={(event) => {
               if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
                 event.preventDefault()
-                submitByShortcut()
+                submit()
               }
             }}
           />
 
           <div className="mt-1 flex flex-wrap items-center gap-1">
-            <RagParamsBar
-              value={params}
-              onChange={onParamsChange}
-              disabled={loading}
-            />
+            <RagParamsBar value={params} onChange={onParamsChange} disabled={busy} />
             <div className="ml-auto flex items-center gap-1">
               <ModelPicker
                 catalog={askModelCatalog}
@@ -150,8 +169,8 @@ export function AskSection({
               <button
                 type="submit"
                 disabled={!canSubmit}
-                aria-label={loading ? "生成中" : "提问"}
-                title={loading ? "生成中" : "提问"}
+                aria-label={busy ? "生成中" : "提问"}
+                title={busy ? "生成中" : "提问"}
                 className={sendButton}
               >
                 <ArrowUpIcon className="size-4" />
@@ -170,7 +189,7 @@ export function AskSection({
             <button
               key={sample.label}
               type="button"
-              disabled={loading}
+              disabled={busy}
               onClick={() => setQuestion(sample.question)}
               className={quietPill}
             >
@@ -179,11 +198,32 @@ export function AskSection({
           ))}
         </div>
       </form>
+    </div>
+  )
+}
 
-      {/* 生成中的等待态：一行文字在流动 + 三行骨架。
-          `ShimmerLabel` 是这套 UI 里"正在生成"的唯一合法表达（蓝色只给
-          流式文本，不该拿来当通用加载色）。 */}
-      {loading ? (
+/** 一轮对话：问题气泡 + 这一轮的答案（加载 / 出错 / 有结果）。 */
+function TurnView({
+  turn,
+  onSearchSimilar,
+  onRetry,
+  onOpenToken,
+}: {
+  turn: AskTurn
+  onSearchSimilar: (query: string, mode: SearchMode) => void
+  onRetry: () => void
+  onOpenToken: () => void
+}) {
+  return (
+    <div className="flex flex-col gap-3">
+      <div className="flex justify-end">
+        {/* 问题用右对齐气泡：与对话页一致，读者一眼能分清谁在说话。 */}
+        <p className="max-w-[85%] rounded-2xl bg-foreground/[0.06] px-3.5 py-2 text-[13.5px] leading-[1.7] break-words whitespace-pre-wrap">
+          {turn.question}
+        </p>
+      </div>
+
+      {turn.phase === "loading" ? (
         <div className="flex flex-col gap-3" aria-busy="true">
           <ShimmerLabel className="relative inline-block w-fit text-[11px] text-muted-foreground">
             正在生成回答…
@@ -192,28 +232,16 @@ export function AskSection({
         </div>
       ) : null}
 
-      {state.phase === "error" ? (
-        <StateError
-          error={state.error}
-          onRetry={() => void run(question, params, askModel)}
-          onOpenToken={() => openSettings("token")}
-        />
+      {turn.phase === "error" ? (
+        <StateError error={turn.error} onRetry={onRetry} onOpenToken={onOpenToken} />
       ) : null}
 
-      {state.phase === "ready" ? (
-        <AnswerView data={state.data} onSearchSimilar={onSearchSimilar} />
-      ) : null}
-
-      {state.phase === "idle" ? (
-        <StateEmpty
-          icon={<MessageCircleIcon />}
-          title="输入问题开始提问"
-        />
+      {turn.phase === "ready" ? (
+        <AnswerView data={turn.data} onSearchSimilar={onSearchSimilar} />
       ) : null}
     </div>
   )
 }
-
 
 function AnswerView({
   data,

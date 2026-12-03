@@ -166,17 +166,28 @@ export type AskState =
   | { phase: "ready"; data: AskResponse }
   | { phase: "error"; error: ApiError }
 
+/** 一轮问答：问题与答案一起留着，切页再回来还能看到对话。 */
+export type AskTurn =
+  | { id: string; question: string; phase: "loading" }
+  | { id: string; question: string; phase: "ready"; data: AskResponse }
+  | { id: string; question: string; phase: "error"; error: ApiError }
+
 /** 带引用的问答：`model` 只影响生成（检索 embedding 入库时就定了）；`sessionId` 每轮带上，成功后退回 `body.session_id || 旧值`，「新会话」清空。 */
 export function useAsk() {
   const { reportHealth } = useAppState()
-  const [state, setState] = useState<AskState>({ phase: "idle" })
+  const [turns, setTurns] = useState<AskTurn[]>([])
   const [sessionId, setSessionId] = useState<string | null>(null)
   const controllerRef = useRef<AbortController | null>(null)
+  const counterRef = useRef(0)
 
   useEffect(() => {
     return () => {
       controllerRef.current?.abort()
     }
+  }, [])
+
+  const patch = useCallback((id: string, next: AskTurn) => {
+    setTurns((previous) => previous.map((turn) => (turn.id === id ? next : turn)))
   }, [])
 
   const run = useCallback(
@@ -188,7 +199,8 @@ export function useAsk() {
       controllerRef.current?.abort()
       const controller = new AbortController()
       controllerRef.current = controller
-      setState({ phase: "loading" })
+      const id = `turn-${++counterRef.current}`
+      setTurns((previous) => [...previous, { id, question: trimmed, phase: "loading" }])
 
       try {
         const data = await askRequest(
@@ -205,26 +217,30 @@ export function useAsk() {
         )
         // 后端在第一轮生成 session_id 并在响应里回传，这里接住了才能续多轮。
         setSessionId((previous) => data.session_id || previous)
-        setState({ phase: "ready", data })
+        patch(id, { id, question: trimmed, phase: "ready", data })
         reportHealth({ ok: true })
       } catch (error) {
         const apiError = asApiError(error, "提问失败")
         if (apiError.code === "aborted") {
+          // 被取消的那轮不留在对话里：它既没有答案，也不是用户要的结果。
+          setTurns((previous) => previous.filter((turn) => turn.id !== id))
           return
         }
         if (apiError.code === "network_error") {
           reportHealth({ ok: false, error: apiError })
         }
-        setState({ phase: "error", error: apiError })
+        patch(id, { id, question: trimmed, phase: "error", error: apiError })
       }
     },
-    [reportHealth, sessionId]
+    [patch, reportHealth, sessionId]
   )
 
   const resetSession = useCallback(() => {
     setSessionId(null)
-    setState({ phase: "idle" })
+    setTurns([])
   }, [])
 
-  return { state, sessionId, run, resetSession }
+  const busy = turns.some((turn) => turn.phase === "loading")
+
+  return { turns, sessionId, busy, run, resetSession }
 }

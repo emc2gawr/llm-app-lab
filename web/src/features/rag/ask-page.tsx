@@ -22,7 +22,7 @@ export function AskPage() {
   const indexInfo = useIndexInfo()
 
   return (
-    <div className="mx-auto flex w-full max-w-[36rem] flex-col px-6 pb-16 pt-4">
+    <div className="mx-auto flex w-full max-w-[46rem] flex-col px-6 pb-6 pt-4">
       {/* 页头与索引说明是一件事的两行：标题 + 它的注解。用 mt-1 / mt-2 绑紧，
           再和下面的 composer 拉开 mt-5 —— 否则说明行会飘在两者中间，
           看起来像谁都不属于。 */}

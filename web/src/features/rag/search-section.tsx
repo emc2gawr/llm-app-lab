@@ -54,7 +54,8 @@ export function SearchSection({
         {/* 查询行：药丸输入 + 参数药丸 + 检索。窄屏时输入独占一行
             （`basis-full`），参数和按钮落到下一行 —— 与设计稿一致。 */}
         <div className="flex flex-wrap items-center gap-2">
-          <div className="flex h-10 min-h-10 min-w-0 flex-1 basis-full items-center gap-2 rounded-full border border-border/60 bg-background px-4 transition-colors duration-200 focus-within:border-foreground/20 sm:basis-0 dark:bg-popover">
+          {/* 输入框随内容长高：固定 h-10 + 截断会把粘贴的长查询切掉（截图里就是这个问题）。 */}
+          <div className="flex min-h-10 min-w-0 flex-1 basis-full items-center gap-2 rounded-2xl border border-border/60 bg-background px-4 py-1.5 transition-colors duration-200 focus-within:border-foreground/20 sm:basis-0 dark:bg-popover">
             <SearchIcon className="size-3.5 shrink-0 text-muted-foreground" />
             <Textarea
               value={query}
@@ -64,7 +65,7 @@ export function SearchSection({
               maxLength={500}
               disabled={loading}
               aria-label="检索查询"
-              className={cn(bareQueryInput, "max-h-10")}
+              className={cn(bareQueryInput, "max-h-32")}
               onKeyDown={(event) => {
                 // Ctrl/Cmd+Enter 提交：单独 Enter 保留换行输入。
                 if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
