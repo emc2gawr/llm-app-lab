@@ -7,6 +7,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 
 import { useAppState } from "@/lib/app-state"
 import { readThinking } from "@/features/chat/use-thinking"
+import { readWebSearch } from "@/features/chat/use-web-search"
 import {
   ApiError,
   cancelAgentRun,
@@ -22,6 +23,7 @@ import {
   type ChatMessage,
   type ContextCompaction,
   type Usage,
+  type WebSearchReport,
 } from "@/lib/api"
 
 /**
@@ -117,6 +119,8 @@ type TurnDraft = {
   accumulated: string
   /** 这一轮的思考过程（推理模型才有），正文到达后丢弃。 */
   reasoning?: string
+  /** 这一轮开头搜到的网页（`web_search: true` 时才有）。 */
+  webSearch?: WebSearchReport
   requestId: string | null
   model?: string
   usage?: Usage
@@ -146,6 +150,10 @@ export type ChatTurn = {
    * 它不是消息的一部分，只是"正在等正文"时的临时内容。
    */
   reasoning?: string
+  /** 这一轮开头搜到的网页。**不是消息内容**：刷新后不保留，只在这一轮里给折叠块看。 */
+  webSearch?: WebSearchReport
+  /** 搜索发出去了、结果还没回来的那几秒：折叠块据此显示「正在搜索」。 */
+  webSearchPending?: boolean
   meta?: TurnMeta
 }
 
@@ -387,7 +395,14 @@ export function useChat() {
 
       append({ id: nextId(), role: "user", content: prompt })
       const assistantId = nextId()
-      append({ id: assistantId, role: "assistant", content: "" })
+      // 搜索打开时先把「搜索中」占位挂上：结果回来之前折叠块要有东西可显示。
+      const searchOn = readWebSearch()
+      append({
+        id: assistantId,
+        role: "assistant",
+        content: "",
+        ...(searchOn ? { webSearchPending: true } : {}),
+      })
       setState({ phase: "sending", mode: "stream" })
 
       const draft: TurnDraft = {
@@ -408,6 +423,8 @@ export function useChat() {
           context_summary: summary,
           // 开关关掉时明确让上游别思考（打开 / 未设置 = 不表态，走厂商默认）。
           thinking: readThinking() ? undefined : false,
+          // 关掉时省略而不是传 false：字段不出现在请求里，抓包一眼能看出「这次没开搜索」。
+          web_search: readWebSearch() ? true : undefined,
           signal: controller.signal,
           onStart: (id) => {
             draft.requestId = id
@@ -436,9 +453,16 @@ export function useChat() {
               draft.compactions += 1
             }
           },
+          onWebSearch: (report) => {
+            draft.webSearch = report
+            // 结果一到就撤掉「搜索中」占位：折叠块随后按 `report` 渲染。
+            patch(assistantId, { webSearch: report, webSearchPending: false })
+          },
         })
 
         patch(assistantId, {
+          // 搜索帧可能根本没来（开关开着但后端拒了 / 帧丢了）：收流时一并撤掉占位。
+          webSearchPending: false,
           meta: {
             mode: "stream",
             requestId: draft.requestId,

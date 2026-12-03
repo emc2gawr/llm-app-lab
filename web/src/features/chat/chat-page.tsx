@@ -10,6 +10,7 @@ import {
   BrainIcon,
   CheckIcon,
   CopyIcon,
+  GlobeIcon,
   MessageSquareIcon,
   RotateCcwIcon,
   SquareIcon,
@@ -40,6 +41,8 @@ const MarkdownText = lazy(() =>
 import { ModelPicker } from "@/features/chat/model-picker"
 import { ThinkingBlock } from "@/features/chat/thinking-block"
 import { toggleThinking, useThinking } from "@/features/chat/use-thinking"
+import { toggleWebSearch, useWebSearch } from "@/features/chat/use-web-search"
+import { WebSearchBlock } from "@/features/chat/web-search-block"
 import { TodoPanel } from "@/features/chat/todo-panel"
 import { ToolSteps } from "@/features/chat/tool-steps"
 import { WorkspacePicker } from "@/features/chat/workspace-picker"
@@ -54,6 +57,7 @@ import {
 } from "@/features/chat/use-chat-column-width"
 import type { ChatTurn, TurnMeta } from "@/features/chat/use-chat"
 import { useAppState } from "@/lib/app-state"
+import { fetchWebStatus } from "@/lib/api"
 import { formatInt, formatMs, formatUsd } from "@/lib/format"
 import { cn } from "cn"
 
@@ -61,6 +65,9 @@ export function ChatPage() {
   const { openSettings } = useAppState()
   // 「思考」开关：输入区那颗按钮与每条回答的折叠块读同一份值。
   const thinkingOn = useThinking()
+  // 「先搜网页」开关：只在对话档出现；后端没配 SearXNG 时置灰。
+  const webSearchOn = useWebSearch()
+  const webSearchReady = useWebSearchConfigured()
   const {
     state,
     turns,
@@ -255,6 +262,34 @@ export function ChatPage() {
                   文件的入口只会让人以为这次提问能读文件。
                   详见 workspace-picker.tsx。 */}
               {mode === "task" ? <WorkspacePicker /> : null}
+
+              {/* 「先搜网页」开关：和思考一样只在对话档出现（任务档有自己的 web_search 工具）。
+                  位置挨着思考开关 —— 两个都是"这一问怎么跑"的即时选择。 */}
+              {mode === "chat" ? (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  className={cn(
+                    "text-muted-foreground",
+                    webSearchOn && webSearchReady && "bg-foreground/[0.08] text-foreground",
+                    !webSearchReady && "opacity-40"
+                  )}
+                  aria-pressed={webSearchOn}
+                  aria-label="网页搜索"
+                  disabled={!webSearchReady}
+                  title={
+                    webSearchReady
+                      ? webSearchOn
+                        ? "关闭网页搜索（当前会先搜网页再回答）"
+                        : "打开网页搜索"
+                      : "后端还没配置网页搜索：设置 WEB_SEARCH_BASE_URL"
+                  }
+                  onClick={toggleWebSearch}
+                >
+                  <GlobeIcon className="size-4" />
+                </Button>
+              ) : null}
 
               {/* 「思考」开关：**只在对话模式出现**。
                   任务模式的每一步都要先想「下一步做什么」，关掉思考等于让它盲选
@@ -558,6 +593,26 @@ function EmptyHeroSuggestions({
   )
 }
 
+/** 后端有没有配 SearXNG。没配时搜索开关置灰 —— 配完数据目录里的 `.env` 重启即可。 */
+function useWebSearchConfigured(): boolean {
+  const [configured, setConfigured] = useState(false)
+  useEffect(() => {
+    const controller = new AbortController()
+    fetchWebStatus(controller.signal)
+      .then((status) => {
+        setConfigured(status.configured)
+      })
+      .catch(() => {
+        // 拿不到状态按未配置处理：宁可置灰，也不要在点击后才报 409。
+        setConfigured(false)
+      })
+    return () => {
+      controller.abort()
+    }
+  }, [])
+  return configured
+}
+
 function TurnRow({
   turn,
   isLast,
@@ -598,6 +653,9 @@ function TurnRow({
       {/* 轨迹在正文**上方**：过程发生在答案之前，顺序上更自然；而收起时只有
           一行，不会把正文推下去。展开后才占版面 —— 那是用户的主动选择。 */}
       <ToolSteps steps={steps} stopReason={turn.meta?.stopReason} />
+      {turn.webSearchPending === true || turn.webSearch !== undefined ? (
+        <WebSearchBlock report={turn.webSearch} busy={turn.webSearchPending === true} />
+      ) : null}
       {showThinking && thinking.length > 0 ? (
         <ThinkingBlock text={thinking} streaming={isLast && awaitingFirstToken} />
       ) : null}

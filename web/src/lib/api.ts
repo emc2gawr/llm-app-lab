@@ -107,6 +107,24 @@ export type ChatCompletionChunk = {
   usage?: Usage | null
 }
 
+/** 一条网页搜索结果。`snippet` 是搜索引擎给的摘要，可能为空。 */
+export type WebSearchHit = {
+  title: string
+  url: string
+  snippet: string
+}
+
+/**
+ * 一轮开头的网页搜索。**失败也走这里**（`error` 非空）：搜索失败不该打断回答，
+ * 界面要能把「搜了但没搜到」和「没开搜索」分开说。
+ */
+export type WebSearchReport = {
+  query: string
+  results: WebSearchHit[]
+  elapsedMs: number
+  error: string | null
+}
+
 export type ExtractionResponse = {
   id: string
   object: string
@@ -561,6 +579,18 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
 /** 健康检查。不需要 token——它同时用来判断"后端活没活"和"token 对不对"。 */
 export function fetchHealth(signal?: AbortSignal): Promise<HealthPayload> {
   return request<HealthPayload>("/healthz", { signal })
+}
+
+/** 网页搜索有没有配好。只回布尔与配置摘要，用来决定开关是否置灰。 */
+export type WebStatusPayload = {
+  configured: boolean
+  base_url: string
+  search_limit: number
+  fetch_max_chars: number
+}
+
+export function fetchWebStatus(signal?: AbortSignal): Promise<WebStatusPayload> {
+  return request<WebStatusPayload>("/v1/web/status", { signal })
 }
 
 /** Prometheus 文本指标；不走 `request()`，因为返回 `text/plain`，`json()` 会直接炸。 */
@@ -1243,6 +1273,8 @@ type ChatRequest = {
   context_summary?: string | null
   /** 是否让模型思考：`false` = 请上游关闭（首字快、省 token）；省略 = 不表态。 */
   thinking?: boolean | null
+  /** 先搜网页再回答；后端没配 `WEB_SEARCH_BASE_URL` 时回 409。省略 = 不搜。 */
+  web_search?: boolean | null
 }
 
 /** 列表里的一行；`preview` 是最后一条消息的前 80 字，避免为每行单独拉全文。 */
@@ -1471,6 +1503,8 @@ type StreamChatOptions = ChatRequest & {
   onUsage?: (usage: Usage) => void
   /** 早期历史被压成摘要时回调一次（在正文帧之前）；不接它下一轮就不知道该发摘要。 */
   onCompacted?: (event: AgentContextCompacted) => void
+  /** 开头搜过网页时回调一次（在第一帧之前）：整段搜索结果一次给全，不随正文增量。 */
+  onWebSearch?: (report: WebSearchReport) => void
   /** 流结束时拿到完整文本与耗时信息。 */
   onDone?: (fullText: string) => void
 }
@@ -1710,6 +1744,7 @@ export async function streamChat(options: StreamChatOptions): Promise<string> {
     onModel,
     onUsage,
     onCompacted,
+    onWebSearch,
     onDone,
     signal,
     ...payload
@@ -1726,6 +1761,11 @@ export async function streamChat(options: StreamChatOptions): Promise<string> {
       // 否则会被当成空正文帧静默丢掉，摘要留不下来。
       if (frame.type === "context_compacted") {
         onCompacted?.(readCompacted(frame))
+        return
+      }
+      // 搜索帧同理：没有 `choices`，且它在正文之前到。
+      if (frame.type === "web_search") {
+        onWebSearch?.(readWebSearch(frame))
         return
       }
       const chunk = frame as ChatCompletionChunk
@@ -1981,6 +2021,36 @@ function readCompacted(record: Record<string, unknown>): AgentContextCompacted {
     dropped: readNumber(record, "dropped"),
     kept: readNumber(record, "kept"),
     reason: readString(record, "reason"),
+  }
+}
+
+/** `web_search` 帧 → `WebSearchReport`；坏条目跳过而不是整帧丢。 */
+function readWebSearch(record: Record<string, unknown>): WebSearchReport {
+  const rawResults = record.results
+  const results: WebSearchHit[] = []
+  if (Array.isArray(rawResults)) {
+    for (const entry of rawResults) {
+      if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+        continue
+      }
+      const hit = entry as Record<string, unknown>
+      const url = readString(hit, "url")
+      if (url.length === 0) {
+        continue
+      }
+      results.push({
+        title: readString(hit, "title"),
+        url,
+        snippet: readString(hit, "snippet"),
+      })
+    }
+  }
+  const error = record.error
+  return {
+    query: readString(record, "query"),
+    results,
+    elapsedMs: readNumber(record, "elapsed_ms"),
+    error: typeof error === "string" && error.length > 0 ? error : null,
   }
 }
 
