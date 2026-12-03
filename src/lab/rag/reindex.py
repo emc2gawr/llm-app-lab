@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from lab.db.models import Chunk, Document
 from lab.rag.embedding.base import Embedder
@@ -81,33 +81,41 @@ async def reembed_document(
 
 
 async def reembed_all(
-    session: AsyncSession,
+    factory: async_sessionmaker[AsyncSession],
     embedder: Embedder,
     *,
     batch_size: int = DEFAULT_BATCH_SIZE,
     on_progress: Progress | None = None,
     should_stop: StopCheck | None = None,
 ) -> ReindexReport:
-    """逐文档重算；单文档出错记进 `failed` 后继续，整体不抛（除了取消）。"""
-    documents = list(
-        (await session.execute(select(Document).order_by(Document.filename, Document.id))).scalars()
-    )
-    total = len(documents)
+    """逐文档重算；每份文档一个会话，单文档出错记进 `failed` 后继续。"""
+    async with factory() as session:
+        rows = (
+            await session.execute(
+                select(Document.id, Document.filename).order_by(Document.filename, Document.id)
+            )
+        ).all()
+    total = len(rows)
     chunks = 0
     embedded = 0
     failed: list[tuple[str, str]] = []
 
-    for done, document in enumerate(documents, start=1):
+    for done, (doc_id, filename) in enumerate(rows, start=1):
         if should_stop is not None and should_stop():
             return ReindexReport(
                 documents=total, chunks=chunks, embedded=embedded, failed=failed, cancelled=True
             )
         try:
-            count = await reembed_document(session, document, embedder, batch_size=batch_size)
-            await session.commit()
+            async with factory() as session:
+                document = await session.get(Document, doc_id)
+                count = 0
+                if document is not None:
+                    count = await reembed_document(
+                        session, document, embedder, batch_size=batch_size
+                    )
+                    await session.commit()
         except Exception as exc:  # noqa: BLE001 - 单文档失败不该掐掉整次重建
-            await session.rollback()
-            failed.append((document.filename, f"{type(exc).__name__}: {exc}"))
+            failed.append((filename, f"{type(exc).__name__}: {exc}"))
             count = 0
         chunks += count
         embedded += count

@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import asyncio
-from typing import cast
+from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
 
+import lab.rag.reindex as reindex_mod
 from lab.api.rag_reindex_job import ReindexJob, get_reindex_job
 from lab.rag.embedding.base import Embedder
 from lab.rag.reindex import Progress, ReindexReport, StopCheck, _batches, embedding_meta
@@ -120,3 +122,57 @@ async def test_runner_exception_becomes_failed_state() -> None:
 
 def test_get_reindex_job_returns_process_singleton() -> None:
     assert get_reindex_job() is get_reindex_job()
+
+
+class _FakeSession:
+    """只够 `reembed_all` 用的会话替身：返回文档行、按 id 取文档、记下提交。"""
+
+    def __init__(self, rows: list[Any], documents: dict[str, Any], commits: list[str]) -> None:
+        self._rows = rows
+        self._documents = documents
+        self._commits = commits
+
+    async def __aenter__(self) -> _FakeSession:
+        return self
+
+    async def __aexit__(self, *_exc: object) -> bool:
+        return False
+
+    async def execute(self, _statement: object) -> Any:
+        return SimpleNamespace(all=lambda: self._rows)
+
+    async def get(self, _model: object, key: str) -> Any:
+        return self._documents.get(key)
+
+    async def commit(self) -> None:
+        self._commits.append("committed")
+
+
+def test_reembed_all_survives_a_failed_document(monkeypatch: pytest.MonkeyPatch) -> None:
+    """单篇失败只记进 `failed`，后面的文档继续；每篇一个会话，坏连接不会连坐。"""
+    rows = [("a", "a.docx"), ("b", "b.docx"), ("c", "c.docx")]
+    documents = {doc_id: SimpleNamespace(id=doc_id) for doc_id, _ in rows}
+    commits: list[str] = []
+
+    async def fake_reembed(
+        _session: object, document: Any, _embedder: Embedder, *, batch_size: int = 10
+    ) -> int:
+        assert batch_size == 10
+        if document.id == "b":
+            raise RuntimeError("上游 400")
+        return 3
+
+    monkeypatch.setattr(reindex_mod, "reembed_document", fake_reembed)
+
+    report = asyncio.run(
+        reindex_mod.reembed_all(
+            lambda: _FakeSession(rows, documents, commits),  # type: ignore[arg-type]
+            _fake_embedder(),
+        )
+    )
+
+    assert report.documents == 3
+    assert (report.chunks, report.embedded) == (6, 6)
+    assert report.failed == [("b.docx", "RuntimeError: 上游 400")]
+    assert report.cancelled is False
+    assert commits == ["committed", "committed"]

@@ -51,15 +51,13 @@ async def _run_with_defaults(on_progress: Progress, should_stop: StopCheck) -> R
     """生产实现：按当前生效设置造 embedder，逐文档重算。"""
     settings = effective_settings(get_settings())
     embedder = make_embedder(settings)
-    factory = get_sessionmaker()
-    async with factory() as session:
-        return await reembed_all(
-            session,
-            embedder,
-            batch_size=settings.embedding_batch_size,
-            on_progress=on_progress,
-            should_stop=should_stop,
-        )
+    return await reembed_all(
+        get_sessionmaker(),
+        embedder,
+        batch_size=settings.embedding_batch_size,
+        on_progress=on_progress,
+        should_stop=should_stop,
+    )
 
 
 class ReindexJob:
