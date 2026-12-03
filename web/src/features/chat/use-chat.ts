@@ -119,8 +119,8 @@ type TurnDraft = {
   accumulated: string
   /** 这一轮的思考过程（推理模型才有），正文到达后丢弃。 */
   reasoning?: string
-  /** 这一轮开头搜到的网页（`web_search: true` 时才有）。 */
-  webSearch?: WebSearchReport
+  /** 这一轮联网拿到的结果，可能有多轮（模型可以连着搜几次）。 */
+  webSearches?: WebSearchReport[]
   requestId: string | null
   model?: string
   usage?: Usage
@@ -150,8 +150,8 @@ export type ChatTurn = {
    * 它不是消息的一部分，只是"正在等正文"时的临时内容。
    */
   reasoning?: string
-  /** 这一轮开头搜到的网页。**不是消息内容**：刷新后不保留，只在这一轮里给折叠块看。 */
-  webSearch?: WebSearchReport
+  /** 这一轮联网拿到的结果（可能多轮）。**不是消息内容**：刷新后不保留，只在这一轮里给折叠块看。 */
+  webSearches?: WebSearchReport[]
   /** 搜索发出去了、结果还没回来的那几秒：折叠块据此显示「正在搜索」。 */
   webSearchPending?: boolean
   meta?: TurnMeta
@@ -454,9 +454,12 @@ export function useChat() {
             }
           },
           onWebSearch: (report) => {
-            draft.webSearch = report
-            // 结果一到就撤掉「搜索中」占位：折叠块随后按 `report` 渲染。
-            patch(assistantId, { webSearch: report, webSearchPending: false })
+            // 多轮联网会连着来好几帧：按顺序收进数组，每帧一个折叠块。
+            draft.webSearches = [...(draft.webSearches ?? []), report]
+            patch(assistantId, {
+              webSearches: draft.webSearches,
+              webSearchPending: false,
+            })
           },
         })
 

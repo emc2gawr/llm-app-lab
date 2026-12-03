@@ -653,9 +653,10 @@ function TurnRow({
       {/* 轨迹在正文**上方**：过程发生在答案之前，顺序上更自然；而收起时只有
           一行，不会把正文推下去。展开后才占版面 —— 那是用户的主动选择。 */}
       <ToolSteps steps={steps} stopReason={turn.meta?.stopReason} />
-      {turn.webSearchPending === true || turn.webSearch !== undefined ? (
-        <WebSearchBlock report={turn.webSearch} busy={turn.webSearchPending === true} />
-      ) : null}
+      {turn.webSearchPending === true ? <WebSearchBlock busy /> : null}
+      {(turn.webSearches ?? []).map((report, index) => (
+        <WebSearchBlock key={`${report.query}:${index}`} report={report} busy={false} />
+      ))}
       {showThinking && thinking.length > 0 ? (
         <ThinkingBlock text={thinking} streaming={isLast && awaitingFirstToken} />
       ) : null}
