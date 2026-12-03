@@ -139,26 +139,15 @@ class LLMClient:
             max_tokens=max_tokens,
             context_tokens=self.settings.model_context_tokens,
         )
-        ensure_fits(
-            messages=request.messages,
-            max_tokens=max_tokens,
-            context_tokens=self.settings.model_context_tokens,
-        )
-        ensure_fits(
-            messages=request.messages,
-            max_tokens=max_tokens,
-            context_tokens=self.settings.model_context_tokens,
-        )
         provider_id = self._provider_of(request.model)
-        before = self._balance_before(provider_id)
+        self._balance_before(provider_id)
         served_by: str | None = None
         try:
             response = self.chain.complete(request)
             served_by = response.provider
         finally:
-            if before is not None:
-                # 失败也记：429/超时之后上游可能已经计过费。
-                self._balance_after(before, served_by=served_by)
+            # 失败也记：429/超时之后上游可能已经计过费。
+            self._balance_after(provider_id, served_by=served_by)
         self.total_cost_usd += response.cost_usd
         self.call_count += 1
         return response
@@ -191,25 +180,14 @@ class LLMClient:
             max_tokens=max_tokens,
             context_tokens=self.settings.model_context_tokens,
         )
-        ensure_fits(
-            messages=request.messages,
-            max_tokens=max_tokens,
-            context_tokens=self.settings.model_context_tokens,
-        )
-        ensure_fits(
-            messages=request.messages,
-            max_tokens=max_tokens,
-            context_tokens=self.settings.model_context_tokens,
-        )
         provider_id = self._provider_of(request.model)
-        before = self._balance_before(provider_id)
+        self._balance_before(provider_id)
         try:
             yield from self.chain.complete_stream(request, on_usage=on_usage)
         finally:
             # 客户端中途断开也会走到这里；流式拿不到真实 provider，fallback 时会记到请求的
             # provider 账上（已知近似，非流式那条路径会用真实 provider 校验）。
-            if before is not None:
-                self._balance_after(before, served_by=None)
+            self._balance_after(provider_id, served_by=None)
 
     @staticmethod
     def _provider_of(model_name: str) -> str:
@@ -217,37 +195,55 @@ class LLMClient:
         return model_name.split("/", 1)[0]
 
     def _balance_before(self, provider_id: str) -> balance_probe.BalanceReading | None:
-        """请求前读一次余额；没配查询或读取失败返回 None（整条路径短路）。"""
+        """请求前读一次余额；只读缓存，缓存空就后台补一次。
+
+        余额接口最坏要等 3×8 秒的连接/读取超时，放进首字路径会把 TTFT 拖到十几秒。
+        """
         config = self.balances.get(provider_id)
         if config is None:
             return None
-        reading = balance_probe.cached(config)
-        if reading is not None:
+        reading = balance_probe.peek(config)
+        if reading is None:
+            # 冷缓存：后台补一次并落「请求前」快照，别把外部 HTTP 放进首字路径。
+            self._refresh_balance_in_background(config, provider_id)
+            return None
+        balance_store.record_safely(
+            provider_id,
+            unit=reading.unit,
+            kind="before",
+            amount=reading.amount,
+            request_id=request_scope.current(),
+        )
+        return reading
+
+    def _refresh_balance_in_background(self, config: ProviderConfig, provider_id: str) -> None:
+        request_id = request_scope.current()
+
+        def work() -> None:
+            reading = balance_probe.cached(config)
+            if reading is None:
+                return
             balance_store.record_safely(
                 provider_id,
                 unit=reading.unit,
                 kind="before",
                 amount=reading.amount,
-                request_id=request_scope.current(),
+                request_id=request_id,
             )
-        return reading
 
-    def _balance_after(
-        self,
-        before: balance_probe.BalanceReading,
-        *,
-        served_by: str | None,
-    ) -> None:
+        threading.Thread(target=work, name="balance-probe", daemon=True).start()
+
+    def _balance_after(self, provider_id: str, *, served_by: str | None) -> None:
         """请求后在后台线程再读一次并落库。
 
         外部 HTTP（8 秒超时）不能放进响应路径；线程是 daemon，丢掉的采样点由窗口首尾差补上。
         """
-        config = self.balances.get(before.provider_id)
+        config = self.balances.get(provider_id)
         if config is None:
             return
         # fallback 换到了别家：这一对 before/after 量的是另一台服务器上的钱，
         # 记下来只会让「单次花费」忽大忽小。
-        if served_by is not None and served_by != before.provider_id:
+        if served_by is not None and served_by != provider_id:
             return
         request_id = request_scope.current()
 
@@ -256,7 +252,7 @@ class LLMClient:
             if reading is None:
                 return
             balance_store.record_safely(
-                before.provider_id,
+                provider_id,
                 unit=reading.unit,
                 kind="after",
                 amount=reading.amount,

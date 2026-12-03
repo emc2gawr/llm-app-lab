@@ -73,6 +73,13 @@ def cached(
     return reading
 
 
+def peek(config: ProviderConfig) -> BalanceReading | None:
+    """只看缓存、不发请求；首字路径用这个，冷缓存交给后台线程去补。"""
+    with _cache_lock:
+        hit = _cache.get(config.id)
+    return hit[1] if hit is not None else None
+
+
 def probe(config: ProviderConfig) -> BalanceReading | None:
     """读一次这家 provider 的余额；没配查询、连不上、解析不出来都返回 None。"""
     balance = config.balance
@@ -80,11 +87,11 @@ def probe(config: ProviderConfig) -> BalanceReading | None:
         return None
     headers = {"Authorization": f"Bearer {config.api_key or 'not-required'}"}
     try:
-        # trust_env=False：WSL 的 http_proxy 会劫走发往本地/内网的请求；不跟随重定向：
-        # 302 到登录页会让「解析失败」变成一个更难查的 200。
+        # 走系统代理：本机直连境外账单接口经常要十几秒，代理下不到 1 秒。
+        # 不跟随重定向：302 到登录页会让「解析失败」变成一个更难查的 200。
         with httpx.Client(
             timeout=TIMEOUT_S,
-            trust_env=False,
+            trust_env=True,
             follow_redirects=False,
         ) as client:
             reading = _probe_with(client, config, balance, headers)
