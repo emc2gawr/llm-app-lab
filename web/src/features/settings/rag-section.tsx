@@ -38,6 +38,14 @@ const CANDIDATES_MAX = 100
 /** 候选 chips 先露几个，其余折起来 —— 本地 LM Studio 一次能回几十个。 */
 const CHIPS_BEFORE_FOLD = 6
 
+/** 上游 `/v1/models` 不带类型，只能按名字挑：先把 `embed` / `rerank` 这类明显的挑出来，其余折到「全部」里。 */
+function matchesModelKind(kind: "embedding" | "rerank", model: string): boolean {
+  const name = model.toLowerCase()
+  return kind === "embedding"
+    ? name.includes("embed")
+    : name.includes("rerank")
+}
+
 /** 表单草稿：`rerank_candidates` 存字符串，空串是「用户正在重打」的合法中间态，不能用哨兵值表示空。 */
 type Draft = {
   embedding_model: string
@@ -376,11 +384,14 @@ function RagEditor({
           </div>
         </div>
 
-        {reindex && reindex.state !== "idle" ? (
-          <ReindexNote reindex={reindex} />
-        ) : null}
-
-        <IndexStatusBlock data={data} />
+        <SettingsGroup title="索引">
+          <div className="flex min-w-0 flex-col gap-1.5 py-3">
+            <IndexStatusBlock data={data} />
+            {reindex && reindex.state !== "idle" ? (
+              <ReindexNote reindex={reindex} />
+            ) : null}
+          </div>
+        </SettingsGroup>
 
         <SettingsGroup title="辅助模型">
           <SettingsRow label="向量模型" align="start">
@@ -420,6 +431,7 @@ function RagEditor({
               </div>
               <CandidateList
                 discovery={embeddingDiscovery}
+                kind="embedding"
                 onPick={(model) => {
                   update({ embedding_model: model })
                 }}
@@ -487,6 +499,7 @@ function RagEditor({
               </div>
               <CandidateList
                 discovery={rerankDiscovery}
+                kind="rerank"
                 onPick={(model) => {
                   update({ rerank_model: model })
                 }}
@@ -649,17 +662,20 @@ function StaleOverride({
   )
 }
 
-/** 「获取可用模型」的结果只对这一次点击有意义，由行自己持；列的是该服务全部模型（`/v1/models` 无类型字段），只能让用户挑。 */
+/** 「获取可用模型」的结果只对这一次点击有意义，由行自己持；上游没有模型类型，先按名字挑出匹配项，其余折到「全部」里。 */
 function CandidateList({
   discovery,
+  kind,
   onPick,
   disabled,
 }: {
   discovery: Discovery
+  kind: "embedding" | "rerank"
   onPick: (model: string) => void
   disabled?: boolean
 }) {
   const [expanded, setExpanded] = useState(false)
+  const [showAll, setShowAll] = useState(false)
 
   if (discovery.phase === "idle") {
     return null
@@ -678,13 +694,19 @@ function CandidateList({
   }
 
   const { models } = discovery
-  const visible = expanded ? models : models.slice(0, CHIPS_BEFORE_FOLD)
-  const hidden = models.length - visible.length
+  const matched = models.filter((model) => matchesModelKind(kind, model))
+  const rest = models.filter((model) => !matchesModelKind(kind, model))
+  const pool = showAll || matched.length === 0 ? models : matched
+  const visible = expanded ? pool : pool.slice(0, CHIPS_BEFORE_FOLD)
+  const hidden = pool.length - visible.length
+  const kindLabel = kind === "embedding" ? "向量模型" : "精排模型"
 
   return (
     <div className="flex min-w-0 flex-col gap-1.5">
       <p className="text-[11px] leading-relaxed text-muted-foreground">
-        上游返回 {models.length} 个，点一个填入：
+        {matched.length > 0 && !showAll
+          ? `名称像${kindLabel}的 ${matched.length} 个（共 ${models.length} 个），点一个填入：`
+          : `上游返回 ${models.length} 个，点一个填入：`}
       </p>
       <div className="flex flex-wrap gap-1">
         {visible.map((model) => (
@@ -705,17 +727,30 @@ function CandidateList({
 
       {/* 折叠只切换上面 chips 的数量，所以一个普通按钮就够 —— 用 Collapsible
           会多出一个什么都不放的内容区。 */}
-      {models.length > CHIPS_BEFORE_FOLD ? (
-        <button
-          type="button"
-          onClick={() => {
-            setExpanded((current) => !current)
-          }}
-          className="w-fit rounded-full px-1.5 py-0.5 text-[11px] text-muted-foreground transition-colors duration-200 hover:bg-foreground/[0.04] hover:text-foreground motion-reduce:transition-none"
-        >
-          {expanded ? "收起" : `还有 ${hidden} 个…`}
-        </button>
-      ) : null}
+      <div className="flex flex-wrap items-center gap-2">
+        {pool.length > CHIPS_BEFORE_FOLD ? (
+          <button
+            type="button"
+            onClick={() => {
+              setExpanded((current) => !current)
+            }}
+            className="w-fit rounded-full px-1.5 py-0.5 text-[11px] text-muted-foreground transition-colors duration-200 hover:bg-foreground/[0.04] hover:text-foreground motion-reduce:transition-none"
+          >
+            {expanded ? "收起" : `还有 ${hidden} 个…`}
+          </button>
+        ) : null}
+        {matched.length > 0 && rest.length > 0 ? (
+          <button
+            type="button"
+            onClick={() => {
+              setShowAll((current) => !current)
+            }}
+            className="w-fit rounded-full px-1.5 py-0.5 text-[11px] text-muted-foreground transition-colors duration-200 hover:bg-foreground/[0.04] hover:text-foreground motion-reduce:transition-none"
+          >
+            {showAll ? `只看匹配的 ${matched.length} 个` : `显示全部 ${models.length} 个`}
+          </button>
+        ) : null}
+      </div>
     </div>
   )
 }
