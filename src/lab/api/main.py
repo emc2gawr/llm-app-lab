@@ -233,6 +233,8 @@ def _web_search_frame(*, request_id: str, created: int, web: WebSearchOut) -> di
         "query": web.query,
         "results": [hit.model_dump() for hit in web.results],
         "elapsed_ms": web.elapsed_ms,
+        "truncated": web.truncated,
+        "chars": web.chars,
         "error": web.error,
     }
 
@@ -275,7 +277,9 @@ def _gathered_line(web: WebSearchOut) -> str:
         hit = web.results[0] if web.results else None
         title = (hit.title if hit else "") or web.query
         preview = " ".join((hit.snippet if hit else "").split())[:200]
-        return f"已读取 {title}（{web.query}）：{preview}"
+        cut = "，已截断" if web.truncated else ""
+        size = f"（{web.chars} 字{cut}）" if web.chars else ""
+        return f"已读取 {title}{size}（{web.query}）：{preview}"
     lines = [f"搜索「{web.query or '（无关键词）'}」："]
     for hit in web.results[:5]:
         snippet = " ".join(hit.snippet.split())[:100]
@@ -378,8 +382,21 @@ async def _execute_action(
             )
         ],
         elapsed_ms=elapsed_ms,
+        truncated=page.truncated,
+        chars=len(page.markdown),
     )
     return web, _web_fetch_context(action.url, page)
+
+
+async def _fetch_page(
+    url: str, *, settings: Settings
+) -> tuple[WebSearchOut | None, dict[str, str] | None]:
+    """并行读链接时包一层：单篇异常只丢这一篇，不要把整条流打掉。"""
+    try:
+        return await _execute_action(WebAction("fetch", url=url), settings=settings)
+    except Exception:
+        logger.exception("读取网页失败：%s", url)
+        return None, None
 
 
 async def _iter_web_actions(
@@ -393,7 +410,8 @@ async def _iter_web_actions(
 
     结果可能是搜索，也可能是模型挑中某个链接后读到的正文（`action` 区分）；决策模型只能
     引用搜索结果或用户消息里出现过的链接。决策调用在线程池里跑，思考增量经事件循环回传，
-    因此帧能随到随发、不必等整轮跑完；联网后的 messages 与结果写回 `state`。
+    因此帧能随到随发、不必等整轮跑完；模型一次挑两条链接时并行读取。联网后的 messages
+    与结果写回 `state`。
     """
     if not settings.web_search_configured:
         raise WebSearchNotConfigured(
@@ -453,20 +471,46 @@ async def _iter_web_actions(
             break
         if action.action == "none":
             break
-        if action.action == "fetch" and (
-            action.url not in readable or fetches >= settings.web_search_max_fetches
-        ):
-            logger.info("忽略没有来源或超出上限的链接：%s", action.url)
-            break
-        key = (action.url or action.query).strip().lower()
+        if action.action == "fetch":
+            targets = [
+                url
+                for url in (action.urls or (action.url,))
+                if url and url in readable and url not in seen
+            ]
+            if not targets:
+                logger.info("忽略没有来源或重复的链接：%s", action.url or action.urls)
+                break
+            room = settings.web_search_max_fetches - fetches
+            if room <= 0:
+                logger.info("读取链接超出上限：%s", ", ".join(targets))
+                break
+            targets = targets[:room]
+            seen.update(targets)
+            fetches += len(targets)
+            # 两篇一起抓：并行发起，谁先回来先发谁的帧。
+            pages = [asyncio.ensure_future(_fetch_page(url, settings=settings)) for url in targets]
+            failed = True
+            for page in asyncio.as_completed(pages):
+                web, context = await page
+                if web is None:
+                    continue
+                failed = failed and bool(web.error)
+                outs.append(web)
+                yield ("search", web)
+                readable.update(hit.url for hit in web.results)
+                gathered.append(_gathered_line(web))
+                if context is not None:
+                    messages = _inject_context(messages, context)
+            if failed:
+                break
+            continue
+        key = (action.query or "").strip().lower()
         if not key or key in seen:
             break
         seen.add(key)
         web, context = await _execute_action(action, settings=settings)
         if web is None:
             break
-        if action.action == "fetch":
-            fetches += 1
         outs.append(web)
         yield ("search", web)
         readable.update(hit.url for hit in web.results)
@@ -508,6 +552,8 @@ def _merge_web_outs(web_outs: list[WebSearchOut]) -> WebSearchOut | None:
         query="；".join(queries)[:200],
         results=results,
         elapsed_ms=sum(item.elapsed_ms for item in web_outs),
+        truncated=any(item.truncated for item in web_outs),
+        chars=sum(item.chars for item in web_outs),
         error=errors[0] if errors else None,
     )
 

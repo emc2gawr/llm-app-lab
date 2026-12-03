@@ -96,6 +96,25 @@ def test_empty_messages_never_search() -> None:
     assert client.calls == 0
 
 
+def test_model_can_ask_for_two_links_at_once() -> None:
+    client = _FakeClient(
+        '{"action": "fetch", "urls": ["https://a.example/1", "https://b.example/2"]}'
+    )
+    action = decide(_messages("读这两篇"), client=cast(LLMClient, client))
+    assert action.action == "fetch"
+    assert action.url == "https://a.example/1"
+    assert action.urls == ("https://a.example/1", "https://b.example/2")
+
+
+def test_extra_or_invalid_urls_are_dropped() -> None:
+    client = _FakeClient(
+        '{"action": "fetch", "urls": ["ftp://x", "https://a.example/1", 2, '
+        ' "https://b.example/2", "https://c.example/3"]}'
+    )
+    action = decide(_messages("读这几篇"), client=cast(LLMClient, client))
+    assert action.urls == ("https://a.example/1", "https://b.example/2")
+
+
 def test_decision_input_lists_links_the_model_may_fetch() -> None:
     client = _CapturingClient('{"action": "fetch", "url": "https://a.example/1"}')
     action = decide(

@@ -39,7 +39,9 @@ function summaryOf(report: WebSearchReport | undefined, busy: boolean): string {
   }
   const secs = `${(report.elapsedMs / 1000).toFixed(1)}s`
   if (fetch) {
-    return `已读取 ${hostOf(report.results[0].url)} · ${secs}`
+    const size = report.chars > 0 ? ` · ${report.chars} 字` : ""
+    const cut = report.truncated ? "（已截断）" : ""
+    return `已读取 ${hostOf(report.results[0].url)} · ${secs}${size}${cut}`
   }
   return `已搜索 ${report.results.length} 条 · ${secs}`
 }

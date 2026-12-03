@@ -26,6 +26,8 @@ _DECISION_PROMPT = (
     "- 需要最新消息、价格、版本号、实时数据等外部信息 → search\n"
     "- 搜到的摘要不足以回答、要看正文 → fetch 一条最相关的链接；"
     "url 只能从「已经联网拿到」里列出的链接或用户消息里的链接中选，不要编造\n"
+    '- 两篇正文都得看才能回答时，用 {"action":"fetch","urls":["<链接1>","<链接2>"]} '
+    "一次读两条，最多两条，其余情况只读一条\n"
     "- 用户给了具体链接、问的就是这个链接 → fetch\n"
     "- 已有资料够用、或常识/写作/代码/闲聊能直接回答 → none\n"
     "先用一两句话想清楚还缺什么，再给结论；query 写关键词而不是整句指令；"
@@ -41,6 +43,7 @@ class WebAction:
     action: Action
     query: str = ""
     url: str = ""
+    urls: tuple[str, ...] = ()
 
 
 def last_user_text(messages: list[dict[str, Any]]) -> str:
@@ -76,6 +79,16 @@ def _parse(raw: str) -> WebAction | None:
     query = str(data.get("query") or "").strip()[:80]
     url = str(data.get("url") or "").strip()
     if action == "fetch":
+        raw_urls = data.get("urls")
+        urls: list[str] = []
+        for item in raw_urls if isinstance(raw_urls, list) else ():
+            candidate = str(item).strip()
+            if candidate.startswith(("http://", "https://")):
+                urls.append(candidate)
+            if len(urls) == 2:
+                break
+        if urls:
+            return WebAction("fetch", url=urls[0], urls=tuple(urls))
         return WebAction("fetch", url=url) if url.startswith(("http://", "https://")) else None
     if action == "search":
         return WebAction("search", query=query) if query else None

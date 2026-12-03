@@ -511,6 +511,94 @@ def test_fetch_limit_stops_further_reads(configured: None, monkeypatch: pytest.M
     assert [frame["action"] for frame in web_frames] == ["search", "fetch", "fetch"]
 
 
+def test_fetch_reads_two_links_in_one_round(
+    configured: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """模型一次给两条链接时并行读取：两篇都发帧、正文都进回答上下文。"""
+
+    actions = iter(
+        [
+            WebAction("search", query="英伟达 新闻"),
+            WebAction("fetch", urls=("https://a.example/1", "https://b.example/2")),
+            WebAction("none"),
+        ]
+    )
+
+    def fake_decide(messages: object, *, client: object, **_: object) -> WebAction:
+        return next(actions)
+
+    def fake_search(query: str, **_: object) -> WebSearchReport:
+        return _report()
+
+    def fake_fetch(url: str, *, settings: object, client: object = None) -> FetchResult:
+        mark = url.rsplit("/", 1)[-1]
+        return _fetch_result(url, title=f"页{mark}", markdown=f"正文-{mark}")
+
+    monkeypatch.setattr("lab.api.main.decide", fake_decide)
+    monkeypatch.setattr("lab.api.main.web_search", fake_search)
+    monkeypatch.setattr("lab.api.main.fetch_markdown", fake_fetch)
+    recorder = _RecordingClient()
+    frames = _sse_frames(
+        _client_with(recorder),
+        {
+            "messages": [{"role": "user", "content": "读这两篇最新的"}],
+            "web_search": True,
+            "stream": True,
+        },
+    )
+    web_frames = [frame for frame in frames if frame.get("type") == "web_search"]
+    assert [frame["action"] for frame in web_frames] == ["search", "fetch", "fetch"]
+    pages = [frame for frame in web_frames if frame["action"] == "fetch"]
+    assert sorted(frame["query"] for frame in pages) == [
+        "https://a.example/1",
+        "https://b.example/2",
+    ]
+    assert all(frame["chars"] == len("正文-1") for frame in pages)
+    prompt = "\n".join(str(message.get("content")) for message in recorder.prompts[-1])
+    assert "正文-1" in prompt
+    assert "正文-2" in prompt
+
+
+def test_fetched_page_reports_size_and_truncation(
+    configured: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """读取帧带上正文字数与截断标记，前端据此在块标题里提示。"""
+
+    actions = iter(
+        [
+            WebAction("search", query="英伟达 新闻"),
+            WebAction("fetch", url="https://a.example/1"),
+            WebAction("none"),
+        ]
+    )
+
+    def fake_decide(messages: object, *, client: object, **_: object) -> WebAction:
+        return next(actions)
+
+    def fake_search(query: str, **_: object) -> WebSearchReport:
+        return _report()
+
+    def fake_fetch(url: str, *, settings: object, client: object = None) -> FetchResult:
+        return FetchResult(
+            url=url, title="长页", markdown="x" * 5_000, bytes_read=5_000, truncated=True
+        )
+
+    monkeypatch.setattr("lab.api.main.decide", fake_decide)
+    monkeypatch.setattr("lab.api.main.web_search", fake_search)
+    monkeypatch.setattr("lab.api.main.fetch_markdown", fake_fetch)
+    frames = _sse_frames(
+        _client_with(_RecordingClient()),
+        {
+            "messages": [{"role": "user", "content": "读一下这篇"}],
+            "web_search": True,
+            "stream": True,
+        },
+    )
+    page = next(frame for frame in frames if frame.get("action") == "fetch")
+    assert page["chars"] == 5_000
+    assert page["truncated"] is True
+
+
 def test_gathered_line_lists_search_links_and_fetch_preview() -> None:
     """喂回决策模型的一行摘要：搜索给链接清单，读取给标题与正文开头。"""
 

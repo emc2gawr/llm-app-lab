@@ -124,6 +124,10 @@ export type WebSearchReport = {
   query: string
   results: WebSearchHit[]
   elapsedMs: number
+  /** 读取正文时是否被截断；搜索时为 false。 */
+  truncated: boolean
+  /** 读到的正文字符数；搜索时为 0。 */
+  chars: number
   error: string | null
 }
 
@@ -2064,6 +2068,8 @@ function readWebSearch(record: Record<string, unknown>): WebSearchReport {
     query: readString(record, "query"),
     results,
     elapsedMs: readNumber(record, "elapsed_ms"),
+    truncated: record.truncated === true,
+    chars: readNumber(record, "chars"),
     error: typeof error === "string" && error.length > 0 ? error : null,
   }
 }

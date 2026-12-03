@@ -146,6 +146,8 @@ class WebSearchOut(BaseModel):
     query: str = Field(description="实际搜索的词（最后一条用户消息，截断到 200 字）")
     results: list[WebSearchHit] = Field(default_factory=list)
     elapsed_ms: int = Field(default=0, ge=0)
+    truncated: bool = Field(default=False, description="读取正文时是否被截断（只对 fetch 有意义）")
+    chars: int = Field(default=0, ge=0, description="读到的正文字符数（只对 fetch 有意义）")
     error: str | None = Field(default=None, description="搜索失败原因；成功时为 null")
 
 
