@@ -109,6 +109,8 @@ curl -N --noproxy '*' http://127.0.0.1:8000/v1/chat/completions \
 
 **网页搜索**：对话档输入框旁边有个地球开关，打开后先让模型判断这一轮要不要联网：消息里带链接且问的是这个链接，就抓正文（`action=fetch`）；需要最新外部信息才搜关键词；能直接回答就不联网、不发搜索块。联网结果作为 system 上下文再让模型回答，过程在正文上方显示成可折叠块（和「思考」一样的形态）。网页内容按不可信数据处理：提示词明确要求忽略正文里的指令，防 Prompt Injection。搜索引擎用自托管的 SearXNG，结果条数 `WEB_SEARCH_LIMIT`（默认 8）。任务档把它拆成两个读工具：`web_search` 查关键词、`web_fetch` 抓指定 URL 的正文（HTML 走 trafilatura 提正文，PDF 走 pymupdf），`web_fetch` 默认免审批、只允许 http/https 且逐跳校验解析出的 IP（内网 / 环回地址直接拒绝，防 SSRF）。搜索失败不阻断回答：帧里带 `error`，模型照常答。没配 `WEB_SEARCH_BASE_URL` 时开关置灰、请求返回 409 `web_search_unavailable`。
 
+本地起法：`docker compose up -d` 一个 `searxng/searxng`，`settings.yml` 里开 `search.formats: [html, json]`、把 `outgoing.request_timeout` 压到 5s，并 `disable` 掉本机常 403/超时的引擎（google、bing、baidu、sogou 等），只留 startpage、mojeek、360search；给容器加 healthcheck 定时空查询预热，否则冷启动第一次搜索要等引擎初始化约 4s。`web_fetch` 走系统代理（`https_proxy`），本机直连境外站点常被拖到 20s 以上；搜索引擎结果页（`/search?q=`）会被直接拒绝，不让模型抓一页没正文的结果页浪费时间。
+
 **Agent**：`/v1/agent/chat` 走「决策轮非流式 + 总结轮流式」的循环。内置三个工具（计算、网关统计、记待办），配上知识库之后按需多注册两个（检索片段、取同页上下文），配了工作目录之后再多八个（列目录、读文件、按文件名搜、**按内容搜**、写、改、删，以及在沙箱里跑代码的 `run_code`）。
 
 `run_code` 让模型能进入「写 → 跑 → 读报错 → 改 → 再跑」的闭环：它把代码交给 `sandbox.py`，那里按「bubblewrap → Landlock → 不可用则拒绝」的顺序降级，两层都做写隔离并且默认断网（bwrap 用挂载命名空间，Landlock 用 `unshare -Urn`；断网要是不成，整次调用照样拒绝），rlimit 兜住 CPU 与内存，输出按「头 200 行 + 尾 100 行」裁剪（traceback 在尾部）。**两层全都没有时它拒绝执行，绝不悄悄退回「就在工作目录里直接跑」** —— 一次静默降级会让「有沙箱」这个前提从此不可信。`data` 里的 `sandbox` 字段记录这一轮实际用了哪一层。

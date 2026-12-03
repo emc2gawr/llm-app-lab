@@ -110,3 +110,10 @@ def test_fetch_error_status_is_reported() -> None:
 
     with pytest.raises(WebFetchFailed, match="404"):
         fetch.fetch_markdown("https://example.com/", settings=_settings(), client=_client(handler))
+
+
+def test_search_result_pages_are_rejected_before_fetching() -> None:
+    from lab.web.errors import WebFetchBlocked
+
+    with pytest.raises(WebFetchBlocked, match="搜索结果页"):
+        fetch.fetch_markdown("https://www.google.com/search?q=nvidia", settings=_settings())

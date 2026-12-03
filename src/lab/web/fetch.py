@@ -31,6 +31,34 @@ class FetchResult:
     truncated: bool
 
 
+_SERP_HOSTS = frozenset(
+    {
+        "www.google.com",
+        "news.google.com",
+        "www.google.com.hk",
+        "www.bing.com",
+        "cn.bing.com",
+        "www.baidu.com",
+        "duckduckgo.com",
+        "www.sogou.com",
+        "www.so.com",
+        "quark.sm.cn",
+        "yandex.com",
+    }
+)
+_SERP_PATH = re.compile(r"^/(search|s|web|url)(/|$)", re.IGNORECASE)
+
+
+def _assert_not_search_page(url: str) -> None:
+    """搜索结果的 HTML 大多是脚本渲染 + 反爬，抓下来既慢又没正文，直接引导换链接。"""
+    parts = urlsplit(url)
+    host = (parts.hostname or "").lower()
+    if host in _SERP_HOSTS and (_SERP_PATH.search(parts.path or "/") or parts.query):
+        raise WebFetchBlocked(
+            "这是搜索结果页，不是文章：请直接给目标网页链接，或改用搜索工具换关键词"
+        )
+
+
 def _forbidden(address: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
     if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
         address = address.ipv4_mapped
@@ -117,11 +145,14 @@ def fetch_markdown(
     client: httpx.Client | None = None,
 ) -> FetchResult:
     """抓取一个 URL 并提取正文；每一跳重定向都重新做 SSRF 校验。"""
+    _assert_not_search_page(url)
     max_bytes = settings.web_fetch_max_bytes
     own_client = client is None
     http = client or httpx.Client(
         timeout=settings.web_fetch_timeout_s,
-        trust_env=False,
+        # 走系统代理（https_proxy）：本机直连境外站点常被拖到 20s 以上，代理只要 0.3s。
+        # SSRF 校验在连接前完成，代理不改变目标地址。
+        trust_env=True,
         follow_redirects=False,
         headers={"User-Agent": _USER_AGENT},
     )

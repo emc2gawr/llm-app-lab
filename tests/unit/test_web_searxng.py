@@ -53,7 +53,9 @@ def test_search_caches_repeat_queries() -> None:
 
     def handler(request: httpx.Request) -> httpx.Response:
         calls.append(1)
-        return httpx.Response(200, json={"results": []})
+        return httpx.Response(
+            200, json={"results": [{"title": "甲", "url": "https://a.example/1", "content": "x"}]}
+        )
 
     searxng.clear_cache()
     settings = _settings()
@@ -61,6 +63,36 @@ def test_search_caches_repeat_queries() -> None:
     searxng.search("x", settings=settings, client=client)
     searxng.search("x", settings=settings, client=client)
     assert len(calls) == 1
+
+
+def test_empty_results_are_not_cached() -> None:
+    calls: list[int] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(1)
+        return httpx.Response(200, json={"results": [], "unresponsive_engines": []})
+
+    searxng.clear_cache()
+    settings = _settings()
+    client = _client(handler)
+    searxng.search("x", settings=settings, client=client)
+    searxng.search("x", settings=settings, client=client)
+    assert len(calls) == 2
+
+
+def test_all_engines_failing_is_reported_not_silently_empty() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "results": [],
+                "unresponsive_engines": [["google", "HTTP error 403"], ["bing", "timeout"]],
+            },
+        )
+
+    searxng.clear_cache()
+    with pytest.raises(WebSearchFailed, match="搜索引擎暂不可用"):
+        searxng.search("x", settings=_settings(), client=_client(handler))
 
 
 def test_search_without_base_url_raises_not_configured() -> None:

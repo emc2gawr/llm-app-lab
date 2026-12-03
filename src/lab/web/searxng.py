@@ -32,11 +32,12 @@ class WebResult:
 
 @dataclass(frozen=True, slots=True)
 class WebSearchReport:
-    """一次搜索的结果；空结果也算成功，由调用方决定怎么提示。"""
+    """一次搜索的结果；`failed_engines` 记录超时/被限流的引擎，空结果时用来区分原因。"""
 
     query: str
     results: tuple[WebResult, ...]
     elapsed_ms: int
+    failed_engines: tuple[str, ...] = ()
 
 
 _CACHE: OrderedDict[tuple[str, str, int, str], tuple[float, WebSearchReport]] = OrderedDict()
@@ -45,6 +46,12 @@ _LOCK = Lock()
 
 def _clean(text: str) -> str:
     return _SPACE.sub(" ", html.unescape(_TAG.sub(" ", text))).strip()
+
+
+def _failed_engines(payload: dict[str, object]) -> tuple[str, ...]:
+    raw = payload.get("unresponsive_engines")
+    items = raw if isinstance(raw, list) else []
+    return tuple(str(item[0]) for item in items if isinstance(item, list) and item)
 
 
 def _parse(payload: dict[str, object], query: str, limit: int, elapsed_ms: int) -> WebSearchReport:
@@ -66,7 +73,12 @@ def _parse(payload: dict[str, object], query: str, limit: int, elapsed_ms: int) 
         )
         if len(results) >= limit:
             break
-    return WebSearchReport(query=query, results=tuple(results), elapsed_ms=elapsed_ms)
+    return WebSearchReport(
+        query=query,
+        results=tuple(results),
+        elapsed_ms=elapsed_ms,
+        failed_engines=_failed_engines(payload),
+    )
 
 
 def _cached(key: tuple[str, str, int, str]) -> WebSearchReport | None:
@@ -155,5 +167,13 @@ def search(
     if not isinstance(payload, dict):
         raise WebSearchFailed("SearXNG 返回结构异常")
     report = _parse(payload, query, limit, elapsed_ms)
-    _store(key, report)
+    if report.results:
+        _store(key, report)
+        return report
+    if report.failed_engines:
+        raise WebSearchFailed(
+            "搜索引擎暂不可用（"
+            + "、".join(report.failed_engines[:3])
+            + " 超时或被限流），稍后重试或换个关键词"
+        )
     return report

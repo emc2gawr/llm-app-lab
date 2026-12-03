@@ -41,7 +41,16 @@ def build_web_tool_specs(settings: Settings) -> list[ToolSpec]:
         if not url.strip():
             return ToolResult(ok=False, error="url 不能为空")
         try:
-            page = await asyncio.to_thread(fetch_markdown, url, settings=settings)
+            page = await asyncio.wait_for(
+                asyncio.to_thread(fetch_markdown, url, settings=settings),
+                timeout=settings.web_fetch_timeout_s + 3,
+            )
+        except TimeoutError:
+            return ToolResult(
+                ok=False,
+                error=f"网页读取超时（{settings.web_fetch_timeout_s:.0f} 秒），换一个链接或直接回答",
+                data={"url": url},
+            )
         except WebError as exc:
             return ToolResult(ok=False, error=f"网页读取失败：{exc}", data={"url": url})
         content = page.markdown

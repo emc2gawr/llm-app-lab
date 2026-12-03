@@ -354,7 +354,21 @@ async def _run_web_action(
         return web, _web_search_context(web)
     started = time.perf_counter()
     try:
-        page = await run_in_threadpool(fetch_markdown, action.url, settings=settings)
+        page = await asyncio.wait_for(
+            run_in_threadpool(fetch_markdown, action.url, settings=settings),
+            timeout=settings.web_fetch_timeout_s + 3,
+        )
+    except TimeoutError:
+        return (
+            WebSearchOut(
+                action="fetch",
+                query=action.url,
+                results=[],
+                elapsed_ms=0,
+                error=f"网页读取超时（{settings.web_fetch_timeout_s:.0f} 秒）",
+            ),
+            None,
+        )
     except WebError as exc:
         web = WebSearchOut(
             action="fetch", query=action.url, results=[], elapsed_ms=0, error=str(exc)

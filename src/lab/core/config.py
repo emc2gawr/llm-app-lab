@@ -151,7 +151,7 @@ class Settings(BaseSettings):
     # 对话模式一次搜几条：8 条够模型挑，又不至于把 prompt 塞满。
     web_search_limit: int = Field(8, ge=1, le=20, alias="WEB_SEARCH_LIMIT")
     web_search_language: str = Field("zh-CN", alias="WEB_SEARCH_LANGUAGE")
-    web_search_timeout_s: float = Field(15.0, gt=0, alias="WEB_SEARCH_TIMEOUT_S")
+    web_search_timeout_s: float = Field(10.0, gt=0, alias="WEB_SEARCH_TIMEOUT_S")
     web_fetch_timeout_s: float = Field(20.0, gt=0, alias="WEB_FETCH_TIMEOUT_S")
     # 抓取上限：响应最多收 2MB，正文最多 2 万字符，超了截断并标注。
     web_fetch_max_bytes: int = Field(2_000_000, ge=1024, alias="WEB_FETCH_MAX_BYTES")
