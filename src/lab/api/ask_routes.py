@@ -152,10 +152,11 @@ def register_ask_routes(app: FastAPI) -> None:
         outcome = None
         if payload.rerank:
             outcome = await reranker(search_question, raw, top_n=resolved_top_k)
-        hits = list(outcome.hits) if outcome is not None else raw[:resolved_top_k]
         # 5.1) 收拢到最相关的文档：跨文档噪声是「有命中却答不出」的主因。
+        # 先收拢再截断：精排降级时 `raw` 是整个候选池，按 top_k 提前截断会丢掉只差一名的切片。
+        candidates = list(outcome.hits) if outcome is not None else list(raw)
         hits = focus_hits(
-            hits,
+            candidates,
             max_docs=settings.rag_focus_docs,
             max_chunks=settings.rag_focus_chunks,
         )
