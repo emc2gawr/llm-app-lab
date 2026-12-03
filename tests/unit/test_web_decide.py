@@ -25,6 +25,18 @@ class _FakeClient:
         )
 
 
+class _CapturingClient(_FakeClient):
+    """记住每次决策请求的 prompt，用来断言喂给模型的链接清单。"""
+
+    def __init__(self, reply: str) -> None:
+        super().__init__(reply)
+        self.prompts: list[list[dict[str, Any]]] = []
+
+    def complete(self, prompt: Any, **kwargs: Any) -> LLMResponse:
+        self.prompts.append([dict(message) for message in prompt])
+        return super().complete(prompt, **kwargs)
+
+
 class _BoomClient:
     def complete(self, prompt: Any, **kwargs: Any) -> LLMResponse:
         raise RuntimeError("上游不可用")
@@ -82,3 +94,15 @@ def test_empty_messages_never_search() -> None:
     client = _FakeClient('{"action": "search", "query": "x"}')
     assert decide([], client=cast(LLMClient, client)) == WebAction("none")
     assert client.calls == 0
+
+
+def test_decision_input_lists_links_the_model_may_fetch() -> None:
+    client = _CapturingClient('{"action": "fetch", "url": "https://a.example/1"}')
+    action = decide(
+        _messages("英伟达今天有什么新闻"),
+        client=cast(LLMClient, client),
+        gathered=["搜索「英伟达 新闻」：\n- 甲 | https://a.example/1 | 摘要一"],
+    )
+    assert action == WebAction("fetch", url="https://a.example/1")
+    assert "fetch" in str(client.prompts[0][0]["content"])
+    assert "https://a.example/1" in str(client.prompts[0][1]["content"])

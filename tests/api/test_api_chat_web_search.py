@@ -9,7 +9,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 from lab.api.deps import get_client, get_usage_ledger
-from lab.api.main import _search_query, create_app
+from lab.api.main import _gathered_line, _search_query, create_app
+from lab.api.schemas import WebSearchHit, WebSearchOut
 from lab.core.config import Settings
 from lab.core.cost import Usage
 from lab.core.usage import UsageLedger
@@ -391,3 +392,145 @@ def test_multi_step_stops_on_repeated_action(
     )
     assert resp.status_code == 200
     assert resp.json()["web_search"]["query"] == "同一个词"
+
+
+def _fetch_result(url: str, title: str = "甲页", markdown: str = "正文内容") -> FetchResult:
+    return FetchResult(
+        url=url, title=title, markdown=markdown, bytes_read=len(markdown), truncated=False
+    )
+
+
+def test_search_then_fetch_reads_one_result_page(
+    configured: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """搜到结果后模型可以挑一条读正文：search 帧在前、fetch 帧在后，正文进上下文。"""
+
+    actions = iter(
+        [
+            WebAction("search", query="英伟达 新闻"),
+            WebAction("fetch", url="https://a.example/1"),
+            WebAction("none"),
+        ]
+    )
+
+    def fake_decide(messages: object, *, client: object, **_: object) -> WebAction:
+        return next(actions)
+
+    monkeypatch.setattr("lab.api.main.decide", fake_decide)
+    monkeypatch.setattr("lab.api.main.web_search", lambda *args, **kwargs: _report())
+
+    fetched: list[str] = []
+
+    def fake_fetch(url: str, *, settings: object, client: object = None) -> FetchResult:
+        fetched.append(url)
+        return _fetch_result(url, markdown="英伟达今天发布新品，正文细节。")
+
+    monkeypatch.setattr("lab.api.main.fetch_markdown", fake_fetch)
+    fake = _RecordingClient()
+    frames = _sse_frames(
+        _client_with(fake),
+        {
+            "messages": [{"role": "user", "content": "英伟达今天有什么新闻"}],
+            "web_search": True,
+            "stream": True,
+        },
+    )
+    web_frames = [frame for frame in frames if frame.get("type") == "web_search"]
+    assert [frame["action"] for frame in web_frames] == ["search", "fetch"]
+    assert web_frames[1]["results"][0]["url"] == "https://a.example/1"
+    assert fetched == ["https://a.example/1"]
+    assert any("英伟达今天发布新品" in str(item.get("content")) for item in fake.prompts[0])
+
+
+def test_fetch_of_a_link_not_from_results_is_ignored(
+    configured: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """模型编了一个没出现过的链接：不读、不联网，直接拿现有资料回答。"""
+
+    monkeypatch.setattr(
+        "lab.api.main.decide",
+        lambda messages, *, client, **_: WebAction("fetch", url="https://evil.example/x"),
+    )
+
+    def boom(*args: object, **kwargs: object) -> FetchResult:
+        raise AssertionError("不该读取没有来源的链接")
+
+    monkeypatch.setattr("lab.api.main.fetch_markdown", boom)
+    resp = _client_with(_RecordingClient()).post(
+        "/v1/chat/completions",
+        json={
+            "messages": [{"role": "user", "content": "英伟达今天有什么新闻"}],
+            "web_search": True,
+        },
+    )
+    assert resp.status_code == 200
+    assert resp.json()["web_search"] is None
+    assert resp.json()["choices"][0]["message"]["content"] == "答案[1]"
+
+
+def test_fetch_limit_stops_further_reads(configured: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    """读满上限后模型再要链接也不读，直接进入回答。"""
+
+    actions = iter(
+        [
+            WebAction("search", query="多链接"),
+            WebAction("fetch", url="https://a.example/1"),
+            WebAction("fetch", url="https://a.example/2"),
+            WebAction("fetch", url="https://a.example/3"),
+        ]
+    )
+
+    def fake_decide(messages: object, *, client: object, **_: object) -> WebAction:
+        return next(actions)
+
+    def fake_search(query: str, **_: object) -> WebSearchReport:
+        return WebSearchReport(
+            query=query,
+            results=tuple(
+                WebResult(title=f"t{i}", url=f"https://a.example/{i}", snippet="s")
+                for i in (1, 2, 3)
+            ),
+            elapsed_ms=1,
+        )
+
+    monkeypatch.setattr("lab.api.main.decide", fake_decide)
+    monkeypatch.setattr("lab.api.main.web_search", fake_search)
+    monkeypatch.setattr(
+        "lab.api.main.fetch_markdown",
+        lambda url, *, settings, client=None: _fetch_result(url),
+    )
+    frames = _sse_frames(
+        _client_with(_RecordingClient()),
+        {
+            "messages": [{"role": "user", "content": "查一下多个来源"}],
+            "web_search": True,
+            "stream": True,
+        },
+    )
+    web_frames = [frame for frame in frames if frame.get("type") == "web_search"]
+    assert [frame["action"] for frame in web_frames] == ["search", "fetch", "fetch"]
+
+
+def test_gathered_line_lists_search_links_and_fetch_preview() -> None:
+    """喂回决策模型的一行摘要：搜索给链接清单，读取给标题与正文开头。"""
+
+    search = WebSearchOut(
+        action="search",
+        query="英伟达",
+        results=[WebSearchHit(title="甲", url="https://a.example/1", snippet="摘要一")],
+    )
+    line = _gathered_line(search)
+    assert "英伟达" in line
+    assert "https://a.example/1" in line
+    assert "摘要一" in line
+
+    page = WebSearchOut(
+        action="fetch",
+        query="https://a.example/1",
+        results=[WebSearchHit(title="甲页", url="https://a.example/1", snippet="正文开头")],
+    )
+    assert "已读取 甲页" in _gathered_line(page)
+    assert "正文开头" in _gathered_line(page)
+
+    empty = WebSearchOut(action="fetch", query="https://a.example/2", results=[])
+    assert "https://a.example/2" in _gathered_line(empty)

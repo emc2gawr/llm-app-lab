@@ -20,12 +20,17 @@ _ACTIONS = ("none", "search", "fetch")
 _URL_RE = re.compile(r"https?://[^\s<>\"'）)]+")
 _DECISION_PROMPT = (
     "判断回答最后一条用户消息是否还需要联网，只输出 JSON，不要解释：\n"
-    '- 还需要最新消息、价格、版本号、实时数据等外部信息 → {"action":"search","query":"<简短搜索词>"}\n'
-    '- 需要读某个具体链接的正文 → {"action":"fetch","url":"<链接>"}\n'
-    '- 用户明确让你查、搜、找最新消息 → {"action":"search","query":"<搜索词>"}，别凭记忆答\n'
-    '- 已有资料够用、或常识/写作/代码/闲聊能直接回答 → {"action":"none"}\n'
+    '你有两个动作：{"action":"search","query":"<简短搜索词>"} 搜网页；'
+    '{"action":"fetch","url":"<链接>"} 读某个链接的正文。\n'
+    "- 用户明确让你查、搜、找最新消息 → search，别凭记忆答\n"
+    "- 需要最新消息、价格、版本号、实时数据等外部信息 → search\n"
+    "- 搜到的摘要不足以回答、要看正文 → fetch 一条最相关的链接；"
+    "url 只能从「已经联网拿到」里列出的链接或用户消息里的链接中选，不要编造\n"
+    "- 用户给了具体链接、问的就是这个链接 → fetch\n"
+    "- 已有资料够用、或常识/写作/代码/闲聊能直接回答 → none\n"
     "先用一两句话想清楚还缺什么，再给结论；query 写关键词而不是整句指令；"
-    "不要重复已经搜过的词；资料够用就输出 none；除了 JSON 不要输出任何字符。"
+    "不要重复已经搜过的词，不要重复读同一个链接；资料够用就输出 none；"
+    "除了 JSON 不要输出任何字符。"
 )
 
 
@@ -95,7 +100,8 @@ def _decision_input(
     if gathered:
         lines = "\n".join(gathered[-4:])
         content += (
-            f"\n\n已经联网拿到（不要重复这些；最多还能联网 {max(0, remaining - 1)} 次）：\n{lines}"
+            f"\n\n已经联网拿到（下面列出的链接可以直接 fetch 读正文；不要重复这些）：\n{lines}"
+            f"\n\n最多还能联网 {max(0, remaining - 1)} 次"
         )
     return content
 

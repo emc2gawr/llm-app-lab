@@ -158,8 +158,10 @@ class Settings(BaseSettings):
     web_fetch_max_chars: int = Field(20_000, ge=1000, alias="WEB_FETCH_MAX_CHARS")
     # 打开对话开关后先让模型判断要不要联网；关掉则回到「开了必搜」。
     web_search_decide: bool = Field(True, alias="WEB_SEARCH_DECIDE")
-    # 对话模式最多联网几轮（模型可以连着搜/读几次再回答）：3 轮够查证，再多就是在绕圈。
-    web_search_max_steps: int = Field(3, ge=1, le=6, alias="WEB_SEARCH_MAX_STEPS")
+    # 对话模式最多联网几轮（模型可以连着搜/读几次再回答）：4 轮够「搜 → 读 → 再搜」。
+    web_search_max_steps: int = Field(4, ge=1, le=8, alias="WEB_SEARCH_MAX_STEPS")
+    # 一轮里最多读几个链接：摘要不够时由模型自己挑；2 个够交叉验证，再多响应会拖长。
+    web_search_max_fetches: int = Field(2, ge=0, le=5, alias="WEB_SEARCH_MAX_FETCHES")
 
     # 留空 = 完全不校验；填了就必须带 X-API-Token。
     # 用 SecretStr：不会出现在 repr / 日志 / 报错信息里。
