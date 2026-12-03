@@ -331,6 +331,34 @@ async def test_save_existing_deletes_previous_messages_first() -> None:
     assert [row.content for row in handle.raw.added] == ["只有一条"]
 
 
+async def test_save_identical_content_keeps_updated_at() -> None:
+    # 打开旧会话时前端会顺手存一次；内容没变就不该把它顶到「今天」。
+    conversation = _conversation(title="同一个标题")
+    existing = [
+        SimpleNamespace(id=1, role="user", content="问", meta=None),
+        SimpleNamespace(id=2, role="assistant", content="答", meta={"incomplete": False}),
+    ]
+    # 第一条 execute 是咨询锁（假 session 按顺序消费结果），第二条才是查现有消息。
+    handle = _session(get_map={_CID: conversation}, results=[_Result(), _Result(scalars=existing)])
+
+    saved = await store.save_conversation(
+        handle.sess,
+        _CID,
+        title="同一个标题",
+        model=None,
+        messages=[
+            {"role": "user", "content": "问", "meta": None},
+            {"role": "assistant", "content": "答", "meta": {"incomplete": False}},
+        ],
+    )
+
+    assert saved is conversation
+    assert conversation.updated_at == _NOW
+    # 没有 DELETE、也没有重新插入
+    assert all("DELETE" not in str(statement) for statement in handle.raw.statements)
+    assert handle.raw.added == []
+
+
 async def test_save_with_no_messages_keeps_conversation() -> None:
     # 允许存一个空会话：用户点了「新建对话」还没说话就刷新了页面。
     # 这不是错误状态，只是没有内容。

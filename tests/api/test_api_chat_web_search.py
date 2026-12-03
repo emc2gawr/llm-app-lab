@@ -38,7 +38,7 @@ class _RecordingClient:
         thinking: bool | None = None,
     ) -> LLMResponse:
         assert isinstance(prompt, list)
-        if str(prompt[0].get("content", "")).startswith("判断回答最后一条用户消息是否需要联网"):
+        if str(prompt[0].get("content", "")).startswith("判断回答最后一条用户消息是否"):
             return LLMResponse(
                 content='{"action": "search", "query": "物理题"}',
                 model="deepseek-flash",
@@ -138,10 +138,11 @@ def test_non_stream_returns_search_results_and_injects_them(
         "https://a.example/1",
         "https://b.example/2",
     ]
-    # 注入的 system 消息在用户提问之前，并带上序号。
+    # 注入的 system 消息在用户提问之前，且不再要求 [n] 编号引用。
     prompt = fake.prompts[0]
     assert prompt[0]["role"] == "system"
-    assert "[1] 甲" in prompt[0]["content"]
+    assert "来源：甲" in prompt[0]["content"]
+    assert "不要在回答里输出 [1]" in prompt[0]["content"]
     assert prompt[-1]["role"] == "user"
 
 
@@ -222,7 +223,7 @@ def test_search_query_keeps_a_plain_question() -> None:
 
 
 def test_decision_none_skips_search(configured: None, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("lab.api.main.decide", lambda messages, *, client: WebAction("none"))
+    monkeypatch.setattr("lab.api.main.decide", lambda messages, *, client, **_: WebAction("none"))
     fake = _RecordingClient()
     resp = _client_with(fake).post(
         "/v1/chat/completions",
@@ -237,7 +238,7 @@ def test_decision_none_skips_search(configured: None, monkeypatch: pytest.Monkey
 def test_decision_none_sends_no_frame_in_stream(
     configured: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr("lab.api.main.decide", lambda messages, *, client: WebAction("none"))
+    monkeypatch.setattr("lab.api.main.decide", lambda messages, *, client, **_: WebAction("none"))
     frames = _sse_frames(
         _client_with(_RecordingClient()),
         {
@@ -254,7 +255,7 @@ def test_decision_fetch_reads_the_link_as_untrusted_context(
 ) -> None:
     monkeypatch.setattr(
         "lab.api.main.decide",
-        lambda messages, *, client: WebAction("fetch", url="https://prts.wiki/w/x"),
+        lambda messages, *, client, **_: WebAction("fetch", url="https://prts.wiki/w/x"),
     )
 
     def fake_fetch(url: str, *, settings: object, client: object = None) -> FetchResult:
@@ -290,7 +291,7 @@ def test_fetch_blocked_does_not_block_the_answer(
 ) -> None:
     monkeypatch.setattr(
         "lab.api.main.decide",
-        lambda messages, *, client: WebAction("fetch", url="http://10.0.0.1/admin"),
+        lambda messages, *, client, **_: WebAction("fetch", url="http://10.0.0.1/admin"),
     )
 
     def boom(url: str, *, settings: object, client: object = None) -> FetchResult:
@@ -314,7 +315,7 @@ def test_fetch_blocked_does_not_block_the_answer(
 def test_decision_failure_falls_back_to_search(
     configured: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    def boom(messages: object, *, client: object) -> WebAction:
+    def boom(messages: object, *, client: object, **_: object) -> WebAction:
         raise RuntimeError("决策模型不可用")
 
     monkeypatch.setattr("lab.api.main.decide", boom)
@@ -325,3 +326,68 @@ def test_decision_failure_falls_back_to_search(
     )
     assert resp.status_code == 200
     assert resp.json()["web_search"]["query"] == "物理题"
+
+
+def test_multi_step_search_until_the_model_stops(
+    configured: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """模型可以连着搜几次：每一步都注入上下文，帧按顺序发；说 none 就停。"""
+
+    actions = iter(
+        [
+            WebAction("search", query="英伟达 新闻"),
+            WebAction("search", query="英伟达 财报"),
+            WebAction("none"),
+        ]
+    )
+
+    def fake_decide(messages: object, *, client: object, **_: object) -> WebAction:
+        return next(actions)
+
+    def fake_search(query: str, **_: object) -> WebSearchReport:
+        return WebSearchReport(
+            query=query,
+            results=(
+                WebResult(title=f"关于{query}", url=f"https://example.com/{query}", snippet="x"),
+            ),
+            elapsed_ms=5,
+        )
+
+    monkeypatch.setattr("lab.api.main.decide", fake_decide)
+    monkeypatch.setattr("lab.api.main.web_search", fake_search)
+    frames = _sse_frames(
+        _client_with(_RecordingClient()),
+        {
+            "messages": [{"role": "user", "content": "英伟达最近怎么了"}],
+            "web_search": True,
+            "stream": True,
+        },
+    )
+    search_frames = [frame for frame in frames if frame.get("type") == "web_search"]
+    assert [frame["query"] for frame in search_frames] == ["英伟达 新闻", "英伟达 财报"]
+    assert any(frame.get("choices") for frame in frames)
+
+
+def test_multi_step_stops_on_repeated_action(
+    configured: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """模型反复要搜同一个词时不再执行第二轮，避免绕圈。"""
+
+    def fake_decide(messages: object, *, client: object, **_: object) -> WebAction:
+        return WebAction("search", query="同一个词")
+
+    monkeypatch.setattr("lab.api.main.decide", fake_decide)
+    monkeypatch.setattr(
+        "lab.api.main.web_search",
+        lambda query, **_: WebSearchReport(
+            query=query,
+            results=(WebResult(title="t", url="https://example.com", snippet="s"),),
+            elapsed_ms=1,
+        ),
+    )
+    resp = _client_with(_RecordingClient()).post(
+        "/v1/chat/completions",
+        json={"messages": [{"role": "user", "content": "查个东西"}], "web_search": True},
+    )
+    assert resp.status_code == 200
+    assert resp.json()["web_search"]["query"] == "同一个词"

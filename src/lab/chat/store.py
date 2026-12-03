@@ -114,6 +114,18 @@ async def get_conversation(
     return conversation, messages
 
 
+def _same_messages(existing: list[Any], incoming: list[dict[str, Any]]) -> bool:
+    """内容是否一字不差；只比 role/content/meta，不比 id 与时间。"""
+    if len(existing) != len(incoming):
+        return False
+    for row, item in zip(existing, incoming, strict=True):
+        if row.role != item["role"] or row.content != item["content"]:
+            return False
+        if (row.meta or None) != (item.get("meta") or None):
+            return False
+    return True
+
+
 async def save_conversation(
     session: AsyncSession,
     conversation_id: uuid.UUID,
@@ -144,6 +156,23 @@ async def save_conversation(
         )
         session.add(conversation)
     else:
+        # 打开旧会话时前端会顺手存一次；内容没变就不动 `updated_at`，
+        # 否则侧栏那一通对话会被顶到「今天」，看起来像刚聊过。
+        unchanged = conversation.title == title and conversation.model == model
+        if unchanged:
+            existing = list(
+                (
+                    await session.execute(
+                        select(ChatMessage)
+                        .where(ChatMessage.conversation_id == conversation_id)
+                        .order_by(ChatMessage.id)
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            if _same_messages(existing, messages):
+                return conversation
         conversation.title = title
         conversation.model = model
         conversation.updated_at = now
