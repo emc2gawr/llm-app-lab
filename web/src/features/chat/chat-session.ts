@@ -7,8 +7,9 @@ import {
   type AgentApprovalOutcome,
   type AgentStopReason,
   type ConversationDetail,
+  type WebSearchHit,
 } from "@/lib/api"
-import type { ChatTurn, ToolStep, TurnMeta } from "@/features/chat/use-chat"
+import type { ChatPart, ChatTurn, ToolStep, TurnMeta } from "@/features/chat/use-chat"
 
 /** 标题用首条提问的前这么多字。侧栏一行放得下，再长也没意义。 */
 const TITLE_CHARS = 30
@@ -102,6 +103,93 @@ function readStep(raw: unknown): ToolStep | undefined {
  */
 const THINKING_LIMIT = 20_000
 
+/** 片段落库时的体积上限：思考留尾部，联网只留前几条结果与短摘要，别让一条消息把 JSONB 顶大。 */
+const PART_TEXT_LIMIT = 8_000
+const PART_RESULTS_LIMIT = 10
+const PART_SNIPPET_LIMIT = 200
+
+/** 这一轮的可见片段 → 可落库的 JSON；思考留结论，联网块保留动作、耗时与截断信息。 */
+function packParts(parts: ChatPart[] | undefined): Record<string, unknown>[] | undefined {
+  if (!parts || parts.length === 0) {
+    return undefined
+  }
+  return parts.map((part) =>
+    part.kind === "thinking"
+      ? { kind: "thinking", text: part.text.slice(-PART_TEXT_LIMIT) }
+      : {
+          kind: "search",
+          report: {
+            action: part.report.action,
+            query: part.report.query.slice(0, 200),
+            results: part.report.results.slice(0, PART_RESULTS_LIMIT).map((hit) => ({
+              title: hit.title.slice(0, 120),
+              url: hit.url,
+              snippet: hit.snippet.slice(0, PART_SNIPPET_LIMIT),
+            })),
+            elapsedMs: part.report.elapsedMs,
+            truncated: part.report.truncated,
+            chars: part.report.chars,
+            error: part.report.error ? part.report.error.slice(0, 300) : null,
+          },
+        }
+  )
+}
+
+function readHit(raw: unknown): WebSearchHit | undefined {
+  if (!raw || typeof raw !== "object") {
+    return undefined
+  }
+  const record = raw as Record<string, unknown>
+  const url = asString(record.url)
+  if (!url) {
+    return undefined
+  }
+  return { title: asString(record.title) ?? url, url, snippet: asString(record.snippet) ?? "" }
+}
+
+/** 库里的片段 → `ChatPart`；认不出的一律丢掉，别让一条坏数据把整轮渲染拖垮。 */
+function readPart(raw: unknown): ChatPart | undefined {
+  if (!raw || typeof raw !== "object") {
+    return undefined
+  }
+  const record = raw as Record<string, unknown>
+  if (record.kind === "thinking") {
+    const text = asString(record.text)
+    return text ? { kind: "thinking", text } : undefined
+  }
+  if (record.kind === "search") {
+    const report = record.report
+    if (!report || typeof report !== "object") {
+      return undefined
+    }
+    const saved = report as Record<string, unknown>
+    const results = Array.isArray(saved.results)
+      ? saved.results.map(readHit).filter((hit): hit is WebSearchHit => hit !== undefined)
+      : []
+    return {
+      kind: "search",
+      report: {
+        action: saved.action === "fetch" ? "fetch" : "search",
+        query: asString(saved.query) ?? "",
+        results,
+        elapsedMs: asNumber(saved.elapsedMs) ?? 0,
+        truncated: saved.truncated === true,
+        chars: asNumber(saved.chars) ?? 0,
+        error: asString(saved.error) ?? null,
+      },
+    }
+  }
+  return undefined
+}
+
+function readParts(raw: unknown): ChatPart[] | undefined {
+  if (!Array.isArray(raw)) {
+    return undefined
+  }
+  const parts = raw.map(readPart).filter((part): part is ChatPart => part !== undefined)
+  return parts.length > 0 ? parts : undefined
+}
+
 const APPROVAL_OUTCOMES: readonly AgentApprovalOutcome[] = [
   "allowed-once",
   "rejected",
@@ -190,6 +278,10 @@ function readMeta(raw: Record<string, unknown> | null): TurnMeta | undefined {
   if (todos.length > 0) {
     meta.todos = todos
   }
+  const parts = readParts(raw.parts)
+  if (parts) {
+    meta.parts = parts
+  }
   const usage = raw.usage
   if (usage && typeof usage === "object") {
     const record = usage as Record<string, unknown>
@@ -228,6 +320,9 @@ export function fromDetail(detail: ConversationDetail): ChatTurn[] {
       if (meta.reasoning) {
         turn.reasoning = meta.reasoning
       }
+      if (meta.parts) {
+        turn.parts = meta.parts
+      }
     }
     return turn
   })
@@ -238,12 +333,16 @@ export function fromDetail(detail: ConversationDetail): ChatTurn[] {
  */
 function buildMeta(turn: ChatTurn): Record<string, unknown> | null {
   const reasoning = turn.role === "assistant" ? (turn.reasoning ?? "").trim() : ""
-  if (!turn.meta && reasoning.length === 0) {
+  const parts = turn.role === "assistant" ? packParts(turn.parts) : undefined
+  if (!turn.meta && reasoning.length === 0 && !parts) {
     return null
   }
   const meta = turn.meta ? { ...(turn.meta as unknown as Record<string, unknown>) } : {}
   if (reasoning.length > 0) {
     meta.reasoning = reasoning.slice(-THINKING_LIMIT)
+  }
+  if (parts) {
+    meta.parts = parts
   }
   return meta
 }
