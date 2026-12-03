@@ -4,7 +4,7 @@
  * 流式的三个坑：`: ping` 心跳行必须跳过（`JSON.parse("ping")` 会抛）、请求号只在响应头 `X-Request-ID`、中途停止要 `AbortController` 并保留已收文本。
  */
 
-import { lazy, Suspense, useEffect, useRef, useState } from "react"
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react"
 import {
   ArrowUpIcon,
   BrainIcon,
@@ -108,6 +108,20 @@ export function ChatPage() {
   const listRef = useRef<HTMLDivElement | null>(null)
   /** 用户是否贴着底部。往上翻看旧消息时，新字进来不该把他拽回底部。 */
   const stickToBottom = useRef(true)
+  // 悬浮输入区的实际高度：待办条展开、错误条出现都会改变它，写死 padding 必然对不上。
+  const composerObserver = useRef<ResizeObserver | null>(null)
+  const [composerHeight, setComposerHeight] = useState(0)
+  const measureComposer = useCallback((node: HTMLDivElement | null) => {
+    composerObserver.current?.disconnect()
+    composerObserver.current = null
+    if (node === null) {
+      return
+    }
+    const observer = new ResizeObserver(() => setComposerHeight(node.offsetHeight))
+    observer.observe(node)
+    composerObserver.current = observer
+    setComposerHeight(node.offsetHeight)
+  }, [])
 
   // 新内容到达时贴住底部 —— 但只在用户本来就贴着底部时。这里只写 DOM（scrollTop）不 setState，所以不受 set-state-in-effect 影响。
   useEffect(() => {
@@ -226,7 +240,7 @@ export function ChatPage() {
               // 把 Textarea 自带的 field 表面整个盖掉：输入框已经在圆角矩形里，里面不该再有自己的一层底色和圆角。
               // `dark:bg-transparent` 不能省 —— 基件里写的是 `dark:bg-foreground/[0.06]`（深色下的近白色 6% 底），
               // 只盖 `bg-transparent` 挡不住它（`dark:` 变体在同一属性上优先级更高），深色里会浮出一层浅色块。
-              "max-h-40 min-h-0 resize-none rounded-none border-0 bg-transparent px-4 pt-3.5 pb-0",
+              "max-h-56 min-h-[96px] resize-none rounded-none border-0 bg-transparent px-4 pt-3.5 pb-0",
               "text-[13.5px] leading-relaxed caret-blue-500 shadow-none dark:caret-blue-400",
               "placeholder:text-muted-foreground/60",
               "hover:bg-transparent focus-visible:bg-transparent focus-visible:ring-0",
@@ -339,8 +353,8 @@ export function ChatPage() {
             onScroll={handleScroll}
           >
             <div
-              className="mx-auto flex max-w-full flex-col gap-6 px-6 pt-6 pb-40"
-              style={{ width: columnWidth }}
+              className="mx-auto flex max-w-full flex-col gap-6 px-6 pt-6"
+              style={{ width: columnWidth, paddingBottom: composerHeight + 40 }}
             >
               {turns.map((turn, index) => (
                 <TurnRow
@@ -371,13 +385,16 @@ export function ChatPage() {
 
           {/* 渐变遮罩：让消息在输入框上方**淡出**而不是被硬切一刀。
               `pointer-events-none` 是必须的 —— 否则它会把这一条上的滚动/选中
-              全吃掉（它盖在滚动区上）。 */}
-          <div className="pointer-events-none absolute inset-x-0 bottom-0 h-32 bg-gradient-to-t from-background via-background/90 to-transparent" />
+              全吃掉（它盖在滚动区上）。高度跟着输入区走（待办展开、错误条都会把它撑高）。 */}
+          <div className="pointer-events-none absolute inset-x-0 bottom-0 h-48 bg-gradient-to-t from-background via-background/90 to-transparent" />
 
           {/* 贴底悬浮层：只有"有内容"时才这样。空态输入框跟着问候语走。 */}
-          <div className="composer-dock absolute inset-x-0 bottom-0">
+          <div
+            ref={measureComposer}
+            className="composer-dock absolute inset-x-0 bottom-0"
+          >
             <div
-              className="mx-auto max-w-full px-6 pb-4"
+              className="mx-auto max-w-full px-6 pt-4 pb-4"
               style={{ width: columnWidth }}
             >
               {composer}
