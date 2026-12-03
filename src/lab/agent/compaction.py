@@ -40,8 +40,8 @@ DEFAULT_CHAT_CONTEXT_TOKENS: Final[int] = 256_000
 #: 每条消息除正文外的固定开销（role 标记、分隔符），4 是 OpenAI 格式的经验值。
 _MESSAGE_OVERHEAD_TOKENS: Final[int] = 4
 
-#: 摘要本身的输出上限（token）。
-SUMMARY_MAX_TOKENS: Final[int] = 700
+#: 摘要本身的输出上限（token）：提示词要求 ≤4000 字，中文按约 1 字 1 token 留余量。
+SUMMARY_MAX_TOKENS: Final[int] = 6_000
 
 #: 摘要正文超过这个字符数就截断（防模型不听话写一大篇）。
 SUMMARY_MAX_CHARS: Final[int] = 6_000
@@ -64,7 +64,7 @@ _SUMMARY_PROMPT: Final[str] = (
     "5. 还没解决的问题、下一步打算做什么；\n"
     "6. 记录里如果有待办清单（todo_write 的结果），把还没完成的项原样抄下来。\n"
     "不要保留：完整的文件内容、完整的工具输出、重复的尝试过程、任何客套话。\n"
-    "直接给出摘要正文，不要写「好的」「以下是摘要」这类开场白，控制在 500 字以内。\n"
+    "直接给出摘要正文，不要写「好的」「以下是摘要」这类开场白，控制在 4000 字以内。\n"
     "\n"
     "===== 记录开始 =====\n"
 )
