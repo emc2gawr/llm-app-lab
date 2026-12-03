@@ -368,38 +368,66 @@ async def _execute_action(
     return web, _web_fetch_context(action.url, page)
 
 
-async def _run_web_actions(
+async def _iter_web_actions(
     messages: list[dict[str, Any]],
     *,
     settings: Settings,
     client: LLMClient,
-) -> tuple[list[WebSearchOut], list[dict[str, Any]]]:
-    """由模型逐轮决定联网，最多 `web_search_max_steps` 轮；返回每轮结果与注入了上下文的 messages。"""
+    state: dict[str, Any],
+) -> AsyncIterator[tuple[str, Any]]:
+    """逐轮让模型判断联网，产出 ("think", 增量) 与 ("search", 结果)。
+
+    决策调用在线程池里跑，思考增量经事件循环回传，因此帧能随到随发、不必等整轮跑完；
+    联网后的 messages 与结果写回 `state`，供回答阶段接着用。
+    """
     if not settings.web_search_configured:
         raise WebSearchNotConfigured(
             "没有配置 WEB_SEARCH_BASE_URL，先在 .env 里填本机 SearXNG 地址再打开联网搜索"
         )
     if not settings.web_search_decide:
         direct_web = await _run_web_search(messages, settings=settings)
-        return [direct_web], _inject_context(messages, _web_search_context(direct_web))
-    web_outs: list[WebSearchOut] = []
+        state["outs"] = [direct_web]
+        state["messages"] = _inject_context(messages, _web_search_context(direct_web))
+        yield ("search", direct_web)
+        return
+
+    loop = asyncio.get_running_loop()
+    outs: list[WebSearchOut] = []
     gathered: list[str] = []
     seen: set[str] = set()
     for step in range(settings.web_search_max_steps):
-        try:
-            action = await run_in_threadpool(
+        thoughts: asyncio.Queue[str] = asyncio.Queue()
+
+        def _on_reasoning(delta: str, queue: asyncio.Queue[str] = thoughts) -> None:
+            # 回调在决策线程里执行，必须切回事件循环再入队。
+            loop.call_soon_threadsafe(queue.put_nowait, delta)
+
+        task = asyncio.ensure_future(
+            asyncio.to_thread(
                 decide,
                 messages,
                 client=client,
                 gathered=gathered,
                 remaining=settings.web_search_max_steps - step,
+                # 只有要边发帧的流式请求才让决策模型边说边想，非流式用一次性调用省 token。
+                on_reasoning=_on_reasoning if state.get("live") else None,
             )
+        )
+        try:
+            while not task.done() or not thoughts.empty():
+                try:
+                    delta = await asyncio.wait_for(thoughts.get(), timeout=0.05)
+                except TimeoutError:
+                    continue
+                yield ("think", delta)
+            action = await task
         except Exception:
             # 决策链路自身出错时退回旧行为（直接搜），不要因为一次判断调用把回答打掉。
             logger.exception("联网决策失败，退回按关键词搜索")
-            if not web_outs:
+            if not outs:
                 fallback_web = await _run_web_search(messages, settings=settings)
-                web_outs.append(fallback_web)
+                outs.append(fallback_web)
+                yield ("search", fallback_web)
                 messages = _inject_context(messages, _web_search_context(fallback_web))
             break
         if action.action == "none":
@@ -411,13 +439,30 @@ async def _run_web_actions(
         web, context = await _execute_action(action, settings=settings)
         if web is None:
             break
-        web_outs.append(web)
+        outs.append(web)
+        yield ("search", web)
         gathered.append(f"{web.action} {web.query}：{len(web.results)} 条")
         if context is not None:
             messages = _inject_context(messages, context)
         if web.error:
             break
-    return web_outs, messages
+    state["outs"] = outs
+    state["messages"] = messages
+
+
+async def _run_web_actions(
+    messages: list[dict[str, Any]],
+    *,
+    settings: Settings,
+    client: LLMClient,
+) -> tuple[list[WebSearchOut], list[dict[str, Any]]]:
+    """非流式用：跑完整轮决策，返回每轮结果与注入了上下文的 messages。"""
+    state: dict[str, Any] = {"messages": messages, "outs": [], "live": False}
+    async for _kind, _value in _iter_web_actions(
+        messages, settings=settings, client=client, state=state
+    ):
+        pass
+    return state["outs"], state["messages"]
 
 
 def _merge_web_outs(web_outs: list[WebSearchOut]) -> WebSearchOut | None:
@@ -618,7 +663,7 @@ def _next_or_none(iterator: Iterator[str]) -> str | None:
         return None
 
 
-def _close_iterator(iterator: Iterator[str]) -> None:
+def _close_iterator(iterator: Iterator[str] | None) -> None:
     """显式关闭生成器，让底层 httpx 连接尽快释放。"""
     close = getattr(iterator, "close", None)
     if callable(close):
@@ -631,7 +676,7 @@ class ClosingStreamingResponse(StreamingResponse):
     def __init__(
         self,
         content: AsyncIterator[str],
-        upstream: Iterator[str],
+        upstream: Iterator[str] | None,
         **kwargs: Any,
     ) -> None:
         super().__init__(content, **kwargs)
@@ -1008,10 +1053,15 @@ def create_app(
                 messages, proactive_out = proactive_pair
 
         # ---- 联网（对话模式，勾了才走）----
-        # 由模型逐轮判断要不要搜/读链接：可以连着搜几次再回答；不需要就既不联网也不发帧。
-        # 服务端完全没配 SearXNG 时直接 409，让调用方去配置，而不是以为「搜了但没结果」。
+        # 由模型逐轮决定要不要搜/读链接：可以连着搜几次再回答，也可以判断完直接答；
+        # 只在这一轮真的联网时才发帧。没配 SearXNG 直接 409，别让调用方以为「搜了但没结果」。
+        if payload.web_search and not get_settings().web_search_configured:
+            raise WebSearchNotConfigured(
+                "没有配置 WEB_SEARCH_BASE_URL，先在 .env 里填本机 SearXNG 地址再打开联网搜索"
+            )
+        web_state: dict[str, Any] = {"messages": messages, "outs": [], "live": True}
         web_outs: list[WebSearchOut] = []
-        if payload.web_search:
+        if payload.web_search and not payload.stream:
             web_outs, messages = await _run_web_actions(
                 messages, settings=get_settings(), client=client
             )
@@ -1085,15 +1135,6 @@ def create_app(
                     reason="proactive",
                 )
             )
-        for web in web_outs:
-            # 联网发生在请求里，帧排在压缩提示之后、正文之前；多轮就是多帧，按顺序发。
-            leading.append(
-                _web_search_frame(
-                    request_id=request_id,
-                    created=int(time.time()),
-                    web=web,
-                )
-            )
 
         def _start_stream(messages_in: list[dict[str, Any]]) -> Iterator[str]:
             # 显式传参：压缩前后是两份历史，闭包 late binding 会读错。
@@ -1104,6 +1145,56 @@ def create_app(
                 on_usage=captured_usage.append,
                 model=payload.model,
                 thinking=payload.thinking,
+            )
+
+        if payload.web_search:
+            # 联网阶段的帧边产生边发（思考增量、每轮搜索结果），最后再把回答接上去：
+            # 首字不必等所有轮次跑完。
+            async def _web_then_answer() -> AsyncIterator[str]:
+                try:
+                    async for kind, value in _iter_web_actions(
+                        messages, settings=get_settings(), client=client, state=web_state
+                    ):
+                        if kind == "think":
+                            yield sse_data({"type": "web_think", "delta": value})
+                        else:
+                            yield sse_data(
+                                _web_search_frame(
+                                    request_id=request_id,
+                                    created=int(time.time()),
+                                    web=value,
+                                )
+                            )
+                except AppError as exc:
+                    # 头已经发出，只能走 SSE error 帧。
+                    yield sse_data(
+                        error_body(exc.code, exc.message, exc.detail, request_id=request_id)
+                    )
+                    yield "data: [DONE]\n\n"
+                    return
+                answer_iterator = _start_stream(web_state["messages"])
+                async for chunk in _sse_stream(
+                    request,
+                    answer_iterator,
+                    None,
+                    request_id=request_id,
+                    created=int(time.time()),
+                    model=display_model(payload.model or client.default_model),
+                    usage_sink=captured_usage,
+                    ledger=ledger,
+                    started_at=started_at,
+                    leading=leading,
+                ):
+                    yield chunk
+
+            return ClosingStreamingResponse(
+                content=_web_then_answer(),
+                upstream=None,
+                media_type="text/event-stream",
+                headers={
+                    "Cache-Control": "no-cache",
+                    "X-Accel-Buffering": "no",
+                },
             )
 
         iterator = _start_stream(messages)

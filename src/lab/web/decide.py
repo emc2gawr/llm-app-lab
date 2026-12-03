@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -23,8 +23,8 @@ _DECISION_PROMPT = (
     '- 还需要最新消息、价格、版本号、实时数据等外部信息 → {"action":"search","query":"<简短搜索词>"}\n'
     '- 需要读某个具体链接的正文 → {"action":"fetch","url":"<链接>"}\n'
     '- 已有资料够用、或常识/写作/代码/闲聊能直接回答 → {"action":"none"}\n'
-    "query 写关键词而不是整句指令；不要重复已经搜过的词；资料够用就输出 none；"
-    "除了 JSON 不要输出任何字符。"
+    "先用一两句话想清楚还缺什么，再给结论；query 写关键词而不是整句指令；"
+    "不要重复已经搜过的词；资料够用就输出 none；除了 JSON 不要输出任何字符。"
 )
 
 
@@ -105,25 +105,39 @@ def decide(
     client: LLMClient,
     gathered: Sequence[str] = (),
     remaining: int = 3,
+    on_reasoning: Callable[[str], None] | None = None,
 ) -> WebAction:
-    """让模型判断还要不要联网；调用失败或回复看不懂时回退到规则判断。"""
+    """让模型判断还要不要联网；给了 `on_reasoning` 就开思考并逐段回调。
+
+    调用失败或回复看不懂时回退到规则判断。
+    """
     text = last_user_text(messages)
     if not text:
         return WebAction("none")
+    chat = [
+        {"role": "system", "content": _DECISION_PROMPT},
+        {
+            "role": "user",
+            "content": _decision_input(messages, gathered=gathered, remaining=remaining),
+        },
+    ]
+    if on_reasoning is None:
+        try:
+            response = client.complete(chat, temperature=0.0, max_tokens=96, thinking=False)
+        except Exception:
+            return _fallback(messages)
+        parsed = _parse(response.content or "")
+        return parsed if parsed is not None else _fallback(messages)
+    pieces: list[str] = []
     try:
-        response = client.complete(
-            [
-                {"role": "system", "content": _DECISION_PROMPT},
-                {
-                    "role": "user",
-                    "content": _decision_input(messages, gathered=gathered, remaining=remaining),
-                },
-            ],
-            temperature=0.0,
-            max_tokens=96,
-            thinking=False,
-        )
+        for piece in client.stream(chat, temperature=0.0, max_tokens=1024, thinking=True):
+            # 上游把思考增量挂在 `StreamPiece.reasoning` 上，但 `stream()` 的静态类型是 `Iterator[str]`。
+            reasoning = getattr(piece, "reasoning", "")
+            if reasoning:
+                on_reasoning(reasoning)
+            if piece:
+                pieces.append(str(piece))
     except Exception:
         return _fallback(messages)
-    parsed = _parse(response.content or "")
+    parsed = _parse("".join(pieces))
     return parsed if parsed is not None else _fallback(messages)
