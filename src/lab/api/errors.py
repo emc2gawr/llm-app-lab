@@ -79,6 +79,8 @@ _STATUS_BY_CODE: dict[str, int] = {
     # 问题且可能自己好 → 503。两个码前端都已接好（web/src/lib/api.ts）。
     "invalid_rag_settings": 422,
     "rag_settings_unavailable": 503,
+    # 重建索引与当前任务状态冲突（已在跑 / 没在跑）→ 409：等一等或换个动作，不是服务坏了。
+    "reindex_conflict": 409,
     "app_error": 500,
     "internal_error": 500,
 }

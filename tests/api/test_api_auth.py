@@ -52,6 +52,10 @@ _PROTECTED = [
     ("PUT", "/admin/settings/rag"),
     ("DELETE", "/admin/settings/rag"),
     ("POST", "/admin/settings/rag/models:discover"),
+    # 重灌会按当前配置把整库向量重算一遍：不是只读操作，必须带令牌。
+    ("GET", "/admin/settings/rag/reindex"),
+    ("POST", "/admin/settings/rag/reindex"),
+    ("POST", "/admin/settings/rag/reindex/cancel"),
     # W8-B3：草稿态发现。它会把用户填的 URL 与密钥发出去，不拦等于给匿名用户
     # 一个可以打任意 http 地址的代理。
     ("POST", "/admin/providers/models:discover"),

@@ -38,7 +38,7 @@ from lab.api.mcp_routes import register_mcp_routes
 from lab.api.middleware import AccessLogMiddleware, MetricsMiddleware, RequestIdMiddleware
 from lab.api.provider_routes import register_provider_routes
 from lab.api.rag_routes import register_rag_routes
-from lab.api.rag_settings_routes import register_rag_settings_routes
+from lab.api.rag_settings_routes import register_rag_settings_routes, register_reindex_routes
 from lab.api.scheduler_routes import register_scheduler_routes
 from lab.api.schemas import (
     AssistantMessage,
@@ -572,6 +572,7 @@ def create_app(
     register_provider_routes(app)
     register_settings_routes(app)
     register_rag_settings_routes(app)
+    register_reindex_routes(app)
     register_mcp_routes(app)
     register_chat_routes(app)
     register_agent_routes(app)

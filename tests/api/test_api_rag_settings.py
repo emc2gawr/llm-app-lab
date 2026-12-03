@@ -17,6 +17,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import time
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -28,7 +30,9 @@ from fastapi.testclient import TestClient
 import lab.rag_settings as rag_settings
 from lab.api.main import create_app
 from lab.api.rag_deps import get_embedder
+from lab.api.rag_reindex_job import ReindexJob, get_reindex_job
 from lab.core.config import get_settings
+from lab.rag.reindex import ReindexReport
 
 _API = "/admin/settings/rag"
 
@@ -446,3 +450,95 @@ def test_settings_require_a_token_when_one_is_configured(
     finally:
         monkeypatch.delenv("API_TOKEN", raising=False)
         get_settings.cache_clear()
+
+
+# —— 重建索引：状态机端点的 HTTP 契约（任务用假 runner，不连库、不打网络） ——
+
+
+def _job_client(job: Any) -> TestClient:
+    """把进程内单例换成测试任务；端点通过 `Depends(get_reindex_job)` 取。"""
+    app = create_app()
+    app.dependency_overrides[get_reindex_job] = lambda: job
+    return TestClient(app)
+
+
+async def _fast_runner(progress: Any, should_stop: Any) -> ReindexReport:
+    progress(1, 1, 2)
+    return ReindexReport(documents=1, chunks=2, embedded=2)
+
+
+async def _blocking_runner(progress: Any, should_stop: Any) -> ReindexReport:
+    progress(1, 1, 1)
+    while not should_stop():
+        await asyncio.sleep(0.01)
+    return ReindexReport(documents=1, chunks=1, embedded=1, cancelled=True)
+
+
+def test_reindex_starts_reports_conflict_and_cancels() -> None:
+    job = ReindexJob(runner=_blocking_runner)
+    client = _job_client(job)
+
+    started = client.post(f"{_API}/reindex")
+    assert started.status_code == 202
+    assert started.json()["state"] == "running"
+
+    for _ in range(100):
+        if client.get(f"{_API}/reindex").json()["documents"] == 1:
+            break
+        time.sleep(0.01)
+
+    again = client.post(f"{_API}/reindex")
+    assert again.status_code == 409
+    assert again.json()["error"]["code"] == "reindex_conflict"
+
+    status = client.get(f"{_API}/reindex")
+    assert status.status_code == 200
+    assert status.json()["state"] == "running"
+
+    cancelled = client.post(f"{_API}/reindex/cancel")
+    assert cancelled.status_code == 202
+    assert cancelled.json()["cancelling"] is True
+
+
+def test_reindex_finishes_and_reports_totals() -> None:
+    job = ReindexJob(runner=_fast_runner)
+    client = _job_client(job)
+
+    assert client.post(f"{_API}/reindex").status_code == 202
+
+    status: dict[str, Any] = {}
+    for _ in range(100):
+        status = client.get(f"{_API}/reindex").json()
+        if status["state"] == "done":
+            break
+        time.sleep(0.02)
+
+    assert status["state"] == "done"
+    assert status["documents"] == 1
+    assert status["chunks"] == 2
+    assert status["failed"] == []
+
+
+def test_reindex_cancel_without_running_job_is_409() -> None:
+    client = _job_client(ReindexJob())
+
+    response = client.post(f"{_API}/reindex/cancel")
+
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "reindex_conflict"
+
+
+def test_put_without_provider_resolves_it_from_the_model_name(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """界面上没有「本地/云端」了：只报模型名，后端按名字反查该用哪个服务。"""
+
+    def fake_models(settings: Any, provider: str) -> tuple[list[str], None]:
+        return (["m-local"], None) if provider == "local" else (["m-api"], None)
+
+    monkeypatch.setattr("lab.api.rag_settings_routes._models_at", fake_models)
+
+    saved = client.put(_API, json={"embedding_model": "m-api"})
+
+    assert saved.status_code == 200
+    assert saved.json()["embedding_provider"] == "api"

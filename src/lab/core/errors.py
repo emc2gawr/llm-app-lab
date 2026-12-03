@@ -131,3 +131,12 @@ class RagSettingsUnavailable(AppError):
     """
 
     code = "rag_settings_unavailable"
+
+
+class ReindexConflict(AppError):
+    """重建索引的请求与当前任务状态冲突（已在跑 / 没在跑）。
+
+    409：请求本身没毛病，等一等或换个动作就行，不是 500。
+    """
+
+    code = "reindex_conflict"
