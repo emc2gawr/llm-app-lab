@@ -15,6 +15,7 @@ import docx
 import pytest
 from docx.document import Document as DocxDocument
 from docx.enum.text import WD_BREAK
+from docx.oxml import parse_xml
 
 from lab.rag.errors import EmptyTextLayerError, ParseError
 from lab.rag.parsing import parse_document
@@ -221,3 +222,22 @@ def test_parse_document_dispatches_docx(tmp_path: Path) -> None:
 
     assert parsed.doc_type == "docx"
     assert parsed.source_name == "dispatch.docx"
+
+
+def test_omml_math_text_is_kept(tmp_path: Path) -> None:
+    """公式里的 `m:t` 不能丢：丢了切片就只剩「内外半径分别为和」这种残句。"""
+    document = docx.Document()
+    paragraph = document.add_paragraph("内外半径分别为")
+    paragraph._p.append(
+        parse_xml(
+            '<m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math">'
+            "<m:r><m:t>R1</m:t></m:r></m:oMath>"
+        )
+    )
+    paragraph.add_run(" 和 R2。")
+    path = _save(document, tmp_path / "math.docx")
+
+    parsed = parse_docx(path)
+
+    text = "".join(block.text for page in parsed.pages for block in page.blocks)
+    assert "内外半径分别为R1 和 R2。" in text

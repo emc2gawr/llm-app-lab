@@ -103,7 +103,9 @@ curl -N --noproxy '*' http://127.0.0.1:8000/v1/chat/completions \
 
 **检索**：`vector`（pgvector 余弦）/ `bm25`（CJK bigram 分词）/ `hybrid`（RRF 融合，默认）三种模式，可选 `qwen3-rerank` 精排。每条命中都带 `vector_rank` / `lexical_rank` / `matched_by` / `rerank_score`，能看出来它是被哪一路召回的、精排又把它挪了几位。
 
-**问答**：`/v1/ask` 检索 → 精排 → 生成。强制引用（模型只能在正文里写 `[n]`，引用卡片由后端按编号生成）、低置信直接拒答（不调模型，零 token）、多轮指代改写。响应把 `abstained` / `citations` / `invalid_citations` / `uncited` 四个字段分开，答没答、依据是什么、答得干不干净是四件事。
+**问答**：`/v1/ask` 检索 → 收拢到最相关文档 → 精排 → 生成。强制引用（模型只能在正文里写 `[n]`，引用卡片由后端按编号生成）、低置信直接拒答（不调模型，零 token）、多轮指代改写。响应把 `abstained` / `citations` / `invalid_citations` / `uncited` 四个字段分开，答没答、依据是什么、答得干不干净是四件事。
+
+命中散在多篇文档里时，模型容易拒答或把不相干的段落拼在一起：问答只保留分数最高的几篇文档、每篇最佳命中附近的连续切片（`RAG_FOCUS_DOCS` / `RAG_FOCUS_CHUNKS`）。
 
 **Agent**：`/v1/agent/chat` 走「决策轮非流式 + 总结轮流式」的循环。内置三个工具（计算、网关统计、记待办），配上知识库之后按需多注册两个（检索片段、取同页上下文），配了工作目录之后再多八个（列目录、读文件、按文件名搜、**按内容搜**、写、改、删，以及在沙箱里跑代码的 `run_code`）。
 
@@ -300,7 +302,7 @@ lab audit-stats                    # 按动作计数
 
 **网关**：`TIMEOUT_S`、`CONNECT_TIMEOUT_S`、`READ_TIMEOUT_S`（不填回退到 `TIMEOUT_S`）、`MAX_CONCURRENCY`、`QUEUE_TIMEOUT_S`。
 
-**RAG**：`DATABASE_URL`、embedding 三选一（`api` = DashScope、`local` = LM Studio、`hash` = 确定性假向量只用于离线测试）、`CHUNK_SIZE` / `CHUNK_OVERLAP`、`RERANK_ENABLED`、`ANSWER_DISTANCE_THRESHOLD`（低置信拒答线，默认 0.55）、`CONVERSATION_HISTORY_TURNS`、`REWRITE_ENABLED`。
+**RAG**：`DATABASE_URL`、embedding 三选一（`api` = DashScope、`local` = LM Studio、`hash` = 确定性假向量只用于离线测试）、`CHUNK_SIZE` / `CHUNK_OVERLAP`、`RERANK_ENABLED`、`ANSWER_DISTANCE_THRESHOLD`（低置信拒答线，默认 0.55）、`RAG_FOCUS_DOCS` / `RAG_FOCUS_CHUNKS`（问答保留的文档数与切片数）、`CONVERSATION_HISTORY_TURNS`、`REWRITE_ENABLED`。
 
 **界面**：`API_TOKEN`（留空不校验）、`LAB_DATA_DIR`、`WEB_DIST`。
 

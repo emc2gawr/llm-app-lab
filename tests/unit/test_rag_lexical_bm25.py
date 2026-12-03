@@ -131,8 +131,8 @@ async def test_search_scores_orders_and_loads_provenance() -> None:
             [(1, 10), (2, 10)],
             # 明细：(id, doc_id, filename, doc_type, page, section, kind, content)
             [
-                (1, _DOC_ID, "a.pdf", "pdf", 3, "第二章", "text", "流动性投放的原文"),
-                (2, _DOC_ID, "a.pdf", "pdf", 4, None, "text", "另一段"),
+                (1, _DOC_ID, "a.pdf", "pdf", 3, 9, "第二章", "text", "流动性投放的原文"),
+                (2, _DOC_ID, "a.pdf", "pdf", 4, 0, None, "text", "另一段"),
             ],
         ],
     )
@@ -148,6 +148,7 @@ async def test_search_scores_orders_and_loads_provenance() -> None:
     assert hits[0].score == pytest.approx(expected_top, rel=1e-6)
 
     assert hits[0].filename == "a.pdf"
+    assert hits[0].chunk_index == 9
     assert hits[0].section == "第二章"
     assert hits[1].section is None
     assert hits[0].kind == "text"

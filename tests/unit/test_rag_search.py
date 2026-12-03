@@ -54,8 +54,8 @@ def _session(rows: list[tuple[Any, ...]]) -> tuple[AsyncSession, _Session]:
 
 async def test_rows_are_mapped_field_by_field() -> None:
     rows: list[tuple[Any, ...]] = [
-        (11, _DOC_ID, "a.pdf", "pdf", 3, "第一章 > 1.1", "text", "正文 A", 0.25),
-        (22, _DOC_ID, "b.docx", "docx", 7, None, "table", "| a | b |", 0.5),
+        (11, _DOC_ID, "a.pdf", "pdf", 3, 7, "第一章 > 1.1", "text", "正文 A", 0.25),
+        (22, _DOC_ID, "b.docx", "docx", 7, 0, None, "table", "| a | b |", 0.5),
     ]
     session, _ = _session(rows)
 
@@ -67,6 +67,7 @@ async def test_rows_are_mapped_field_by_field() -> None:
     assert hits[0].filename == "a.pdf"
     assert hits[0].doc_type == "pdf"
     assert hits[0].page == 3
+    assert hits[0].chunk_index == 7
     assert hits[0].section == "第一章 > 1.1"
     assert hits[0].kind == "text"
     assert hits[0].content == "正文 A"

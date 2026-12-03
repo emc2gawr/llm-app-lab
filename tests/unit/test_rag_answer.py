@@ -21,6 +21,7 @@ from lab.rag.answer import (
     looks_abstained,
     parse_citations,
 )
+from lab.rag.errors import EmptyAnswerError
 
 _DOC = uuid.UUID("11111111-2222-3333-4444-555555555555")
 
@@ -75,6 +76,27 @@ class _FakeClient:
             ),
             cost_usd=0.000125,
             latency_ms=420,
+        )
+
+
+class _ScriptedClient(_FakeClient):
+    """按调用顺序换正文的假客户端：验证「空答案 / 无引用」重试。"""
+
+    def __init__(self, contents: list[str]) -> None:
+        super().__init__(contents[-1])
+        self._contents = list(contents)
+
+    def complete(
+        self,
+        messages: Any,
+        *,
+        temperature: float,
+        max_tokens: int | None = None,
+        model: str | None = None,
+    ) -> LLMResponse:
+        self._content = self._contents[min(len(self.calls), len(self._contents) - 1)]
+        return super().complete(
+            messages, temperature=temperature, max_tokens=max_tokens, model=model
         )
 
 
@@ -244,3 +266,102 @@ def test_looks_abstained_is_not_fuzzy_matching() -> None:
     """宽松匹配会把正常作答误判成拒答 —— 这条就是防止有人把它改宽。"""
     assert not looks_abstained("资料未提及下一季度数据，但上半年同比增长 5.0% [1]。")
     assert not looks_abstained("无法确定具体日期，仅能给出区间 [2]。")
+
+
+def test_answer_from_hits_retries_empty_answer_with_double_budget() -> None:
+    """推理模型烧光额度时第一次是空正文：翻倍额度重试一次，拿到正文就当成功。"""
+    client = _ScriptedClient(["", "内筒外电场为零[1]。"])
+    hits = [_Hit(chunk_id=1, page=1, content="资料")]
+
+    result = answer_from_hits("问", hits, client=client, settings=_settings())
+
+    assert result.answer == "内筒外电场为零[1]。"
+    assert len(client.calls) == 2
+    assert client.calls[0]["max_tokens"] == _settings().answer_max_tokens
+    assert client.calls[1]["max_tokens"] == _settings().answer_max_tokens * 2
+    # 两次调用的 token 都要计入用量，否则账少记一半
+    assert result.total_tokens == 240
+
+
+class _TruncatedThenAnsweredClient(_FakeClient):
+    """第一次因额度用尽返回空正文，第二次正常作答（推理模型的典型形态）。"""
+
+    def complete(
+        self,
+        messages: Any,
+        *,
+        temperature: float,
+        max_tokens: int | None = None,
+        model: str | None = None,
+    ) -> LLMResponse:
+        self.calls.append(
+            {
+                "messages": messages,
+                "temperature": temperature,
+                "max_tokens": max_tokens,
+                "model": model,
+            }
+        )
+        truncated = len(self.calls) == 1
+        return LLMResponse(
+            content="" if truncated else "两筒间电势差为[1]。",
+            model="qwen3.5-9b",
+            provider="lmstudio",
+            usage=Usage(prompt_tokens=100, completion_tokens=20),
+            cost_usd=0.0,
+            latency_ms=420,
+            finish_reason="length" if truncated else "stop",
+        )
+
+
+def test_truncated_empty_answer_jumps_to_max_budget() -> None:
+    """额度用尽导致的空正文：翻倍通常还是不够，第二次直接给到上限。"""
+    client = _TruncatedThenAnsweredClient("")
+    hits = [_Hit(chunk_id=1, page=1, content="资料")]
+
+    result = answer_from_hits("问", hits, client=client, settings=_settings())
+
+    assert result.answer == "两筒间电势差为[1]。"
+    assert [call["max_tokens"] for call in client.calls] == [800, 4096]
+
+
+def test_answer_from_hits_raises_when_answer_stays_empty() -> None:
+    """多次都没有正文：必须显式失败，不能把空答案当成功返回给前端。"""
+    client = _ScriptedClient(["", "", ""])
+    hits = [_Hit(chunk_id=1, page=1, content="资料")]
+
+    with pytest.raises(EmptyAnswerError) as excinfo:
+        answer_from_hits("问", hits, client=client, settings=_settings())
+
+    assert excinfo.value.code == "empty_answer"
+    # 额度逐次放大：800 → 1600 → 4096
+    assert [call["max_tokens"] for call in client.calls] == [800, 1600, 4096]
+
+
+def test_answer_from_hits_retries_when_model_omits_citations() -> None:
+    """有命中却没写 [n]：补一句要求重写，第二次带上引用就用第二次的。"""
+    client = _ScriptedClient(["内筒外电场为零。", "内筒外电场为零[1]。"])
+    hits = [_Hit(chunk_id=1, page=1, content="资料")]
+
+    result = answer_from_hits("问", hits, client=client, settings=_settings())
+
+    assert result.answer == "内筒外电场为零[1]。"
+    assert [item.index for item in result.citations] == [1]
+    assert len(client.calls) == 2
+    assert "引用" in client.calls[1]["messages"][-1]["content"]
+
+
+def test_answer_from_hits_keeps_uncited_when_retry_still_omits_citations() -> None:
+    """重试仍没引用：保留第一次的正文并标记 uncited，让前端显示告警。
+
+    第二次正文没有引用，说明模型还是没照格式写；换掉第一次的正文没有收益，
+    只会在两版之间反复，所以保留先到的结果。
+    """
+    client = _ScriptedClient(["没有引用的答案。", "还是没有引用的答案。"])
+    hits = [_Hit(chunk_id=1, page=1, content="资料")]
+
+    result = answer_from_hits("问", hits, client=client, settings=_settings())
+
+    assert result.answer == "没有引用的答案。"
+    assert result.uncited is True
+    assert len(client.calls) == 2

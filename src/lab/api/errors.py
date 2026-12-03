@@ -42,6 +42,9 @@ _STATUS_BY_CODE: dict[str, int] = {
     # 502：上游拒了这次输入，不是服务坏了。走到这里说明压完还是装不下 ——
     # 客户端能自己解决（少带点历史），报 internal_error 只会把人引去看日志。
     "context_window_exceeded": 502,
+    # 模型两次都没返回正文（推理模型把额度烧在思考上）：上游语义，502；
+    # 绝不能回 200 空答案 —— 前端会把它显示成「依据不足」，用户就找不到真正原因。
+    "empty_answer": 502,
     "extraction_error": 502,
     # 解析/清洗/上传/embedding 这几类错误的 HTTP 语义：
     "unsupported_format": 415,

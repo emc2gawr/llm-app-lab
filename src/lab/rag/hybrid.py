@@ -55,6 +55,8 @@ class HybridHit:
     lexical_rank: int | None = None
     #: 精排分（没有精排时是 None）。
     rerank_score: float | None = None
+    #: 切片在文档里的序号，用于把同一处的相邻切片排在相邻位置。
+    chunk_index: int = 0
 
     @property
     def matched_by(self) -> str:
@@ -119,6 +121,7 @@ def _from_search_hit(hit: SearchHit, rank: int) -> HybridHit:
         score=hit.score,
         distance=hit.distance,
         vector_rank=rank,
+        chunk_index=hit.chunk_index,
     )
 
 
@@ -135,6 +138,7 @@ def _from_lexical_hit(hit: LexicalHit, rank: int) -> HybridHit:
         score=hit.score,
         distance=None,
         lexical_rank=rank,
+        chunk_index=hit.chunk_index,
     )
 
 
@@ -176,6 +180,7 @@ def _fuse(
                     distance=vector_base.distance,
                     vector_rank=vector_entry[0],
                     lexical_rank=lexical_entry[0] if lexical_entry is not None else None,
+                    chunk_index=vector_base.chunk_index,
                 )
             )
         elif lexical_entry is not None:
@@ -194,6 +199,7 @@ def _fuse(
                     distance=None,
                     vector_rank=None,
                     lexical_rank=lexical_entry[0],
+                    chunk_index=lexical_base.chunk_index,
                 )
             )
 

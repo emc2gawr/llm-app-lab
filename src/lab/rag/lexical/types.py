@@ -22,3 +22,5 @@ class LexicalHit:
     content: str
     score: float
     rank: int
+    #: 切片在文档里的序号，用于把同一处的相邻切片排在相邻位置。
+    chunk_index: int = 0

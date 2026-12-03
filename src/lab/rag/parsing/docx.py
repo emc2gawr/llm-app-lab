@@ -15,6 +15,7 @@ from pathlib import Path
 import docx
 from docx.document import Document as DocxDocument
 from docx.opc.exceptions import PackageNotFoundError
+from docx.oxml.ns import qn
 from docx.oxml.table import CT_Tbl
 from docx.oxml.text.paragraph import CT_P
 from docx.table import Table
@@ -30,6 +31,12 @@ _A4_HEIGHT_PT = 842.0
 
 _HEADING_RE = re.compile(r"^(?:Heading|标题)\s*([1-9])$", re.IGNORECASE)
 _HEADING_ID_RE = re.compile(r"^Heading([1-9])$", re.IGNORECASE)
+
+#: OMML 公式命名空间：`paragraph.text` 只读 `w:t`，公式里的 `m:t` 会整段丢掉。
+_MATH_NS = "{http://schemas.openxmlformats.org/officeDocument/2006/math}"
+_TEXT_TAGS = frozenset({qn("w:t"), f"{_MATH_NS}t"})
+_TAB_TAG = qn("w:tab")
+_BREAK_TAG = qn("w:br")
 
 _META_KEYS = (
     "title",
@@ -99,7 +106,7 @@ def _iter_blocks(document: DocxDocument) -> list[_RawBlock]:
         if isinstance(child, CT_P):
             paragraph = Paragraph(child, document)
             has_break = _has_page_break(paragraph)
-            text = paragraph.text.strip()
+            text = _paragraph_text(paragraph).strip()
             if not text:
                 pending_break = pending_break or has_break
                 continue
@@ -147,6 +154,23 @@ def _has_page_break(paragraph: Paragraph) -> bool:
     """这一段前面是否强制换页：认 `<w:br w:type="page"/>` 和 `<w:pageBreakBefore/>` 两种写法。"""
     xml = paragraph._p.xml
     return 'w:type="page"' in xml or "pageBreakBefore" in xml
+
+
+def _paragraph_text(paragraph: Paragraph) -> str:
+    """段落全文：连 OMML 公式文本（`m:t`）一起取。
+
+    `paragraph.text` 只读 `w:t`，公式整段消失，切片里就只剩「内外半径分别为和」这种残句。
+    """
+    parts: list[str] = []
+    for node in paragraph._p.iter():
+        if node.tag in _TEXT_TAGS:
+            if node.text:
+                parts.append(node.text)
+        elif node.tag == _TAB_TAG:
+            parts.append("\t")
+        elif node.tag == _BREAK_TAG:
+            parts.append("\n")
+    return "".join(parts)
 
 
 def _table_text(table: Table) -> str:

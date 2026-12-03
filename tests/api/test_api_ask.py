@@ -380,3 +380,17 @@ def test_ask_greeting_has_no_embedding_model() -> None:
     assert body["embedding_model"] is None
     # 寒暄分支没有真调模型，回显的是请求里带来的模型名（这次没带，所以是空串）
     assert body["model"] == ""
+
+
+def test_ask_returns_502_when_model_keeps_returning_nothing() -> None:
+    """推理模型把额度烧在思考上时不能回 200 空答案（前端会误显示成「依据不足」）。"""
+    harness = _Harness(answer="")
+
+    response = harness.client.post("/v1/ask", json={"question": "两筒间的电势差"})
+
+    assert response.status_code == 502
+    body = response.json()
+    assert body["error"]["code"] == "empty_answer"
+    assert "没有返回答案正文" in body["error"]["message"]
+    # 空答案按额度逐次放大重试：800 → 1600 → 4096
+    assert [call["max_tokens"] for call in harness.llm.calls] == [800, 1600, 4096]

@@ -14,14 +14,16 @@ from dataclasses import dataclass
 from typing import Any, Protocol
 
 from lab.core.config import Settings, get_settings
+from lab.rag.errors import EmptyAnswerError
 
 #: 系统提示词：强制引用，资料不足要说不知道。
 ANSWER_SYSTEM_PROMPT = (
     "你是一个只依据给定资料回答问题的助手，必须遵守以下规则：\n"
     "1. 只能使用【资料】里的内容回答，不得引入资料以外的知识，不得推测。\n"
     "2. 每句结论后面必须用 [n] 标注来源，n 是资料前的编号；一句可标多个，例如 [1][3]。\n"
-    "3. 如果【资料】不足以回答，直接回答“知识库里没有找到足够依据”，不要编造。\n"
-    "4. 用中文简洁作答（不超过 200 字），不要整段复制资料原文。"
+    "3. 只有【资料】确实缺少回答所需的关键信息时，才回答“知识库里没有找到足够依据”并说明缺什么；\n"
+    "   资料里有一部分依据时，先用资料作答，不要因为信息不全就拒答。\n"
+    "4. 用中文简洁作答（不超过 300 字），不要整段复制资料原文。"
 )
 
 #: 拒答文案（不调用模型）。
@@ -43,6 +45,17 @@ def looks_abstained(answer: str) -> bool:
 
 #: 引用片段最大长度：太长撑大响应，太短定位不到原文。
 QUOTE_MAX_CHARS = 240
+
+#: 重试时的生成额度上限：推理模型会把 token 全花在思考上，翻倍一次通常够写正文。
+_MAX_ANSWER_TOKENS = 4096
+
+#: 空答案重试时补的要求：明确要正文，不要只输出思考过程。
+_EMPTY_ANSWER_NUDGE = (
+    "上一次没有返回任何正文（可能把额度用在了思考上）。请直接输出答案正文，不要输出思考过程。"
+)
+
+#: 有命中却没有 `[n]` 时重试的要求：引用是硬约束，缺引用等于幻觉高危。
+_CITATION_NUDGE = "上一次答案没有按要求标注引用。请重写答案，每句结论后都要用 [n] 标注来源。"
 
 _CITATION_RE = re.compile(r"\[(\d{1,3})\]")
 
@@ -199,6 +212,23 @@ def parse_citations(answer: str, hits: Sequence[AnswerHit]) -> tuple[list[Citati
     return [_to_citation(hits[index - 1], index) for index in seen], invalid
 
 
+def _complete(
+    client: Any,
+    messages: list[dict[str, str]],
+    *,
+    settings: Settings,
+    max_tokens: int,
+    model: str | None,
+) -> Any:
+    """按答案生成的固定参数调一次模型。"""
+    return client.complete(
+        messages,
+        temperature=settings.answer_temperature,
+        max_tokens=max_tokens,
+        model=model,
+    )
+
+
 def answer_from_hits(
     question: str,
     hits: Sequence[AnswerHit],
@@ -208,32 +238,86 @@ def answer_from_hits(
     history: str = "",
     model: str | None = None,
 ) -> GeneratedAnswer:
-    """调一次模型生成答案并解析引用。
+    """调模型生成答案并解析引用。
 
-    `client` 只需 `complete(messages, *, temperature, max_tokens, model) -> LLMResponse`。
-    `model` 只影响生成段：检索段的 embedding 模型不能按请求切换。
+    空正文（推理模型烧光额度）与「有命中却没有 `[n]`」各重试一次；重试后仍为空抛
+    `EmptyAnswerError`，不把空答案当成功返回。`client` 只需
+    `complete(messages, *, temperature, max_tokens, model) -> LLMResponse`。
     """
     resolved = settings or get_settings()
     started = time.perf_counter()
     messages = build_messages(question, hits, history=history)
-    result = client.complete(
-        messages,
-        temperature=resolved.answer_temperature,
-        max_tokens=resolved.answer_max_tokens,
-        model=model,
+    budget = min(max(resolved.answer_max_tokens, 1), _MAX_ANSWER_TOKENS)
+    budgets = tuple(
+        dict.fromkeys([budget, min(budget * 2, _MAX_ANSWER_TOKENS), _MAX_ANSWER_TOKENS])
     )
-    took_ms = (time.perf_counter() - started) * 1000
+    result = _complete(client, messages, settings=resolved, max_tokens=budgets[0], model=model)
     answer = (result.content or "").strip()
+    prompt_tokens = result.usage.prompt_tokens
+    completion_tokens = result.usage.completion_tokens
+    total_tokens = result.usage.total_tokens
+    cost_usd = result.cost_usd
+
+    # 推理模型把额度花在思考上时翻倍往往仍不够，直接给上限，少烧一次调用。
+    retry_budgets = (_MAX_ANSWER_TOKENS,) if result.finish_reason == "length" else budgets[1:]
+    attempts = 1 + len(retry_budgets)
+    for retry_budget in retry_budgets:
+        if answer:
+            break
+        retry_messages = [*messages, {"role": "user", "content": _EMPTY_ANSWER_NUDGE}]
+        result = _complete(
+            client, retry_messages, settings=resolved, max_tokens=retry_budget, model=model
+        )
+        answer = (result.content or "").strip()
+        prompt_tokens += result.usage.prompt_tokens
+        completion_tokens += result.usage.completion_tokens
+        total_tokens += result.usage.total_tokens
+        cost_usd += result.cost_usd
+
     citations, invalid = parse_citations(answer, hits)
+    if answer and hits and not citations:
+        retry_messages = [
+            *messages,
+            {"role": "assistant", "content": answer},
+            {"role": "user", "content": _CITATION_NUDGE},
+        ]
+        second = _complete(
+            client, retry_messages, settings=resolved, max_tokens=budget, model=model
+        )
+        prompt_tokens += second.usage.prompt_tokens
+        completion_tokens += second.usage.completion_tokens
+        total_tokens += second.usage.total_tokens
+        cost_usd += second.cost_usd
+        retry_answer = (second.content or "").strip()
+        retry_citations, retry_invalid = parse_citations(retry_answer, hits)
+        if retry_answer and retry_citations:
+            result, answer, citations, invalid = (
+                second,
+                retry_answer,
+                retry_citations,
+                retry_invalid,
+            )
+
+    if not answer:
+        raise EmptyAnswerError(
+            "模型没有返回答案正文",
+            detail=(
+                f"模型 {result.model} 连续 {attempts} 次都没有返回正文"
+                f"（最后一次 finish_reason={result.finish_reason}）；"
+                "多半是把生成额度用在了思考上，请换非推理模型或调大 ANSWER_MAX_TOKENS。"
+            ),
+        )
+
+    took_ms = (time.perf_counter() - started) * 1000
     return GeneratedAnswer(
         answer=answer,
         citations=citations,
         invalid_citations=invalid,
         model=result.model,
         provider=result.provider,
-        prompt_tokens=result.usage.prompt_tokens,
-        completion_tokens=result.usage.completion_tokens,
-        total_tokens=result.usage.total_tokens,
-        cost_usd=result.cost_usd,
+        prompt_tokens=prompt_tokens,
+        completion_tokens=completion_tokens,
+        total_tokens=total_tokens,
+        cost_usd=cost_usd,
         took_ms=round(took_ms, 1),
     )

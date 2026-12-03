@@ -73,6 +73,7 @@ class SearchHitOut(BaseModel):
     filename: str = Field(description="原始文件名（落盘名）")
     doc_type: str = Field(description="pdf / docx / pptx / image")
     page: int = Field(description="页码，1-based（D1 的 NOT NULL 约束）")
+    chunk_index: int = Field(default=0, description="切片在文档内的序号（0 起）")
     section: str | None = Field(default=None, description="标题面包屑，如 '第三章 > 3.2 模型'")
     kind: str = Field(description="切片类型：text / table / notes")
     content: str = Field(description="切片正文（Markdown 表格也在这里）")
@@ -151,6 +152,7 @@ def hit_to_out(hit: Any) -> SearchHitOut:
         filename=hit.filename,
         doc_type=hit.doc_type,
         page=hit.page,
+        chunk_index=getattr(hit, "chunk_index", 0),
         section=hit.section,
         kind=hit.kind,
         content=hit.content,

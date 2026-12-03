@@ -35,6 +35,7 @@ from lab.rag.answer import (
     looks_abstained,
 )
 from lab.rag.conversation import citations_to_snapshot, format_history
+from lab.rag.focus import focus_hits
 from lab.rag.rewrite import INTENT_CHAT, classify_intent
 
 #: 寒暄的固定短回：不进检索、不调模型。
@@ -152,6 +153,12 @@ def register_ask_routes(app: FastAPI) -> None:
         if payload.rerank:
             outcome = await reranker(search_question, raw, top_n=resolved_top_k)
         hits = list(outcome.hits) if outcome is not None else raw[:resolved_top_k]
+        # 5.1) 收拢到最相关的文档：跨文档噪声是「有命中却答不出」的主因。
+        hits = focus_hits(
+            hits,
+            max_docs=settings.rag_focus_docs,
+            max_chunks=settings.rag_focus_chunks,
+        )
 
         rerank_meta = (
             None

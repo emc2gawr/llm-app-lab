@@ -32,6 +32,8 @@ class SearchHit:
     distance: float
     #: 精排分（qwen3-rerank 的 relevance_score）；没做精排时是 None。
     rerank_score: float | None = None
+    #: 切片在文档里的序号，用于把同一处的相邻切片排在相邻位置。
+    chunk_index: int = 0
 
     @property
     def score(self) -> float:
@@ -66,6 +68,7 @@ async def search_chunks(
             Document.filename,
             Document.doc_type,
             Chunk.page,
+            Chunk.chunk_index,
             Chunk.section,
             Chunk.kind,
             Chunk.content,
@@ -79,15 +82,16 @@ async def search_chunks(
     rows = (await session.execute(statement)).all()
     return [
         SearchHit(
-            chunk_id=int(chunk_id),
-            document_id=document_id,
-            filename=str(filename),
-            doc_type=str(doc_type),
-            page=int(page),
-            section=None if section is None else str(section),
-            kind=str(kind),
-            content=str(content),
-            distance=float(dist),
+            chunk_id=int(row[0]),
+            document_id=row[1],
+            filename=str(row[2]),
+            doc_type=str(row[3]),
+            page=int(row[4]),
+            chunk_index=int(row[5]),
+            section=None if row[6] is None else str(row[6]),
+            kind=str(row[7]),
+            content=str(row[8]),
+            distance=float(row[9]),
         )
-        for chunk_id, document_id, filename, doc_type, page, section, kind, content, dist in rows
+        for row in rows
     ]

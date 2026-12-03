@@ -26,7 +26,8 @@ class Settings(BaseSettings):
     # 会被 `extra="ignore"` 静默忽略（`lab doctor` 会提示已不再生效）。
     # connect_timeout_s 控制 TCP/TLS 建连；read_timeout_s 控制等首字节/下一块数据；
     # timeout_s 是旧配置，仅在未设 READ_TIMEOUT_S 时作为回退。
-    timeout_s: float = Field(30.0, alias="TIMEOUT_S")  # 旧配置，兼容已有 .env
+    # 旧配置，只在未设 READ_TIMEOUT_S 时作为读超时回退；本地推理模型一次生成常超过 30s。
+    timeout_s: float = Field(120.0, alias="TIMEOUT_S")
     connect_timeout_s: float = Field(5.0, gt=0, alias="CONNECT_TIMEOUT_S")
     read_timeout_s: float | None = Field(None, gt=0, alias="READ_TIMEOUT_S")
     # 同时在飞的请求上限，避免流量高峰打爆线程/连接池。
@@ -93,6 +94,9 @@ class Settings(BaseSettings):
     chunk_size: int = Field(400, ge=1, alias="CHUNK_SIZE")
     chunk_overlap: int = Field(60, ge=0, alias="CHUNK_OVERLAP")
     top_k: int = Field(5, ge=1, le=50, alias="TOP_K")
+    # 问答只保留分数最高的几篇文档、几段切片：跨文档噪声会让模型拒答或把不相干段落拼在一起。
+    rag_focus_docs: int = Field(2, ge=1, le=5, alias="RAG_FOCUS_DOCS")
+    rag_focus_chunks: int = Field(6, ge=1, le=20, alias="RAG_FOCUS_CHUNKS")
 
     # "none" 明确关掉 OCR：遇到图片件报 ocr_not_configured，而不是静默返回空文本。
     ocr_provider: Literal["api", "none"] = Field("api", alias="OCR_PROVIDER")

@@ -69,6 +69,12 @@ class RerankNotConfiguredError(RerankError):
     code = "rerank_not_configured"
 
 
+class EmptyAnswerError(AppError):
+    """模型没有返回答案正文（推理模型把额度烧在思考上）；映射 502，不能静默返回空答案。"""
+
+    code = "empty_answer"
+
+
 class IndexParamsMismatchError(AppError):
     """同一份文件已用另一套切片参数索引过；映射 409（与库里状态冲突）。
 
