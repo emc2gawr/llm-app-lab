@@ -4,7 +4,7 @@
 
 ### 从源码
 
-需要 Python 3.11+、[uv](https://docs.astral.sh/uv/)、Docker（知识库和检索要用 Postgres，只聊天可以不要）。
+需要 Python 3.12+ 和 [uv](https://docs.astral.sh/uv/)。保存会话、知识库和检索需要 PostgreSQL，可由 Docker Compose 启动。无状态聊天 API 可以独立运行。
 
 ```bash
 git clone <this-repo> llm-app-lab
@@ -95,7 +95,7 @@ curl -N --noproxy '*' http://127.0.0.1:8000/v1/chat/completions \
 
 ## 功能
 
-**对话**：OpenAI 兼容的 `/v1/chat/completions`，流式（SSE）与非流式都有。会话语义上是无状态的，聊天页不依赖数据库。
+**对话**：OpenAI 兼容的 `/v1/chat/completions`，流式（SSE）与非流式都有。请求独立携带消息历史。聊天页通过独立的会话接口保存和还原历史，使用 PostgreSQL。
 
 **网关**：多 deployment 的路由与降级、两档超时（建连 / 读）、并发闸门、指数退避重试、熔断器、成本账本、Prometheus 指标。指标和账本都是手写的，没有引 Prometheus client，也没有引定价库。
 
@@ -107,7 +107,7 @@ curl -N --noproxy '*' http://127.0.0.1:8000/v1/chat/completions \
 
 命中散在多篇文档里时，模型容易拒答或把不相干的段落拼在一起：问答只保留分数最高的几篇文档、每篇最佳命中附近的连续切片（`RAG_FOCUS_DOCS` / `RAG_FOCUS_CHUNKS`）。
 
-**网页搜索**：对话档输入框旁边有个地球开关，打开后先让模型判断这一轮要不要联网：消息里带链接且问的是这个链接，就抓正文（`action=fetch`）；需要最新外部信息才搜关键词；能直接回答就不联网、不发搜索块。模型觉得摘要不够时可以接着再搜、或挑搜索结果读正文（最多 `WEB_SEARCH_MAX_STEPS` 次，其中读正文最多 `WEB_SEARCH_MAX_FETCHES` 次；两篇都得看时一次并行读两条），每一轮都在正文上方显示成一个可折叠块（会随会话落库，切换会话或刷新后仍在），读取块标出正文字数与是否被截断。联网结果作为 system 上下文再让模型回答，引用写成来源名称或链接，不在正文里输出 `[1]` 这类编号。网页内容按不可信数据处理：提示词明确要求忽略正文里的指令，防 Prompt Injection。搜索引擎用自托管的 SearXNG，结果条数 `WEB_SEARCH_LIMIT`（默认 8）。任务档把它拆成两个读工具：`web_search` 查关键词、`web_fetch` 抓指定 URL 的正文（HTML 走 trafilatura 提正文，PDF 走 pymupdf），`web_fetch` 默认免审批、只允许 http/https 且逐跳校验解析出的 IP（内网 / 环回地址直接拒绝，防 SSRF）。搜索失败不阻断回答：帧里带 `error`，模型照常答。没配 `WEB_SEARCH_BASE_URL` 时开关置灰、请求返回 409 `web_search_unavailable`。
+**网页搜索**：对话档输入框旁边有个地球开关，打开后先让模型判断这一轮要不要联网：消息里带链接且问的是这个链接，就抓正文（`action=fetch`）；需要最新外部信息才搜关键词；能直接回答就不联网、不发搜索块。模型觉得摘要不够时可以接着再搜、或挑搜索结果读正文（最多 `WEB_SEARCH_MAX_STEPS` 次，其中读正文最多 `WEB_SEARCH_MAX_FETCHES` 次；两篇都得看时一次并行读两条），每一轮都在正文上方显示成一个可折叠块（会随会话落库，切换会话或刷新后仍在），读取块标出正文字数与是否被截断。联网结果作为 system 上下文再让模型回答，引用写成来源名称或链接，不在正文里输出 `[1]` 这类编号。网页内容按不可信数据处理：提示词明确要求忽略正文里的指令，防 Prompt Injection。搜索引擎用自托管的 SearXNG，结果条数 `WEB_SEARCH_LIMIT`（默认 8）。任务档把它拆成两个读工具：`web_search` 查关键词、`web_fetch` 抓指定 URL 的正文（HTML 走 trafilatura 提正文，PDF 走 pymupdf），`web_fetch` 默认免审批、只允许 http/https 且逐跳检查解析出的 IP（内网和环回地址在预检中拒绝，连接层的出口边界见维护记录）。搜索失败不阻断回答：帧里带 `error`，模型照常答。没配 `WEB_SEARCH_BASE_URL` 时开关置灰、请求返回 409 `web_search_unavailable`。
 
 本地起法：`docker compose up -d` 一个 `searxng/searxng`，`settings.yml` 里开 `search.formats: [html, json]`，并在 `outgoing.proxies` 指向宿主代理（容器里写 `http://host.docker.internal:7897`）——不配代理时境外引擎全被 403/超时，搜索会返回空。给容器加 healthcheck 定时空查询预热，否则冷启动第一次搜索要等引擎初始化几秒。`web_fetch` 同样走系统代理（`https_proxy`），本机直连境外站点常被拖到 20s 以上；搜索引擎结果页（`/search?q=`）会被直接拒绝，不让模型抓一页没正文的结果页浪费时间。
 
@@ -129,7 +129,11 @@ curl -N --noproxy '*' http://127.0.0.1:8000/v1/chat/completions \
 
 SSE 里逐帧推工具轨迹，前端渲染成可折叠的步骤。
 
+后台运行独立于 SSE 连接。短暂断开可用 `X-Run-Id` 和 `Last-Event-ID` 补读仍保留的事件。容量满时先清理最早完成的运行，64 个名额均由活动任务占用时，新的任务请求收到 HTTP 503。知识库工具在查库时自行打开会话，查完即归还连接。
+
 **写操作审批**：带 `needs_approval` 的工具在真正执行前挂起，发一帧审批请求，等人在浏览器上点「允许一次」。120 秒没人理按「已取消」处理，不是按「允许」。
+
+**调度**：当前接口支持任务登记、按计划触发和状态记录。应用还未接入模型执行器。
 
 **MCP**：把 MCP 服务器接进 Agent，stdio 和 Streamable HTTP 两种传输，服务器暴露的工具自动以 `mcp__{服务器}__{工具}` 进工具列表。
 
@@ -146,6 +150,8 @@ SSE 里逐帧推工具轨迹，前端渲染成可折叠的步骤。
 **网关管理台**：第二个独立前端入口，构建产物挂在 `/console/`（`web/console.html` + `vite.console.config.ts` → `web/dist-console`，与对话界面同一套 Vite，只是入口、base 与端口不同）。七个页面：仪表盘、渠道、模型、日志、账单、审计、系统。渠道页能新建 / 编辑 / 删除（删除与密钥覆盖都要二次确认）、查余额、测连通性、拉模型列表，所有写操作都落一条 `config.change` 审计；调用日志读的是落盘历史（`data/usage.sqlite3`，保留 30 天），不是进程内那圈环形缓冲。版式借 new-api 的「平铺页面 + 块自带边框」，视觉真源仍是 `web/DESIGN.md`。
 
 ## 架构
+
+维护记录与上游参考见 [2026-12-04 工程审查](MAINTENANCE.md)。
 
 ```
 浏览器 / curl
@@ -212,7 +218,7 @@ web/                     # React 控制台，构建产物挂到 /app/
 
 **为什么价格表要能退到裸模型名。** 价格是模型的属性，不是 provider 的属性：同一个 `claude-sonnet-4-5` 走官方、走 one-api、走你自起的 `my-relay`，单价是同一份公开牌价。如果只按 `provider/model` 全名查，用户每加一个网关就要把整张表抄一遍，改个 id 价格就全归零，界面上满屏「未收录价格」——那种「不知道」是配置造成的假象。所以查价按全名 → 裸名两级退，全名永远优先（个别网关加价时写一条全名覆盖它）。代价是「裸名条目」是一种全局默认值：两家网关对同名模型确实收不同价时，不写全名的那家会按默认价记账，这一点只能靠文档说清楚。
 
-**为什么检索页不能换 embedding 模型。** `chunks.embedding` 是 `vector(1024)`，存的是某一个模型的向量。请求时换模型，query 和库里的向量就不在同一个空间，余弦距离照样给数、照样 200，但排序是噪声。看起来正常的错答案比报错恶劣得多。生成用的模型可以换，那一层换 LLM 是安全的。
+**切换 embedding 模型。** 在设置里更换 embedding provider 或模型后，可用「重建索引」为已有切片重算向量。向量查询和索引复用都按文档记录的 provider、模型和维度匹配。混合检索仍能通过 BM25 找到尚未重建的文档。更早的文档缺少向量来源时，同样适用。若此前在模型切换后导入过文档，建议重建一次，以修复历史上可能复用并误标的向量。重建保留原文、切片和页码。
 
 **为什么 `GET /v1/index-info` 存在。** `EMBEDDING_PROVIDER=local` 时真正干活的是 `LOCAL_EMBEDDING_MODEL`，而 `EMBEDDING_MODEL` 还是 DashScope 的默认值，照着配置回显会让界面长期显示一个从来没被调用过的模型名。修法不是打补丁，是把真名变成协议的一部分：`Embedder` 协议带 `model` 和 `provider` 两个属性，三个实现各自返回自己的。
 
