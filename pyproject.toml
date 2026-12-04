@@ -6,7 +6,7 @@ readme = "README.md"
 authors = [
     { name = "emc2gawr", email = "mc2114143893@163.com" }
 ]
-requires-python = ">=3.11"
+requires-python = ">=3.12"
 
 # 不写 `license`：仓库私有且无 LICENSE 文件，填 SPDX id 等于声明不存在的授权。
 keywords = ["llm", "rag", "agent", "mcp", "fastapi", "retrieval-augmented-generation"]
