@@ -10,8 +10,8 @@ import pytest
 
 import lab.rag.reindex as reindex_mod
 from lab.api.rag_reindex_job import ReindexJob, get_reindex_job
-from lab.rag.embedding.base import Embedder
-from lab.rag.reindex import Progress, ReindexReport, StopCheck, _batches, embedding_meta
+from lab.rag.embedding.base import Embedder, embedding_meta
+from lab.rag.reindex import Progress, ReindexReport, StopCheck, _batches
 
 _MAX_TICKS = 500
 

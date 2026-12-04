@@ -21,6 +21,7 @@ from lab.core.config import Settings, get_settings
 from lab.core.errors import InvalidRagSettings, RagSettingsUnavailable, ReindexConflict
 from lab.db.models import Document
 from lab.db.session import get_sessionmaker
+from lab.rag.embedding.base import EmbeddingIdentity, embedding_meta
 from lab.rag_settings import (
     RagOverrides,
     clear,
@@ -84,7 +85,7 @@ class DiscoverBody(BaseModel):
     provider: Annotated[str, Field(min_length=1, max_length=32)]
 
 
-async def _index_status(current_model: str) -> RagIndexStatus:
+async def _index_status(space: EmbeddingIdentity) -> RagIndexStatus:
     """查库核对向量来源；任何连库失败都归一成 `unknown`，不抛。"""
     try:
         factory = get_sessionmaker()
@@ -100,7 +101,8 @@ async def _index_status(current_model: str) -> RagIndexStatus:
         # 空库：没有历史向量，当前模型落地就是一致的。
         return RagIndexStatus(state="fresh")
 
-    models: list[str] = []
+    models: set[str] = set()
+    matched = 0
     for meta in metas:
         if not isinstance(meta, dict):
             continue
@@ -108,13 +110,13 @@ async def _index_status(current_model: str) -> RagIndexStatus:
         if not isinstance(embedding, dict):
             continue
         model = embedding.get("model")
-        if isinstance(model, str) and model and model not in models:
-            models.append(model)
-    models.sort()
+        if isinstance(model, str) and model:
+            models.add(model)
+        if all(embedding.get(key) == value for key, value in space.items()):
+            matched += 1
 
-    if len(models) == 1 and models[0] == current_model:
-        return RagIndexStatus(state="fresh", models=models, documents=documents)
-    return RagIndexStatus(state="stale", models=models, documents=documents)
+    state: Literal["fresh", "stale"] = "fresh" if matched == documents else "stale"
+    return RagIndexStatus(state=state, models=sorted(models), documents=documents)
 
 
 def _effective_rerank_model(settings: Settings) -> str:
@@ -208,7 +210,7 @@ async def _response() -> RagSettingsResponse:
         rerank_candidates=settings.rerank_candidates,
         rerank_enabled=settings.rerank_enabled,
         overridden=overridden_fields(overrides),
-        index=await _index_status(embedder.model),
+        index=await _index_status(embedding_meta(embedder)),
     )
 
 

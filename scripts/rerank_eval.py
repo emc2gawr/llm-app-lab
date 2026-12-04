@@ -14,6 +14,7 @@ from typing import Any
 
 from lab.core.config import get_settings
 from lab.db.session import dispose_engine, get_sessionmaker
+from lab.rag.embedding.base import embedding_meta
 from lab.rag.embedding.dashscope import make_embedder
 from lab.rag.hybrid import DEFAULT_RRF_K, hybrid_search
 from lab.rag.rerank.pipeline import DEFAULT_CANDIDATES, RerankOutcome, rerank_hits
@@ -77,15 +78,18 @@ async def _run(gold_path: Path, top_k: int, rrf_k: int, candidates: int, skip_re
             vectors = await embedder.embed([query])
             embed_ms.append((time.perf_counter() - started) * 1000)
             vector = vectors[0]
+            space = embedding_meta(embedder)
 
             t0 = time.perf_counter()
-            vector_hits: list[SearchHit] = await search_chunks(session, vector, top_k=top_k)
+            vector_hits: list[SearchHit] = await search_chunks(
+                session, vector, top_k=top_k, space=space
+            )
             vector_ms = (time.perf_counter() - t0) * 1000
             search_ms["vector"].append(vector_ms)
 
             t0 = time.perf_counter()
             pool = await hybrid_search(
-                session, vector, query, top_k=candidates, mode="hybrid", rrf_k=rrf_k
+                session, vector, query, top_k=candidates, mode="hybrid", rrf_k=rrf_k, space=space
             )
             hybrid_ms = (time.perf_counter() - t0) * 1000
             search_ms["hybrid"].append(hybrid_ms)

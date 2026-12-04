@@ -15,6 +15,7 @@ from sqlalchemy import ColumnElement, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from lab.db.models import Chunk, Document
+from lab.rag.embedding.base import EmbeddingIdentity
 
 
 @dataclass(frozen=True, slots=True)
@@ -52,6 +53,7 @@ async def search_chunks(
     vector: Sequence[float],
     *,
     top_k: int = 5,
+    space: EmbeddingIdentity | None = None,
 ) -> list[SearchHit]:
     """按余弦距离返回最近邻切片，附带文档级溯源字段。
 
@@ -79,6 +81,8 @@ async def search_chunks(
         .order_by(distance)
         .limit(top_k)
     )
+    if space is not None:
+        statement = statement.where(Document.meta.contains({"embedding": space}))
     rows = (await session.execute(statement)).all()
     return [
         SearchHit(

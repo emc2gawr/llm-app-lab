@@ -1,12 +1,18 @@
-"""进程内去重缓存：按 `chunks.content_hash` 记住算过的向量。
-跨次运行的缓存是库里的 `chunks.embedding`（`indexing.py` 按 content_hash 查）；这里只省同一轮里的重复文本。
-"""
+"""In-memory cache for vectors keyed by space and content hash."""
 
 from __future__ import annotations
 
+import json
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Protocol, runtime_checkable
+
+from lab.rag.embedding.base import EmbeddingIdentity
+
+
+def cache_key(space: EmbeddingIdentity, content_hash: str) -> str:
+    """Namespace a content hash by vector space."""
+    return json.dumps((space["provider"], space["model"], space["dim"], content_hash))
 
 
 @runtime_checkable

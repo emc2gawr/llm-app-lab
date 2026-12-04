@@ -8,13 +8,12 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from lab.db.models import Chunk, Document
-from lab.rag.embedding.base import Embedder
+from lab.rag.embedding.base import Embedder, embedding_meta
 from lab.rag.errors import EmbeddingError
 
 #: 单批条数。DashScope 的上限就是 10，本地服务也接受；批越小越容易在失败时重来。
@@ -36,11 +35,6 @@ class ReindexReport:
     embedded: int
     failed: list[tuple[str, str]] = field(default_factory=list)
     cancelled: bool = False
-
-
-def embedding_meta(embedder: Embedder) -> dict[str, Any]:
-    """写回 `documents.meta.embedding`：与 `lab.rag.indexing._document_meta` 同形状。"""
-    return {"provider": embedder.provider, "model": embedder.model, "dim": embedder.dim}
 
 
 def _batches(count: int, size: int) -> Sequence[slice]:

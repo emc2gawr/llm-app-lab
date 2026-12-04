@@ -13,6 +13,7 @@ from typing import Final, Literal
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from lab.rag.embedding.base import EmbeddingIdentity
 from lab.rag.lexical import BM25Params, LexicalHit, bm25_search
 from lab.rag.search import SearchHit, search_chunks
 
@@ -218,6 +219,7 @@ async def hybrid_search(
     rrf_k: int = DEFAULT_RRF_K,
     candidates: int | None = None,
     params: BM25Params | None = None,
+    space: EmbeddingIdentity | None = None,
 ) -> list[HybridHit]:
     """三模式统一入口；向量通道要 `vector`，BM25 通道要原始文本 `text`。
 
@@ -228,7 +230,7 @@ async def hybrid_search(
         raise ValueError(f"top_k 必须是正数，收到 {top_k}")
 
     if resolved == "vector":
-        hits = await search_chunks(session, vector, top_k=top_k)
+        hits = await search_chunks(session, vector, top_k=top_k, space=space)
         return [_from_search_hit(hit, rank) for rank, hit in enumerate(hits, start=1)]
 
     if resolved == "bm25":
@@ -238,6 +240,6 @@ async def hybrid_search(
     pool = candidate_pool(top_k) if candidates is None else candidates
     if pool <= 0:
         raise ValueError(f"candidates 必须是正数，收到 {pool}")
-    vector_hits = await search_chunks(session, vector, top_k=pool)
+    vector_hits = await search_chunks(session, vector, top_k=pool, space=space)
     lexical_hits = await bm25_search(session, text, top_k=pool, params=params)
     return _fuse(vector_hits, lexical_hits, top_k=top_k, rrf_k=rrf_k)

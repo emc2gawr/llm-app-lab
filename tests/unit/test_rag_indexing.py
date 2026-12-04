@@ -37,7 +37,8 @@ from lab.core.config import Settings
 from lab.db.models import Chunk, Document
 from lab.rag.chunking import ChunkDraft, chunk_document
 from lab.rag.cleaning import clean_document
-from lab.rag.embedding.cache import MemoryEmbeddingCache
+from lab.rag.embedding.base import embedding_meta
+from lab.rag.embedding.cache import MemoryEmbeddingCache, cache_key
 from lab.rag.errors import EmptyTextLayerError
 from lab.rag.indexing import _known_from_db, index_document
 from lab.rag.parsing import parse_document
@@ -191,8 +192,9 @@ class _FakeSession:
 class _RecordingEmbedder:
     """记下每一次 embed 的入参 —— "缓存命中时不该再调它"靠这个断言。"""
 
-    def __init__(self, *, dim: int = _DIM) -> None:
+    def __init__(self, *, dim: int = _DIM, model: str = "fake-embedding-model") -> None:
         self._dim = dim
+        self._model = model
         self.calls: list[list[str]] = []
 
     @property
@@ -201,7 +203,7 @@ class _RecordingEmbedder:
 
     @property
     def model(self) -> str:
-        return "fake-embedding-model"
+        return self._model
 
     @property
     def provider(self) -> str:
@@ -227,7 +229,7 @@ async def test_known_from_db_skips_the_query_when_there_is_nothing_to_look_up() 
     """空哈希列表必须早退：一份全是新文本的文档不该白跑一次 IN () 查询。"""
     session = _FakeSession(known_rows=[("h", [1.0])])
 
-    assert await _known_from_db(_session(session), []) == {}
+    assert await _known_from_db(_session(session), [], embedding_meta(_RecordingEmbedder())) == {}
     assert session.selects == []
 
 
@@ -235,7 +237,9 @@ async def test_known_from_db_maps_each_hash_to_a_float_tuple() -> None:
     """返回值是 `tuple[float, ...]`：`plan_embeddings` 与 `Chunk.embedding` 都吃这个形状。"""
     session = _FakeSession(known_rows=[("h1", [1.0, 2.0]), ("h2", [3])])
 
-    known = await _known_from_db(_session(session), ["h1", "h2"])
+    known = await _known_from_db(
+        _session(session), ["h1", "h2"], embedding_meta(_RecordingEmbedder())
+    )
 
     assert known == {"h1": (1.0, 2.0), "h2": (3.0,)}
     assert all(isinstance(value, float) for vector in known.values() for value in vector)
@@ -250,7 +254,7 @@ async def test_known_from_db_keeps_the_first_row_per_hash() -> None:
     """
     session = _FakeSession(known_rows=[("h1", [1.0]), ("h1", [9.0]), ("h1", [7.0])])
 
-    known = await _known_from_db(_session(session), ["h1"])
+    known = await _known_from_db(_session(session), ["h1"], embedding_meta(_RecordingEmbedder()))
 
     assert known == {"h1": (1.0,)}
 
@@ -259,7 +263,9 @@ async def test_known_from_db_drops_rows_whose_vector_is_null() -> None:
     """`embedding IS NULL` 的切片代表"解析过但没算向量"，不能被当成算过了。"""
     session = _FakeSession(known_rows=[("h1", None), ("h2", [0.5])])
 
-    known = await _known_from_db(_session(session), ["h1", "h2"])
+    known = await _known_from_db(
+        _session(session), ["h1", "h2"], embedding_meta(_RecordingEmbedder())
+    )
 
     assert known == {"h2": (0.5,)}
 
@@ -268,7 +274,10 @@ async def test_known_from_db_only_reads_hashed_chunks_that_have_vectors() -> Non
     """SQL 的两条过滤条件就是"第二层缓存"的定义，改掉了会静默多花钱。"""
     session = _FakeSession()
 
-    await _known_from_db(_session(session), ["a", "b"])
+    space = embedding_meta(_RecordingEmbedder())
+    await _known_from_db(_session(session), ["a", "b"], space)
+
+    assert {"embedding": space} in session.selects[0].compile().params.values()
 
     sql = " ".join(str(session.selects[0]).split())
     assert "chunks.content_hash" in sql
@@ -416,10 +425,10 @@ async def test_process_memory_cache_is_checked_before_the_database(tmp_path: Pat
     )
     hashes = sorted({draft.content_hash for draft in _drafts_for(path)})
     cache = MemoryEmbeddingCache()
-    for content_hash in hashes:
-        cache.put(content_hash, _SENTINEL)
-    session = _FakeSession()
     embedder = _RecordingEmbedder()
+    for content_hash in hashes:
+        cache.put(cache_key(embedding_meta(embedder), content_hash), _SENTINEL)
+    session = _FakeSession()
 
     stats = await index_document(
         _session(session), path, embedder=embedder, cache=cache, settings=_settings()
@@ -503,3 +512,21 @@ async def test_empty_draft_list_raises_with_the_filename_in_the_detail(
     assert session.documents == []
     assert session.chunks == []
     assert session.term_rows == []
+
+
+async def test_shared_cache_never_reuses_vectors_from_another_model(tmp_path: Path) -> None:
+    path = _write_docx(
+        tmp_path / "document.docx",
+        sections=[("向量模型", ["这段文本会被重复向量化。"])],
+    )
+    cache = MemoryEmbeddingCache()
+    first = _RecordingEmbedder()
+    other = _RecordingEmbedder(model=first.model + "-new")
+    await index_document(_session(_FakeSession()), path, embedder=first, cache=cache)
+
+    same_model = await index_document(_session(_FakeSession()), path, embedder=first, cache=cache)
+    other_model = await index_document(_session(_FakeSession()), path, embedder=other, cache=cache)
+
+    assert same_model.embedded_count == 0
+    assert other_model.embedded_count > 0
+    assert other_model.reused_count == 0

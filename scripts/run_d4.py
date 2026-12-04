@@ -22,7 +22,7 @@ from lab.db.models import Chunk, Document
 from lab.db.session import dispose_engine, get_sessionmaker
 from lab.eval.coverage import ContentMetrics, summarize_content
 from lab.eval.dataset import EvalCase, load_dataset
-from lab.rag.embedding.base import Embedder
+from lab.rag.embedding.base import Embedder, embedding_meta
 from lab.rag.embedding.dashscope import make_embedder
 from lab.rag.hybrid import hybrid_search
 from lab.rag.rerank.client import RerankClient
@@ -184,6 +184,7 @@ class D4Runner:
                 top_k=fetch,
                 mode=mode,
                 candidates=POOL,
+                space=embedding_meta(self._embedder),
             )
             if rerank:
                 outcome = await rerank_hits(

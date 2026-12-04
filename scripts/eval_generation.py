@@ -39,7 +39,7 @@ from lab.rag.answer import (
     abstain_reason,
     answer_from_hits,
 )
-from lab.rag.embedding.base import Embedder
+from lab.rag.embedding.base import Embedder, embedding_meta
 from lab.rag.embedding.dashscope import make_embedder
 from lab.rag.hybrid import hybrid_search
 from lab.rag.rerank.pipeline import rerank_hits
@@ -118,6 +118,7 @@ class GenerationRunner:
             top_k=POOL,
             mode="hybrid",
             candidates=POOL,
+            space=embedding_meta(self._embedder),
         )
         outcome = await rerank_hits(case.question, coarse, top_n=TOP_K, candidates=POOL)
         hits = list(outcome.hits)

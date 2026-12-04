@@ -30,7 +30,7 @@ from lab.eval.runner import (
     attribute_badcases,
     run_eval,
 )
-from lab.rag.embedding.base import Embedder
+from lab.rag.embedding.base import Embedder, embedding_meta
 from lab.rag.embedding.dashscope import make_embedder
 from lab.rag.hybrid import hybrid_search
 from lab.rag.rerank.pipeline import rerank_hits
@@ -160,6 +160,7 @@ class LibraryRetriever:
             mode=spec.mode,
             rrf_k=spec.rrf_k,
             candidates=pool,
+            space=embedding_meta(self._embedder),
         )
         coarse_ids = tuple(int(hit.chunk_id) for hit in coarse_hits)
 

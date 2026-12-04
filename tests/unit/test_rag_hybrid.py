@@ -17,6 +17,7 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
 import lab.rag.hybrid as hybrid_mod
+from lab.rag.embedding.base import EmbeddingIdentity
 from lab.rag.hybrid import (
     DEFAULT_RRF_K,
     MATCHED_BOTH,
@@ -163,7 +164,11 @@ async def test_hybrid_search_vector_mode_skips_bm25(monkeypatch: pytest.MonkeyPa
     calls: list[str] = []
 
     async def _fake_search(
-        session: object, vector: Sequence[float], *, top_k: int
+        session: object,
+        vector: Sequence[float],
+        *,
+        top_k: int,
+        space: EmbeddingIdentity | None = None,
     ) -> list[SearchHit]:
         calls.append(f"vector:{top_k}")
         return [_search_hit(1)]
@@ -188,7 +193,11 @@ async def test_hybrid_search_bm25_mode_skips_vector(monkeypatch: pytest.MonkeyPa
     calls: list[str] = []
 
     async def _fake_search(
-        session: object, vector: Sequence[float], *, top_k: int
+        session: object,
+        vector: Sequence[float],
+        *,
+        top_k: int,
+        space: EmbeddingIdentity | None = None,
     ) -> list[SearchHit]:
         calls.append("vector")
         return []
@@ -215,7 +224,11 @@ async def test_hybrid_search_hybrid_mode_uses_candidate_pool(
     calls: list[str] = []
 
     async def _fake_search(
-        session: object, vector: Sequence[float], *, top_k: int
+        session: object,
+        vector: Sequence[float],
+        *,
+        top_k: int,
+        space: EmbeddingIdentity | None = None,
     ) -> list[SearchHit]:
         calls.append(f"vector:{top_k}")
         return [_search_hit(1), _search_hit(2)]
@@ -254,7 +267,11 @@ async def test_hybrid_search_accepts_explicit_candidates(
     calls: list[str] = []
 
     async def _fake_search(
-        session: object, vector: Sequence[float], *, top_k: int
+        session: object,
+        vector: Sequence[float],
+        *,
+        top_k: int,
+        space: EmbeddingIdentity | None = None,
     ) -> list[SearchHit]:
         calls.append(f"vector:{top_k}")
         return [_search_hit(1)]
@@ -278,7 +295,11 @@ async def test_hybrid_search_forwards_bm25_params(monkeypatch: pytest.MonkeyPatc
     seen: list[BM25Params | None] = []
 
     async def _fake_search(
-        session: object, vector: Sequence[float], *, top_k: int
+        session: object,
+        vector: Sequence[float],
+        *,
+        top_k: int,
+        space: EmbeddingIdentity | None = None,
     ) -> list[SearchHit]:
         return [_search_hit(1)]
 

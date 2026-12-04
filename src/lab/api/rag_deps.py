@@ -5,7 +5,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator, Sequence
-from functools import lru_cache
+from functools import lru_cache, partial
 from pathlib import Path
 from typing import Annotated, Any, Protocol
 
@@ -17,6 +17,7 @@ from lab.core.config import get_settings
 from lab.db.session import get_session
 from lab.rag.conversation import DialogueTurn, load_recent, save_turn
 from lab.rag.embedding import Embedder
+from lab.rag.embedding.base import embedding_meta
 from lab.rag.embedding.dashscope import make_embedder
 from lab.rag.hybrid import DEFAULT_RRF_K, HybridHit, hybrid_search
 from lab.rag.indexing import IndexStats, index_document
@@ -106,40 +107,6 @@ async def index_path(
     return await index_document(session, path, embedder=embedder)
 
 
-async def search_by_vector(
-    session: AsyncSession,
-    vector: Sequence[float],
-    *,
-    top_k: int,
-) -> list[SearchHit]:
-    """真实检索实现：`embedding <=> :vector` 排序 + join 文档信息。"""
-    return await search_chunks(session, vector, top_k=top_k)
-
-
-async def search_hybrid(
-    session: AsyncSession,
-    vector: Sequence[float],
-    text: str,
-    *,
-    top_k: int,
-    mode: str,
-    rrf_k: int = DEFAULT_RRF_K,
-    candidates: int | None = None,
-    params: BM25Params | None = None,
-) -> list[HybridHit]:
-    """真实混合检索：两路各召回一个候选池，RRF 融合后取前 `top_k`。"""
-    return await hybrid_search(
-        session,
-        vector,
-        text,
-        top_k=top_k,
-        mode=mode,
-        rrf_k=rrf_k,
-        candidates=candidates,
-        params=params,
-    )
-
-
 async def rerank_candidates(
     query: str,
     hits: Sequence[Any],
@@ -154,12 +121,15 @@ def get_indexer() -> Indexer:
     return index_path
 
 
-def get_searcher() -> Searcher:
-    return search_by_vector
+EmbedderDep = Annotated[Embedder, Depends(get_embedder)]
 
 
-def get_hybrid_searcher() -> HybridSearcher:
-    return search_hybrid
+def get_searcher(embedder: EmbedderDep) -> Searcher:
+    return partial(search_chunks, space=embedding_meta(embedder))
+
+
+def get_hybrid_searcher(embedder: EmbedderDep) -> HybridSearcher:
+    return partial(hybrid_search, space=embedding_meta(embedder))
 
 
 def get_reranker() -> Reranker:
@@ -167,7 +137,6 @@ def get_reranker() -> Reranker:
 
 
 SessionDep = Annotated[AsyncSession, Depends(get_rag_session)]
-EmbedderDep = Annotated[Embedder, Depends(get_embedder)]
 IndexerDep = Annotated[Indexer, Depends(get_indexer)]
 SearcherDep = Annotated[Searcher, Depends(get_searcher)]
 HybridSearcherDep = Annotated[HybridSearcher, Depends(get_hybrid_searcher)]

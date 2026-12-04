@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Protocol, runtime_checkable
+from typing import Protocol, TypedDict, runtime_checkable
 
 
 @runtime_checkable
@@ -56,3 +56,16 @@ class EmbedBatchResult:
     vectors: tuple[tuple[float, ...], ...]
     api_calls: int
     texts: int
+
+
+class EmbeddingIdentity(TypedDict):
+    """Persisted identity of a vector space."""
+
+    provider: str
+    model: str
+    dim: int
+
+
+def embedding_meta(embedder: Embedder) -> EmbeddingIdentity:
+    """Describe the vector space reported by the active embedder."""
+    return {"provider": embedder.provider, "model": embedder.model, "dim": embedder.dim}

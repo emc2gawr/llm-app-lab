@@ -14,6 +14,7 @@ from typing import Any
 
 from lab.core.config import get_settings
 from lab.db.session import dispose_engine, get_sessionmaker
+from lab.rag.embedding.base import embedding_meta
 from lab.rag.embedding.dashscope import make_embedder
 from lab.rag.hybrid import DEFAULT_RRF_K, RETRIEVAL_MODES, hybrid_search
 
@@ -80,6 +81,7 @@ async def _run(gold_path: Path, top_k: int, rrf_k: int) -> int:
                     top_k=top_k,
                     mode=mode,
                     rrf_k=rrf_k,
+                    space=embedding_meta(embedder),
                 )
                 elapsed = (time.perf_counter() - t0) * 1000
                 per_mode[mode] = hits

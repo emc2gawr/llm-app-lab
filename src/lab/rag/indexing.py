@@ -21,8 +21,8 @@ from lab.core.config import Settings, get_settings
 from lab.db.models import Chunk, Document, ensure_embedding_dim
 from lab.rag.chunking import ChunkDraft, chunk_document
 from lab.rag.cleaning import clean_document
-from lab.rag.embedding.base import Embedder
-from lab.rag.embedding.cache import EmbeddingCache, MemoryEmbeddingCache
+from lab.rag.embedding.base import Embedder, EmbeddingIdentity, embedding_meta
+from lab.rag.embedding.cache import EmbeddingCache, MemoryEmbeddingCache, cache_key
 from lab.rag.embedding.dashscope import make_embedder
 from lab.rag.errors import EmptyTextLayerError, IndexParamsMismatchError
 from lab.rag.lexical.index import store_terms
@@ -84,13 +84,15 @@ def file_content_hash(path: Path) -> str:
 
 
 async def _known_from_db(
-    session: AsyncSession, hashes: Sequence[str]
+    session: AsyncSession, hashes: Sequence[str], space: EmbeddingIdentity
 ) -> dict[str, tuple[float, ...]]:
     """跨次运行的向量缓存：库里已经有向量的同内容切片。"""
     if not hashes:
         return {}
     rows = await session.execute(
         select(Chunk.content_hash, Chunk.embedding)
+        .join(Document, Document.id == Chunk.doc_id)
+        .where(Document.meta.contains({"embedding": space}))
         .where(Chunk.content_hash.in_(list(hashes)))
         .where(Chunk.embedding.is_not(None))
     )
@@ -161,27 +163,29 @@ async def index_document(
             detail=f"文件：{source.name}",
         )
 
-    memory_cache: EmbeddingCache = cache or MemoryEmbeddingCache()
+    embedder = embedder or make_embedder(settings)
+    space = embedding_meta(embedder)
+    memory_cache: EmbeddingCache = cache if cache is not None else MemoryEmbeddingCache()
     hashes = [draft.content_hash for draft in drafts]
     unique = list(dict.fromkeys(hashes))
 
+    keys = {content_hash: cache_key(space, content_hash) for content_hash in unique}
     known: dict[str, tuple[float, ...]] = {}
     for content_hash in unique:
-        cached = memory_cache.get(content_hash)
+        cached = memory_cache.get(keys[content_hash])
         if cached is not None:
             known[content_hash] = cached
-    for content_hash, vector in (await _known_from_db(session, unique)).items():
-        known.setdefault(content_hash, vector)
+    missing = [content_hash for content_hash in unique if content_hash not in known]
+    known.update(await _known_from_db(session, missing, space))
 
     plan = plan_embeddings(hashes, known=known)
-    embedder = embedder or make_embedder(settings)
     text_by_hash = {draft.content_hash: draft.content for draft in drafts}
 
     if plan.to_embed:
         texts = [text_by_hash[content_hash] for content_hash in plan.to_embed]
         vectors = await embedder.embed(texts)
         for content_hash, computed in zip(plan.to_embed, vectors, strict=True):
-            memory_cache.put(content_hash, computed)
+            memory_cache.put(keys[content_hash], computed)
             known[content_hash] = tuple(float(value) for value in computed)
 
     document = Document(
@@ -190,9 +194,7 @@ async def index_document(
         content_hash=document_hash,
         page_count=parsed.page_count,
         status="indexed",
-        meta=_document_meta(
-            cleaned, drafts, settings, embedder=embedder, chunk_size=size, chunk_overlap=gap
-        ),
+        meta=_document_meta(cleaned, drafts, space, chunk_size=size, chunk_overlap=gap),
     )
     session.add(document)
     # flush 拿到 document.id（PgUUID 的 server_default 在 INSERT 之后才生成）。
@@ -235,9 +237,8 @@ async def index_document(
 def _document_meta(
     cleaned: Any,
     drafts: Sequence[ChunkDraft],
-    settings: Settings,
+    space: EmbeddingIdentity,
     *,
-    embedder: Embedder,
     chunk_size: int,
     chunk_overlap: int,
 ) -> dict[str, Any]:
@@ -256,9 +257,5 @@ def _document_meta(
             "notes": sum(1 for draft in drafts if draft.kind == "notes"),
         },
         # 必须取实际算向量的对象，否则 meta 会记下一个从未被调用过的模型名。
-        "embedding": {
-            "provider": embedder.provider,
-            "model": embedder.model,
-            "dim": embedder.dim,
-        },
+        "embedding": space,
     }
