@@ -23,7 +23,7 @@ from typing import Any
 from lab.agent.approval import ApprovalBroker
 from lab.agent.loop import AgentEvent, AgentFinished, TextDelta, ToolExecuted, run_agent
 from lab.agent.tools import ToolRegistry, ToolResult
-from lab.api.agent_routes import HEARTBEAT_INTERVAL_S, _agent_sse, _drive_run
+from lab.api.agent_routes import HEARTBEAT_INTERVAL_S, _agent_sse, _translate_run
 from lab.api.agent_runs import AgentRun, AgentRunRegistry
 from lab.core.client import LLMClient
 from lab.core.config import Settings
@@ -67,9 +67,7 @@ async def _stream_lines(
     """起一个内联 run，收完订阅端写出的所有行（等价于旧版直接驱动 `_agent_sse`）。"""
     run = AgentRun(request_id=request_id, created=created, model=model)
     registry = AgentRunRegistry()
-    task = asyncio.create_task(
-        _drive_run(run, events, registry=registry, ledger=ledger, approvals=approvals)
-    )
+    task = registry.start(run, _translate_run(run, events, ledger=ledger, approvals=approvals))
     lines: list[str] = []
     try:
         async for line in _agent_sse(run=run, request=request, interval=interval):
@@ -223,9 +221,7 @@ async def test_subscriber_is_counted_as_a_viewer() -> None:
     spy = _ViewerSpy()
     run = AgentRun(request_id="req-viewer", created=1, model="mock-chat")
     registry = AgentRunRegistry()
-    task = asyncio.create_task(
-        _drive_run(run, _events(), registry=registry, ledger=None, approvals=None)
-    )
+    task = registry.start(run, _translate_run(run, _events(), ledger=None, approvals=None))
     try:
         async for _line in _agent_sse(
             run=run,

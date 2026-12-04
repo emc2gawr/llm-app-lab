@@ -1,7 +1,4 @@
-"""`POST /v1/agent/chat` —— 带工具轨迹的对话流（SSE）。
-
-决策轮非流式（带 tools），最终回答轮流式；`SessionDep` 的退出被 FastAPI 推迟到流结束，流内可安全查库。
-"""
+"""Agent chat, tool approvals and resumable SSE."""
 
 from __future__ import annotations
 
@@ -10,13 +7,15 @@ import functools
 import json
 import os
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final, Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from lab import audit, workspace
 from lab.agent import agents_md, compaction, sandbox
@@ -45,7 +44,7 @@ from lab.api.auth import require_token
 from lab.api.deps import ClientDep, UsageLedgerDep
 from lab.api.errors import error_body
 from lab.api.middleware import new_request_id
-from lab.api.rag_deps import EmbedderDep, HybridSearcherDep, RerankerDep, SessionDep
+from lab.api.rag_deps import EmbedderDep, HybridSearcherDep, RerankerDep
 from lab.api.schemas import ApprovalDecisionRequest, ChatCompletionRequest, UsageOut
 from lab.api.sse import (
     PING_FRAME,
@@ -56,6 +55,7 @@ from lab.api.sse import (
 from lab.core.config import get_settings
 from lab.core.usage import UsageLedger, UsageRecord
 from lab.db.models import Chunk
+from lab.db.session import get_sessionmaker
 from lab.rag.hybrid import DEFAULT_RRF_K, validate_mode
 
 if TYPE_CHECKING:  # pragma: no cover - 仅类型标注用
@@ -121,12 +121,19 @@ def _audit_outcome(
 # --------------------------------------------------------------- RAG 工具实现
 
 
+type AgentSessionFactory = Callable[[], AbstractAsyncContextManager[AsyncSession]]
+
+
+def _open_agent_session() -> AsyncSession:
+    return get_sessionmaker()()
+
+
 async def _search_knowledge(
     query: str,
     mode: str,
     top_k: int,
     *,
-    session: Any,
+    open_session: AgentSessionFactory,
     embedder: Embedder,
     hybrid_searcher: Any,
     reranker: Any,
@@ -143,18 +150,17 @@ async def _search_knowledge(
     pool = max(settings.rerank_candidates, resolved_top_k)
     started = time.perf_counter()
 
-    if mode == "bm25":
-        # 纯关键词模式不需要查询向量，正好能在没配 embedding 的环境里单独跑。
-        raw_hits: list[Any] = list(
-            await hybrid_searcher(session, [], query, top_k=pool, mode=mode, rrf_k=DEFAULT_RRF_K)
-        )
-    else:
+    vector: list[float] = []
+    if mode != "bm25":
         vectors = await embedder.embed([query])
         if not vectors:
             return ToolResult(ok=False, error="embedding 服务没有返回任何向量，检索失败")
+        vector = vectors[0]
+
+    async with open_session() as session:
         raw_hits = list(
             await hybrid_searcher(
-                session, vectors[0], query, top_k=pool, mode=mode, rrf_k=DEFAULT_RRF_K
+                session, vector, query, top_k=pool, mode=mode, rrf_k=DEFAULT_RRF_K
             )
         )
 
@@ -198,32 +204,37 @@ async def _search_knowledge(
     )
 
 
-async def _get_chunk_context(chunk_id: int, window: int, *, session: Any) -> ToolResult:
+async def _get_chunk_context(
+    chunk_id: int, window: int, *, open_session: AgentSessionFactory
+) -> ToolResult:
     """`get_chunk_context` 的注入实现：按 `chunk_index` 取相邻片段。
 
     两次查询而不是一次 JOIN：先取锚点、再按区间取，这样「片段不存在」和「附近是空的」
     能回不同的错误。
     """
     resolved_window = max(0, min(window, 3))
-    anchor = (
-        await session.execute(select(Chunk.doc_id, Chunk.chunk_index).where(Chunk.id == chunk_id))
-    ).first()
-    if anchor is None:
-        return ToolResult(ok=False, error=f"片段 {chunk_id} 不存在（可能已经重建索引）")
-    doc_id = anchor[0]
-    index = int(anchor[1])
-
-    rows = (
-        await session.execute(
-            select(Chunk.chunk_index, Chunk.page, Chunk.content)
-            .where(
-                Chunk.doc_id == doc_id,
-                Chunk.chunk_index >= max(0, index - resolved_window),
-                Chunk.chunk_index <= index + resolved_window,
+    async with open_session() as session:
+        anchor = (
+            await session.execute(
+                select(Chunk.doc_id, Chunk.chunk_index).where(Chunk.id == chunk_id)
             )
-            .order_by(Chunk.chunk_index)
-        )
-    ).all()
+        ).first()
+        if anchor is None:
+            return ToolResult(ok=False, error=f"片段 {chunk_id} 不存在（可能已经重建索引）")
+        doc_id = anchor[0]
+        index = int(anchor[1])
+
+        rows = (
+            await session.execute(
+                select(Chunk.chunk_index, Chunk.page, Chunk.content)
+                .where(
+                    Chunk.doc_id == doc_id,
+                    Chunk.chunk_index >= max(0, index - resolved_window),
+                    Chunk.chunk_index <= index + resolved_window,
+                )
+                .order_by(Chunk.chunk_index)
+            )
+        ).all()
     if not rows:
         return ToolResult(ok=False, error=f"片段 {chunk_id} 附近没有可用内容")
 
@@ -642,21 +653,6 @@ async def _translate_run(
         )
 
 
-async def _drive_run(
-    run: AgentRun,
-    events: AsyncIterator[AgentEvent],
-    *,
-    registry: AgentRunRegistry,
-    ledger: UsageLedger | None,
-    approvals: ApprovalBroker | None,
-) -> None:
-    """run 的主体：翻译写日志；正常、异常、取消都要置完成，订阅端才收得掉。"""
-    try:
-        await _translate_run(run, events, ledger=ledger, approvals=approvals)
-    finally:
-        registry.finish(run)
-
-
 async def _agent_sse(
     *,
     run: AgentRun,
@@ -689,7 +685,7 @@ async def _agent_sse(
                 yield "data: [DONE]\n\n"
                 return
             await run.wait_change(interval)
-            if not run.events_after(cursor):
+            if not run.done and not run.events_after(cursor):
                 yield PING_FRAME
     finally:
         if approvals is not None:
@@ -859,7 +855,6 @@ def register_agent_routes(app: FastAPI) -> None:
         request: Request,
         client: ClientDep,
         ledger: UsageLedgerDep,
-        session: SessionDep,
         embedder: EmbedderDep,
         hybrid_searcher: HybridSearcherDep,
         reranker: RerankerDep,
@@ -874,7 +869,6 @@ def register_agent_routes(app: FastAPI) -> None:
             request=request,
             client=client,
             ledger=ledger,
-            session=session,
             embedder=embedder,
             hybrid_searcher=hybrid_searcher,
             reranker=reranker,
@@ -952,7 +946,6 @@ async def _build_response(
     request: Request,
     client: LLMClient,
     ledger: UsageLedger,
-    session: Any,
     embedder: Embedder,
     hybrid_searcher: Any,
     reranker: Any,
@@ -976,9 +969,6 @@ async def _build_response(
     created = int(time.time())
     display = display_model(payload.model or client.default_model)
 
-    # 工具注册表每请求一份：RAG 工具要闭包捕获本次 session，做成单例会把上一个请求的
-    # session 漏给下一个。MCP 相反是进程级长连接（`npx` 冷启动慢），这里只取当次快照，
-    # 免得管理器 reload 后「发给模型的 schema」与「执行时的注册表」对不上。
     manager = getattr(request.app.state, "mcp_manager", None)
     mcp_specs = manager.tool_specs() if manager is not None else None
 
@@ -997,12 +987,12 @@ async def _build_response(
         circuit_breaker=getattr(client, "cooldown", None),
         search_knowledge=functools.partial(
             _search_knowledge,
-            session=session,
+            open_session=_open_agent_session,
             embedder=embedder,
             hybrid_searcher=hybrid_searcher,
             reranker=reranker,
         ),
-        get_chunk_context=functools.partial(_get_chunk_context, session=session),
+        get_chunk_context=functools.partial(_get_chunk_context, open_session=_open_agent_session),
         mcp_tools=mcp_specs,
         mcp_catalog_limit=get_settings().mcp_tool_catalog_limit,
         file_root=file_root,
@@ -1011,7 +1001,6 @@ async def _build_response(
     budget = _resolve_budget(payload)
     #: run 表惰性兜底：同审批登记处，不带 lifespan 的 `TestClient` 也能用。
     run_registry = _run_registry(request)
-    run = run_registry.create(request_id=request_id, created=created, model=display)
     messages = compaction.inject_context_summary(
         [message.model_dump() for message in payload.messages],
         payload.context_summary,
@@ -1019,6 +1008,7 @@ async def _build_response(
     if get_settings().agent_agents_md:
         # 每次请求现读：用户改完 AGENTS.md 不用重启。指令只进 system 消息，不改变工具权限。
         messages = agents_md.inject(messages, agents_md.load_agents_md(file_root))
+    run = run_registry.create(request_id=request_id, created=created, model=display)
     events = run_agent(
         client=client,
         registry=registry,
@@ -1038,9 +1028,7 @@ async def _build_response(
         # 审批单记下属于哪条 run：没人订阅时走 park，而不是 120s 就判无人答复。
         approval_run_id=run.run_id,
     )
-    run.task = asyncio.create_task(
-        _drive_run(run, events, registry=run_registry, ledger=ledger, approvals=approvals)
-    )
+    run_registry.start(run, _translate_run(run, events, ledger=ledger, approvals=approvals))
     return _sse_response(run, request, _last_event_id(request), approvals)
 
 

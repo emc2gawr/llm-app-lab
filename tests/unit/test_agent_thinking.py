@@ -27,7 +27,7 @@ from lab.agent.loop import (
     run_agent,
 )
 from lab.agent.tools import build_default_registry
-from lab.api.agent_routes import HEARTBEAT_INTERVAL_S, _agent_sse, _drive_run
+from lab.api.agent_routes import HEARTBEAT_INTERVAL_S, _agent_sse, _translate_run
 from lab.api.agent_runs import AgentRun, AgentRunRegistry
 from lab.core.cost import Usage
 from lab.core.usage import UsageLedger
@@ -109,9 +109,7 @@ async def _stream_lines(
     """起一个内联 run，收完订阅端写出的所有行（等价于旧版直接驱动 `_agent_sse`）。"""
     run = AgentRun(request_id=request_id, created=created, model=model)
     registry = AgentRunRegistry()
-    task = asyncio.create_task(
-        _drive_run(run, events, registry=registry, ledger=ledger, approvals=approvals)
-    )
+    task = registry.start(run, _translate_run(run, events, ledger=ledger, approvals=approvals))
     lines: list[str] = []
     try:
         async for line in _agent_sse(run=run, request=request, interval=interval):

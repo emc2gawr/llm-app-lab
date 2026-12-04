@@ -38,9 +38,9 @@ from lab.agent.loop import (
 from lab.api.agent_routes import (
     HEARTBEAT_INTERVAL_S,
     _agent_sse,
-    _drive_run,
     _get_chunk_context,
     _search_knowledge,
+    _translate_run,
 )
 from lab.api.agent_runs import AgentRun, AgentRunRegistry
 from lab.api.deps import get_client, get_usage_ledger
@@ -98,9 +98,7 @@ async def _stream_lines(
     """起一个内联 run，收完订阅端写出的所有行（等价于旧版直接驱动 `_agent_sse`）。"""
     run = AgentRun(request_id=request_id, created=created, model=model)
     registry = AgentRunRegistry()
-    task = asyncio.create_task(
-        _drive_run(run, events, registry=registry, ledger=ledger, approvals=approvals)
-    )
+    task = registry.start(run, _translate_run(run, events, ledger=ledger, approvals=approvals))
     lines: list[str] = []
     try:
         async for line in _agent_sse(run=run, request=request, interval=interval):
@@ -320,15 +318,25 @@ async def test_search_knowledge_bm25_skips_embedding_and_surfaces_rerank_fallbac
         async def embed(self, texts: Sequence[str]) -> list[list[float]]:
             raise AssertionError("bm25 模式不该调 embedder")
 
+    @contextlib.asynccontextmanager
+    async def open_session() -> AsyncIterator[Any]:
+        calls["session"] = "open"
+        try:
+            yield _FakeSession()
+        finally:
+            calls["session"] = "closed"
+
     async def _hybrid(
         sess: object, vector: object, text: str, *, top_k: int, mode: str, rrf_k: int
     ) -> list[SearchHit]:
+        assert calls["session"] == "open"
         calls["vector"] = vector
         calls["mode"] = mode
         calls["top_k"] = top_k
         return [_hit(11), _hit(12, page=5)]
 
     async def _reranker(query: str, hits: list[SearchHit], *, top_n: int) -> RerankOutcome:
+        assert calls["session"] == "closed"
         # 模拟"没配凭据"的静默降级：hits 原样返回，applied=False 且有 reason
         return RerankOutcome(
             hits=list(hits)[:top_n],
@@ -344,7 +352,7 @@ async def test_search_knowledge_bm25_skips_embedding_and_surfaces_rerank_fallbac
         "核心 CPI",
         "bm25",
         2,
-        session=_FakeSession(),
+        open_session=open_session,
         embedder=_ExplodingEmbedder(),
         hybrid_searcher=_hybrid,
         reranker=_reranker,
@@ -383,7 +391,12 @@ async def test_get_chunk_context_reports_missing_anchor_separately() -> None:
             return _Result()
 
     session = _EmptySession()
-    result = await _get_chunk_context(999, 1, session=session)
+
+    @contextlib.asynccontextmanager
+    async def open_session() -> AsyncIterator[Any]:
+        yield session
+
+    result = await _get_chunk_context(999, 1, open_session=open_session)
 
     assert result.ok is False
     assert "不存在" in (result.error or "")

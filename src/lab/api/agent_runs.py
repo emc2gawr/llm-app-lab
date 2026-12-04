@@ -8,14 +8,17 @@ import json
 import time
 import uuid
 from collections import deque
-from typing import Final
+from collections.abc import Coroutine
+from typing import Any, Final
+
+from lab.core.errors import ConcurrencyLimitError
 
 #: 条数与字节双上限：够覆盖一次断线，又不至于让长任务把内存吃光。
 MAX_EVENTS: Final[int] = 2_000
 MAX_BYTES: Final[int] = 2 * 1024 * 1024
 #: 跑完的 run 保留这么久供重连补读终态；进程重启即丢。
 RUN_TTL_S: Final[float] = 600.0
-#: 同时存在的 run 上限，超出先丢最早的。
+#: 同时存在的 run 上限，仅淘汰已结束的 run。
 MAX_RUNS: Final[int] = 64
 
 
@@ -83,11 +86,20 @@ class AgentRunRegistry:
 
     def create(self, *, request_id: str, created: int, model: str) -> AgentRun:
         self.purge()
-        while len(self._runs) >= MAX_RUNS:
-            self._drop(min(self._runs.values(), key=lambda run: run.created).run_id)
+        if len(self._runs) >= MAX_RUNS:
+            if not self._finished_at:
+                raise ConcurrencyLimitError("任务运行数已达上限，请等待完成或取消已有任务")
+            self._drop(min(self._finished_at, key=self._finished_at.__getitem__))
         run = AgentRun(request_id=request_id, created=created, model=model)
         self._runs[run.run_id] = run
         return run
+
+    def start(self, run: AgentRun, work: Coroutine[Any, Any, None]) -> asyncio.Task[None]:
+        """Attach work and record its terminal state even if cancelled before startup."""
+        task = asyncio.create_task(work)
+        run.task = task
+        task.add_done_callback(lambda _: self.finish(run))
+        return task
 
     def get(self, run_id: str) -> AgentRun | None:
         self.purge()
@@ -116,7 +128,9 @@ class AgentRunRegistry:
                 ensure_ascii=False,
             )
         )
-        if run.task is not None and not run.task.done():
+        if run.task is None:
+            self.finish(run)
+        else:
             run.task.cancel()
         return True
 

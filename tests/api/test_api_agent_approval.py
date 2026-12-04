@@ -28,7 +28,7 @@ from fastapi.testclient import TestClient
 from lab.agent.approval import MAX_PENDING, ApprovalBroker
 from lab.agent.loop import AgentEvent, run_agent
 from lab.agent.tools import ToolRegistry, ToolResult
-from lab.api.agent_routes import HEARTBEAT_INTERVAL_S, _agent_sse, _drive_run
+from lab.api.agent_routes import HEARTBEAT_INTERVAL_S, _agent_sse, _translate_run
 from lab.api.agent_runs import AgentRun, AgentRunRegistry
 from lab.api.deps import get_client, get_usage_ledger
 from lab.api.main import create_app
@@ -137,9 +137,7 @@ async def _stream_lines(
     """起一个内联 run，收完订阅端写出的所有行（等价于旧版直接驱动 `_agent_sse`）。"""
     run = AgentRun(request_id=request_id, created=created, model=model)
     registry = AgentRunRegistry()
-    task = asyncio.create_task(
-        _drive_run(run, events, registry=registry, ledger=ledger, approvals=approvals)
-    )
+    task = registry.start(run, _translate_run(run, events, ledger=ledger, approvals=approvals))
     lines: list[str] = []
     try:
         async for line in _agent_sse(run=run, request=request, interval=interval):
@@ -187,9 +185,7 @@ async def _frames_until_done(
     frames: list[dict[str, Any]] = []
     run = AgentRun(request_id="req-test", created=1, model="mock-chat")
     run_registry = AgentRunRegistry()
-    task = asyncio.create_task(
-        _drive_run(run, events, registry=run_registry, ledger=None, approvals=broker)
-    )
+    task = run_registry.start(run, _translate_run(run, events, ledger=None, approvals=broker))
     try:
         async for chunk in _agent_sse(run=run, request=_NeverDisconnected(), interval=60.0):  # type: ignore[arg-type]
             if chunk == "data: [DONE]\n\n":

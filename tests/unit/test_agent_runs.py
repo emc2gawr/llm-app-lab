@@ -75,13 +75,14 @@ def test_finished_runs_are_reclaimed_after_ttl(monkeypatch: pytest.MonkeyPatch) 
     assert registry.get(run.run_id) is None
 
 
-def test_oldest_run_is_evicted_when_the_table_is_full() -> None:
+def test_oldest_completed_run_is_evicted_when_the_table_is_full() -> None:
     registry = _registry()
     first = _run(registry, created=1)
     for created in range(2, MAX_RUNS + 1):
         _run(registry, created=created)
     assert registry.get(first.run_id) is first
 
+    registry.finish(first)
     fresh = _run(registry, created=MAX_RUNS + 1)
 
     assert registry.get(first.run_id) is None
