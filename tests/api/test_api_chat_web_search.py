@@ -8,8 +8,9 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
+from lab.api.chat_web import _gathered_line, _search_query
 from lab.api.deps import get_client, get_usage_ledger
-from lab.api.main import _gathered_line, _search_query, create_app
+from lab.api.main import create_app
 from lab.api.schemas import WebSearchHit, WebSearchOut
 from lab.core.config import Settings
 from lab.core.cost import Usage
@@ -123,7 +124,7 @@ def _sse_frames(client: TestClient, body: dict[str, Any]) -> list[dict[str, Any]
 def test_non_stream_returns_search_results_and_injects_them(
     configured: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr("lab.api.main.web_search", lambda *args, **kwargs: _report())
+    monkeypatch.setattr("lab.api.chat_web.web_search", lambda *args, **kwargs: _report())
     fake = _RecordingClient()
     resp = _client_with(fake).post(
         "/v1/chat/completions",
@@ -153,7 +154,7 @@ def test_search_failure_does_not_block_the_answer(
     def boom(*args: object, **kwargs: object) -> object:
         raise WebUnavailable("连不上 SearXNG")
 
-    monkeypatch.setattr("lab.api.main.web_search", boom)
+    monkeypatch.setattr("lab.api.chat_web.web_search", boom)
     fake = _RecordingClient()
     resp = _client_with(fake).post(
         "/v1/chat/completions",
@@ -169,7 +170,7 @@ def test_search_failure_does_not_block_the_answer(
 def test_stream_sends_search_frame_before_content(
     configured: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr("lab.api.main.web_search", lambda *args, **kwargs: _report())
+    monkeypatch.setattr("lab.api.chat_web.web_search", lambda *args, **kwargs: _report())
     frames = _sse_frames(
         _client_with(_RecordingClient()),
         {
@@ -224,7 +225,9 @@ def test_search_query_keeps_a_plain_question() -> None:
 
 
 def test_decision_none_skips_search(configured: None, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("lab.api.main.decide", lambda messages, *, client, **_: WebAction("none"))
+    monkeypatch.setattr(
+        "lab.api.chat_web.decide", lambda messages, *, client, **_: WebAction("none")
+    )
     fake = _RecordingClient()
     resp = _client_with(fake).post(
         "/v1/chat/completions",
@@ -239,7 +242,9 @@ def test_decision_none_skips_search(configured: None, monkeypatch: pytest.Monkey
 def test_decision_none_sends_no_frame_in_stream(
     configured: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr("lab.api.main.decide", lambda messages, *, client, **_: WebAction("none"))
+    monkeypatch.setattr(
+        "lab.api.chat_web.decide", lambda messages, *, client, **_: WebAction("none")
+    )
     frames = _sse_frames(
         _client_with(_RecordingClient()),
         {
@@ -255,7 +260,7 @@ def test_decision_fetch_reads_the_link_as_untrusted_context(
     configured: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(
-        "lab.api.main.decide",
+        "lab.api.chat_web.decide",
         lambda messages, *, client, **_: WebAction("fetch", url="https://prts.wiki/w/x"),
     )
 
@@ -268,7 +273,7 @@ def test_decision_fetch_reads_the_link_as_untrusted_context(
             truncated=False,
         )
 
-    monkeypatch.setattr("lab.api.main.fetch_markdown", fake_fetch)
+    monkeypatch.setattr("lab.api.chat_web.fetch_markdown", fake_fetch)
     fake = _RecordingClient()
     resp = _client_with(fake).post(
         "/v1/chat/completions",
@@ -291,14 +296,14 @@ def test_fetch_blocked_does_not_block_the_answer(
     configured: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(
-        "lab.api.main.decide",
+        "lab.api.chat_web.decide",
         lambda messages, *, client, **_: WebAction("fetch", url="http://10.0.0.1/admin"),
     )
 
     def boom(url: str, *, settings: object, client: object = None) -> FetchResult:
         raise WebFetchBlocked("只允许访问公网 http(s) 地址")
 
-    monkeypatch.setattr("lab.api.main.fetch_markdown", boom)
+    monkeypatch.setattr("lab.api.chat_web.fetch_markdown", boom)
     resp = _client_with(_RecordingClient()).post(
         "/v1/chat/completions",
         json={
@@ -319,8 +324,8 @@ def test_decision_failure_falls_back_to_search(
     def boom(messages: object, *, client: object, **_: object) -> WebAction:
         raise RuntimeError("决策模型不可用")
 
-    monkeypatch.setattr("lab.api.main.decide", boom)
-    monkeypatch.setattr("lab.api.main.web_search", lambda *args, **kwargs: _report())
+    monkeypatch.setattr("lab.api.chat_web.decide", boom)
+    monkeypatch.setattr("lab.api.chat_web.web_search", lambda *args, **kwargs: _report())
     resp = _client_with(_RecordingClient()).post(
         "/v1/chat/completions",
         json={"messages": [{"role": "user", "content": "今天有什么新闻"}], "web_search": True},
@@ -354,8 +359,8 @@ def test_multi_step_search_until_the_model_stops(
             elapsed_ms=5,
         )
 
-    monkeypatch.setattr("lab.api.main.decide", fake_decide)
-    monkeypatch.setattr("lab.api.main.web_search", fake_search)
+    monkeypatch.setattr("lab.api.chat_web.decide", fake_decide)
+    monkeypatch.setattr("lab.api.chat_web.web_search", fake_search)
     frames = _sse_frames(
         _client_with(_RecordingClient()),
         {
@@ -377,9 +382,9 @@ def test_multi_step_stops_on_repeated_action(
     def fake_decide(messages: object, *, client: object, **_: object) -> WebAction:
         return WebAction("search", query="同一个词")
 
-    monkeypatch.setattr("lab.api.main.decide", fake_decide)
+    monkeypatch.setattr("lab.api.chat_web.decide", fake_decide)
     monkeypatch.setattr(
-        "lab.api.main.web_search",
+        "lab.api.chat_web.web_search",
         lambda query, **_: WebSearchReport(
             query=query,
             results=(WebResult(title="t", url="https://example.com", snippet="s"),),
@@ -411,8 +416,8 @@ def test_step_budget_allows_ten_searches(configured: None, monkeypatch: pytest.M
             elapsed_ms=1,
         )
 
-    monkeypatch.setattr("lab.api.main.decide", fake_decide)
-    monkeypatch.setattr("lab.api.main.web_search", fake_search)
+    monkeypatch.setattr("lab.api.chat_web.decide", fake_decide)
+    monkeypatch.setattr("lab.api.chat_web.web_search", fake_search)
     frames = _sse_frames(
         _client_with(_RecordingClient()),
         {
@@ -448,8 +453,8 @@ def test_search_then_fetch_reads_one_result_page(
     def fake_decide(messages: object, *, client: object, **_: object) -> WebAction:
         return next(actions)
 
-    monkeypatch.setattr("lab.api.main.decide", fake_decide)
-    monkeypatch.setattr("lab.api.main.web_search", lambda *args, **kwargs: _report())
+    monkeypatch.setattr("lab.api.chat_web.decide", fake_decide)
+    monkeypatch.setattr("lab.api.chat_web.web_search", lambda *args, **kwargs: _report())
 
     fetched: list[str] = []
 
@@ -457,7 +462,7 @@ def test_search_then_fetch_reads_one_result_page(
         fetched.append(url)
         return _fetch_result(url, markdown="英伟达今天发布新品，正文细节。")
 
-    monkeypatch.setattr("lab.api.main.fetch_markdown", fake_fetch)
+    monkeypatch.setattr("lab.api.chat_web.fetch_markdown", fake_fetch)
     fake = _RecordingClient()
     frames = _sse_frames(
         _client_with(fake),
@@ -480,14 +485,14 @@ def test_fetch_of_a_link_not_from_results_is_ignored(
     """模型编了一个没出现过的链接：不读、不联网，直接拿现有资料回答。"""
 
     monkeypatch.setattr(
-        "lab.api.main.decide",
+        "lab.api.chat_web.decide",
         lambda messages, *, client, **_: WebAction("fetch", url="https://evil.example/x"),
     )
 
     def boom(*args: object, **kwargs: object) -> FetchResult:
         raise AssertionError("不该读取没有来源的链接")
 
-    monkeypatch.setattr("lab.api.main.fetch_markdown", boom)
+    monkeypatch.setattr("lab.api.chat_web.fetch_markdown", boom)
     resp = _client_with(_RecordingClient()).post(
         "/v1/chat/completions",
         json={
@@ -525,10 +530,10 @@ def test_fetch_limit_stops_further_reads(configured: None, monkeypatch: pytest.M
             elapsed_ms=1,
         )
 
-    monkeypatch.setattr("lab.api.main.decide", fake_decide)
-    monkeypatch.setattr("lab.api.main.web_search", fake_search)
+    monkeypatch.setattr("lab.api.chat_web.decide", fake_decide)
+    monkeypatch.setattr("lab.api.chat_web.web_search", fake_search)
     monkeypatch.setattr(
-        "lab.api.main.fetch_markdown",
+        "lab.api.chat_web.fetch_markdown",
         lambda url, *, settings, client=None: _fetch_result(url),
     )
     frames = _sse_frames(
@@ -566,9 +571,9 @@ def test_fetch_reads_two_links_in_one_round(
         mark = url.rsplit("/", 1)[-1]
         return _fetch_result(url, title=f"页{mark}", markdown=f"正文-{mark}")
 
-    monkeypatch.setattr("lab.api.main.decide", fake_decide)
-    monkeypatch.setattr("lab.api.main.web_search", fake_search)
-    monkeypatch.setattr("lab.api.main.fetch_markdown", fake_fetch)
+    monkeypatch.setattr("lab.api.chat_web.decide", fake_decide)
+    monkeypatch.setattr("lab.api.chat_web.web_search", fake_search)
+    monkeypatch.setattr("lab.api.chat_web.fetch_markdown", fake_fetch)
     recorder = _RecordingClient()
     frames = _sse_frames(
         _client_with(recorder),
@@ -615,9 +620,9 @@ def test_fetched_page_reports_size_and_truncation(
             url=url, title="长页", markdown="x" * 5_000, bytes_read=5_000, truncated=True
         )
 
-    monkeypatch.setattr("lab.api.main.decide", fake_decide)
-    monkeypatch.setattr("lab.api.main.web_search", fake_search)
-    monkeypatch.setattr("lab.api.main.fetch_markdown", fake_fetch)
+    monkeypatch.setattr("lab.api.chat_web.decide", fake_decide)
+    monkeypatch.setattr("lab.api.chat_web.web_search", fake_search)
+    monkeypatch.setattr("lab.api.chat_web.fetch_markdown", fake_fetch)
     frames = _sse_frames(
         _client_with(_RecordingClient()),
         {

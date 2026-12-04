@@ -229,3 +229,23 @@ def test_chat_completions_provider_error() -> None:
     body = resp.json()
     assert body["error"]["code"] == "provider_error"
     assert body["error"]["message"] == "上游不可用"
+
+
+def test_nonstreaming_chat_runs_sync_client_off_event_loop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+
+    fake = _FakeClient(response=_fake_response())
+    original = fake.complete
+
+    def checked_complete(*args: object, **kwargs: object) -> LLMResponse:
+        with pytest.raises(RuntimeError, match="no running event loop"):
+            asyncio.get_running_loop()
+        return original([{"role": "user", "content": "你好"}])
+
+    monkeypatch.setattr(fake, "complete", checked_complete)
+    response = _client_with(fake).post(
+        "/v1/chat/completions", json={"messages": [{"role": "user", "content": "你好"}]}
+    )
+    assert response.status_code == 200

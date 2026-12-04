@@ -12,10 +12,12 @@ from lab.core.config import Settings
 from lab.core.cost import Usage
 from lab.core.errors import (
     ContextBudgetExceeded,
+    ContextWindowExceeded,
     NoModelConfiguredError,
     ProviderTimeoutError,
     UnknownModelError,
 )
+from lab.core.resilience import CircuitState
 from lab.core.retry import RetryPolicy
 from lab.core.router import CooldownRegistry, Deployment
 from lab.providers.base import BaseProvider, LLMRequest, LLMResponse
@@ -278,3 +280,43 @@ def test_stream_rejects_requests_over_the_context_budget() -> None:
         list(client.stream([{"role": "user", "content": "x" * 400}], max_tokens=50))
 
     assert provider.calls == 0
+
+
+def test_midstream_failures_open_circuit_without_replaying_output() -> None:
+    class BrokenStream(_StreamStub):
+        def complete_stream(self, req: LLMRequest, *, on_usage: object = None) -> Iterator[str]:
+            yield "partial"
+            raise ProviderTimeoutError("upstream stopped")
+
+    primary = Deployment(BrokenStream("primary"), "primary/chat")
+    backup = _StreamStub("backup")
+    client = LLMClient(
+        [primary, Deployment(backup, "backup/chat")],
+        settings=_settings(),
+        cooldown=CooldownRegistry(fail_threshold=2),
+    )
+
+    for _ in range(2):
+        stream = client.stream("hello")
+        assert next(stream) == "partial"
+        with pytest.raises(ProviderTimeoutError):
+            next(stream)
+
+    assert backup.calls == 0
+    assert client.cooldown.state(primary.key) is CircuitState.OPEN
+    assert list(client.stream("hello")) == ["ok"]
+
+
+def test_neutral_error_releases_half_open_probe() -> None:
+    provider = _StubProvider("primary", error=ContextWindowExceeded("too long"))
+    deployment = Deployment(provider, "primary/chat")
+    breaker = CooldownRegistry(fail_threshold=1, cooldown_s=1)
+    breaker.record_failure(deployment.key, now=0)
+    client = LLMClient([deployment], settings=_settings(), cooldown=breaker)
+
+    for _ in range(2):
+        with pytest.raises(ContextWindowExceeded):
+            client.complete("hello")
+
+    assert provider.calls == 2
+    assert breaker.state(deployment.key) is CircuitState.HALF_OPEN

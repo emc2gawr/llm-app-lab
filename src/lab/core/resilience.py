@@ -40,7 +40,7 @@ class CircuitBreaker:
         self._states: dict[str, CircuitState] = {}
         self._opened_at: dict[str, float] = {}
         # 半开状态下只允许一个探针请求，其余继续快速失败。
-        self._probe_in_flight: set[str] = set()
+        self._probe_in_flight: dict[str, object] = {}
 
     def state(self, key: str, *, now: float | None = None) -> CircuitState:
         """返回当前状态；OPEN 且冷却已过时返回 HALF_OPEN（只读，不占用探针）。"""
@@ -51,20 +51,32 @@ class CircuitBreaker:
         """调用前询问能不能发请求：CLOSED 可以；OPEN 且未到冷却时间不可以；
         OPEN 且冷却已过转 HALF_OPEN 并只放行一个探针；HALF_OPEN 已有探针在飞时不可以。
         """
+        admitted, _ = self._admit(key, now=now)
+        return admitted
+
+    @contextmanager
+    def attempt(self, key: str) -> Iterator[bool]:
+        """Admit an attempt and release its probe when no outcome is recorded."""
+        admitted, probe = self._admit(key)
+        try:
+            yield admitted
+        finally:
+            if probe is not None:
+                with self._lock:
+                    if self._probe_in_flight.get(key) is probe:
+                        del self._probe_in_flight[key]
+
+    def _admit(self, key: str, *, now: float | None = None) -> tuple[bool, object | None]:
         with self._lock:
-            current = self._clock(now)
-            state = self._effective_state_locked(key, current)
-
+            state = self._effective_state_locked(key, self._clock(now))
             if state is CircuitState.CLOSED:
-                return True
-            if state is CircuitState.OPEN:
-                return False
+                return True, None
+            if state is CircuitState.OPEN or key in self._probe_in_flight:
+                return False, None
 
-            # 同一时刻只允许一个探针，避免恢复瞬间被流量打爆。
-            if key in self._probe_in_flight:
-                return False
-            self._probe_in_flight.add(key)
-            return True
+            probe = object()
+            self._probe_in_flight[key] = probe
+            return True, probe
 
     def record_success(self, key: str) -> None:
         """一次成功调用：清零失败计数，直接回到 CLOSED（探针成功也走这里）。"""
@@ -72,7 +84,7 @@ class CircuitBreaker:
             self._failures.pop(key, None)
             self._states.pop(key, None)
             self._opened_at.pop(key, None)
-            self._probe_in_flight.discard(key)
+            self._probe_in_flight.pop(key, None)
 
     def record_failure(self, key: str, *, now: float | None = None) -> None:
         """一次失败调用：累计失败；达到阈值或探针失败时打开熔断。"""
@@ -124,7 +136,7 @@ class CircuitBreaker:
         self._states[key] = CircuitState.OPEN
         self._opened_at[key] = now
         self._failures[key] = 0
-        self._probe_in_flight.discard(key)
+        self._probe_in_flight.pop(key, None)
 
 
 class ConcurrencyLimiter:

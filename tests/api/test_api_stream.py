@@ -9,8 +9,9 @@ from collections.abc import AsyncIterator, Iterator
 
 from fastapi.testclient import TestClient
 
+from lab.api.chat_stream import SyncStream, stream_chat
 from lab.api.deps import get_client, get_usage_ledger
-from lab.api.main import _sse_stream, create_app
+from lab.api.main import create_app
 from lab.core.client import LLMClient
 from lab.core.config import Settings
 from lab.core.cost import Usage
@@ -204,9 +205,9 @@ def test_stream_error_midway_emits_sse_error_event() -> None:
 def test_stream_sends_keepalive_ping_while_waiting() -> None:
     """等待上游下一块超过阈值时，要发 `: ping` 注释帧，保持连接活着。"""
     iterator = _SlowIterator(("你", "好"), delay=0.05)
-    stream = _sse_stream(
+    stream = stream_chat(
         _FakeRequest(),
-        iterator,
+        SyncStream(iterator),
         "你",
         request_id="req-test",
         created=1,
@@ -224,9 +225,9 @@ def test_stream_sends_keepalive_ping_while_waiting() -> None:
 def test_stream_disconnect_stops_and_closes_upstream() -> None:
     """客户端在第二块之前断开：不再拉上游，并且关闭同步生成器。"""
     iterator = _TrackedIterator(("你", "好"))
-    stream = _sse_stream(
+    stream = stream_chat(
         _FakeRequest(disconnect_after=1),
-        iterator,
+        SyncStream(iterator),
         "你",
         request_id="req-test",
         created=1,
@@ -311,3 +312,37 @@ def test_stream_error_midway_records_nothing() -> None:
 
     assert lines[-1] == "data: [DONE]"
     assert usage["requests"] == 0
+
+
+async def test_close_while_waiting_for_upstream_chunk() -> None:
+    import asyncio
+    import threading
+
+    reading = threading.Event()
+    release = threading.Event()
+    closed = threading.Event()
+
+    def upstream() -> Iterator[str]:
+        try:
+            reading.set()
+            release.wait(timeout=3)
+            yield "late answer"
+        finally:
+            closed.set()
+
+    stream = stream_chat(
+        _FakeRequest(),
+        SyncStream(upstream()),
+        None,
+        request_id="req-test",
+        created=0,
+        model="mock",
+        keepalive_interval=0.02,
+    )
+    try:
+        assert await anext(stream) == ": ping\n\n"
+        assert await asyncio.to_thread(reading.wait, 2)
+        await stream.aclose()
+    finally:
+        release.set()
+    assert await asyncio.to_thread(closed.wait, 2)

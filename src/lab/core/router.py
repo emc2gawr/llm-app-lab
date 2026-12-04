@@ -63,27 +63,25 @@ class FallbackChain:
     def _complete(self, req: LLMRequest) -> LLMResponse:
         errors: list[str] = []
         for deployment in self._ordered(req.model):
-            if not self.cooldown.is_available(deployment.key):
-                errors.append(f"{deployment.key}: 冷却中")
-                continue
+            with self.cooldown.attempt(deployment.key) as available:
+                if not available:
+                    errors.append(f"{deployment.key}: 冷却中")
+                    continue
 
-            def call(dep: Deployment = deployment) -> LLMResponse:
-                return dep.provider.complete(replace(req, model=dep.model))
+                def call(dep: Deployment = deployment) -> LLMResponse:
+                    return dep.provider.complete(replace(req, model=dep.model))
 
-            try:
-                response, _ = call_with_retry(call, self.policy)
-            except ContextWindowExceeded:
-                # 不降级、不记冷却：超窗换 provider 也一样失败（同一份历史），而且上层
-                # （`lab.agent.loop`）靠这个异常触发历史压缩 —— 降级成「所有 provider 均不可用」
-                # 会让压缩逻辑一次都不触发。
-                raise
-            except ProviderError as exc:
-                self.cooldown.record_failure(deployment.key)
-                errors.append(f"{deployment.key}: {exc}")
-                continue
+                try:
+                    response, _ = call_with_retry(call, self.policy)
+                except ContextWindowExceeded:
+                    raise
+                except ProviderError as exc:
+                    self.cooldown.record_failure(deployment.key)
+                    errors.append(f"{deployment.key}: {exc}")
+                    continue
 
-            self.cooldown.record_success(deployment.key)
-            return response
+                self.cooldown.record_success(deployment.key)
+                return response
 
         raise ProviderError("所有 provider 均不可用", detail="; ".join(errors) or "没有可用部署")
 
@@ -106,29 +104,34 @@ class FallbackChain:
         """
         errors: list[str] = []
         for deployment in self._ordered(req.model):
-            if not self.cooldown.is_available(deployment.key):
-                errors.append(f"{deployment.key}: 冷却中")
-                continue
+            with self.cooldown.attempt(deployment.key) as available:
+                if not available:
+                    errors.append(f"{deployment.key}: 冷却中")
+                    continue
 
-            stream = deployment.provider.complete_stream(
-                replace(req, model=deployment.model), on_usage=on_usage
-            )
-            try:
-                first = next(stream)  # 触发连接；失败会在这里抛错
-            except StopIteration:
+                emitted = False
+                try:
+                    stream = deployment.provider.complete_stream(
+                        replace(req, model=deployment.model), on_usage=on_usage
+                    )
+                    try:
+                        for piece in stream:
+                            emitted = True
+                            yield piece
+                    finally:
+                        close = getattr(stream, "close", None)
+                        if callable(close):
+                            close()
+                except ContextWindowExceeded:
+                    raise
+                except ProviderError as exc:
+                    self.cooldown.record_failure(deployment.key)
+                    if emitted:
+                        raise
+                    errors.append(f"{deployment.key}: {exc}")
+                    continue
+
                 self.cooldown.record_success(deployment.key)
                 return
-            except ContextWindowExceeded:
-                # 同上：超窗换一家也失败，且要留给上层压缩历史，所以不记冷却。
-                raise
-            except ProviderError as exc:
-                self.cooldown.record_failure(deployment.key)
-                errors.append(f"{deployment.key}: {exc}")
-                continue
-
-            self.cooldown.record_success(deployment.key)
-            yield first
-            yield from stream
-            return
 
         raise ProviderError("所有 provider 均不可用", detail="; ".join(errors) or "没有可用部署")

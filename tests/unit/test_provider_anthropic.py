@@ -735,3 +735,16 @@ def test_boolean_token_counts_are_converted() -> None:
 
     assert usage.prompt_tokens == 1
     assert usage.completion_tokens == 0
+
+
+def test_stream_surfaces_overload_error_frame(monkeypatch: pytest.MonkeyPatch) -> None:
+    _FakeStreamClient.lines = [
+        'data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"partial"}}',
+        "event: error",
+        'data: {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}',
+    ]
+    monkeypatch.setattr("lab.providers.base.httpx.Client", _FakeStreamClient)
+    stream = _provider().complete_stream(_req(stream=True))
+    assert next(stream) == "partial"
+    with pytest.raises(ProviderServerError):
+        next(stream)

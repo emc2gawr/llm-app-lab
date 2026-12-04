@@ -126,6 +126,18 @@ def _int_or_zero(value: object) -> int:
     return 0
 
 
+def _check_stream_error(data: dict[str, Any]) -> None:
+    error = data.get("error")
+    if error is None and data.get("type") != "error":
+        return
+    kind = error.get("type") if isinstance(error, dict) else None
+    if kind == "rate_limit_error":
+        raise RateLimitError("上游流式请求限流")
+    if kind in ("overloaded_error", "api_error"):
+        raise ProviderServerError("上游流式请求失败")
+    raise ProviderError("上游返回了流式错误事件")
+
+
 class BaseProvider(ABC):
     """所有 provider 的基类。子类只需实现两个翻译方法。"""
 
@@ -284,10 +296,12 @@ class BaseProvider(ABC):
                                     raise ProviderError(
                                         "上游流式数据不是合法 JSON", detail=data_text[:200]
                                     ) from exc
+                                if not isinstance(data, dict):
+                                    raise ProviderError("上游流式数据必须是 JSON 对象")
+                                _check_stream_error(data)
                                 usage = self.parse_stream_usage(data, req)
                                 if usage is not None:
                                     last_usage = self.merge_stream_usage(last_usage, usage)
-                                    continue
                                 # 先转发思考：推理模型在正文之前可能静默数秒。
                                 reasoning = self.parse_stream_reasoning(data, req)
                                 if reasoning:
