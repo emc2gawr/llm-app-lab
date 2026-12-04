@@ -20,15 +20,22 @@ from fastapi.testclient import TestClient
 from lab import audit
 from lab.api.main import create_app
 from lab.mcp import config as mc
+from lab.mcp.client import McpConnectionError
 
 
 @pytest.fixture(autouse=True)
 def isolated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """把 servers_path 指到 tmp，别碰开发机上的真实配置。"""
+    """隔离配置、审计库和外部 MCP 传输。"""
     target = tmp_path / "mcp-servers.json"
     monkeypatch.setattr(mc, "servers_path", lambda: target)
     # 写操作现在会落审计，同 provider 测试一样隔离到本用例的临时库。
     monkeypatch.setattr(audit, "database_path", lambda: tmp_path / "audit.sqlite3")
+
+    async def offline_connection(*_args: object, **_kwargs: object) -> None:
+        raise McpConnectionError("测试服务器未连接")
+
+    monkeypatch.setattr("lab.mcp.manager.open_connection", offline_connection)
+    monkeypatch.setattr("lab.mcp.client.open_connection", offline_connection)
     yield
 
 
@@ -343,8 +350,6 @@ def test_probe_always_closes_the_connection(client: TestClient) -> None:
 
 
 def test_probe_turns_a_connection_failure_into_ok_false(client: TestClient) -> None:
-    from lab.mcp.client import McpConnectionError
-
     _create(client)
 
     async def fake_open(config: Any, **_: Any) -> Any:
@@ -457,14 +462,7 @@ def test_diagnostics_are_attached_to_the_matching_server(client: TestClient) -> 
 
 
 def test_list_still_works_without_a_manager(client: TestClient) -> None:
-    """配置管理不该依赖运行时连接是否建起来了。
-
-    这里必须**显式**拿掉管理器：`with TestClient(create_app())` 会走 lifespan，
-    `app.state.mcp_manager` 里挂的是真管理器，而且写操作之后的 reload 会真去
-    `npx` 起进程 —— `diagnostic` 于是有值。不拿掉的话这条用例测的是「连上了，
-    诊断有内容」，和它的 docstring 完全相反，而且本地能不能绿取决于 npx 是否
-    恰好起得来。
-    """
+    """管理器未挂载时仍可读取已有配置。"""
     _create(client)
     del client.app.state.mcp_manager  # type: ignore[attr-defined]
     assert client.get("/admin/mcp-servers").json()["servers"][0]["diagnostic"] is None
